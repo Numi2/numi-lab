@@ -26,6 +26,7 @@
 #include <numbers>
 #include <numeric>
 #include <set>
+#include <simd/simd.h>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -956,13 +957,18 @@ void writeX500FlightPreview(const std::filesystem::path& output) {
 constexpr std::string_view pandaRevision =
     "eea4c7431b63da8278b0ff31638e0b0e941cec0e";
 
-std::string checkedPandaXML(
+constexpr std::string_view pandaModelHash =
+    "c047a49f3c770ff2393e2a74f7e0fbd9d99080a305407254f8ff53ac053cde3b";
+constexpr std::string_view pandaSceneHash =
+    "d3933265c01e4301f192163364b2389013c283a9b1645ab158da8a5d837789a7";
+
+std::optional<std::string> matchingPandaXML(
     const std::filesystem::path& path,
     const std::string_view expectedHash
 ) {
     if (!std::filesystem::is_regular_file(path) ||
         std::filesystem::file_size(path) > 65536u) {
-        throw std::runtime_error("Choose the stock Menagerie panda.xml or scene.xml.");
+        return std::nullopt;
     }
     std::ifstream input{path, std::ios::binary};
     std::string contents(65537u, '\0');
@@ -973,33 +979,36 @@ std::string checkedPandaXML(
     std::ostringstream hash;
     hash << std::hex << std::setfill('0');
     for (const unsigned char byte : digest) hash << std::setw(2) << unsigned(byte);
-    if (hash.str() != expectedHash) {
-        throw std::runtime_error(
-            "Unsupported Panda MJCF revision. Choose an unmodified model from "
-            "MuJoCo Menagerie commit " + std::string{pandaRevision} + ".");
-    }
+    if (hash.str() != expectedHash) return std::nullopt;
     return contents;
+}
+
+std::string checkedPandaXML(
+    const std::filesystem::path& path, std::string_view expectedHash
+) {
+    if (auto contents = matchingPandaXML(path, expectedHash)) return std::move(*contents);
+    throw std::runtime_error(
+        "Choose an unmodified Panda model from MuJoCo Menagerie commit " +
+        std::string{pandaRevision} + " and keep its assets beside the XML.");
 }
 
 void writePandaVisualDescription(
     const std::filesystem::path& selection,
-    const std::filesystem::path& output
+    const std::filesystem::path& output,
+    const std::filesystem::path& projectSource
 ) {
     const auto folder = std::filesystem::canonical(selection.parent_path());
-    const bool sceneSelected = selection.filename() == "scene.xml";
-    if (sceneSelected) {
-        (void)checkedPandaXML(selection,
-            "d3933265c01e4301f192163364b2389013c283a9b1645ab158da8a5d837789a7");
-    }
-    const std::string xml = checkedPandaXML(sceneSelected ? folder / "panda.xml" : selection,
-        "c047a49f3c770ff2393e2a74f7e0fbd9d99080a305407254f8ff53ac053cde3b");
+    const bool sceneSelected = matchingPandaXML(selection, pandaSceneHash).has_value();
+    const auto modelPath = sceneSelected ? folder / "panda.xml" : selection;
+    const std::string xml = checkedPandaXML(modelPath, pandaModelHash);
     const std::unique_ptr<xmlDoc, decltype(&xmlFreeDoc)> source{
         xmlReadMemory(xml.data(), static_cast<int>(xml.size()), nullptr,
             nullptr, XML_PARSE_NONET), xmlFreeDoc};
     if (!source) throw std::runtime_error("Could not read Panda MJCF.");
     xmlNodePtr root = xmlDocGetRootElement(source.get());
-    const auto assetFolder = folder /
+    const auto assetDirectory =
         xmlProperty(xmlChild(root, "compiler"), "meshdir").value_or("assets");
+    const auto assetFolder = folder / assetDirectory;
     std::map<std::string, std::filesystem::path> meshes;
     std::map<std::string, std::string> materials;
     for (xmlNodePtr node = xmlChild(root, "asset")->children;
@@ -1020,6 +1029,33 @@ void writePandaVisualDescription(
     xmlDocSetRootElement(visual.get(), robot);
     xmlNewProp(robot, BAD_CAST "name", BAD_CAST "panda_menagerie");
 
+    const auto checkedMesh = [&](const std::filesystem::path& relative) {
+        const auto path = assetFolder / relative;
+        if (!std::filesystem::is_regular_file(path) ||
+            std::filesystem::canonical(path).parent_path() != assetFolder ||
+            std::filesystem::file_size(path) > 8u * 1024u * 1024u) {
+            throw std::runtime_error("Missing or invalid Panda mesh " +
+                relative.string() + ". Keep the stock assets folder beside the XML.");
+        }
+        return path;
+    };
+    if (!projectSource.empty()) {
+        const auto projectAssets = projectSource / assetDirectory;
+        std::filesystem::create_directories(projectAssets);
+        std::set<std::filesystem::path> assets;
+        for (const auto& [name, relative] : meshes) {
+            if (assets.insert(relative).second) {
+                std::filesystem::copy_file(checkedMesh(relative), projectAssets / relative);
+            }
+        }
+        std::filesystem::copy_file(selection, projectSource / "model.xml");
+        if (sceneSelected) std::filesystem::copy_file(modelPath, projectSource / "panda.xml");
+        const auto license = folder / "LICENSE";
+        if (std::filesystem::is_regular_file(license) &&
+            std::filesystem::canonical(license).parent_path() == folder) {
+            std::filesystem::copy_file(license, projectSource / "LICENSE");
+        }
+    }
     const auto addBody = [&](auto&& visit, xmlNodePtr body) -> void {
         const std::string name = xmlProperty(body, "name").value();
         const std::string nativeName = name == "left_finger" ? "panda_leftfinger"
@@ -1033,13 +1069,7 @@ void writePandaVisualDescription(
             } else if (xmlStrEqual(child->name, BAD_CAST "geom") &&
                        xmlProperty(child, "class") == "visual") {
                 const auto relative = meshes.at(xmlProperty(child, "mesh").value());
-                const auto path = assetFolder / relative;
-                if (!std::filesystem::is_regular_file(path) ||
-                    std::filesystem::canonical(path).parent_path() != assetFolder ||
-                    std::filesystem::file_size(path) > 8u * 1024u * 1024u) {
-                    throw std::runtime_error("Missing or invalid Panda mesh " +
-                        relative.string() + ". Keep the stock assets folder beside the XML.");
-                }
+                const auto path = checkedMesh(relative);
                 xmlNodePtr part = xmlNewChild(link, nullptr, BAD_CAST "visual", nullptr);
                 xmlNodePtr geometry = xmlNewChild(part, nullptr, BAD_CAST "geometry", nullptr);
                 xmlNodePtr mesh = xmlNewChild(geometry, nullptr, BAD_CAST "mesh", nullptr);
@@ -1153,9 +1183,9 @@ XmlDocument readProjectURDF(const std::filesystem::path& path) {
     return document;
 }
 
-void saveProjectURDF(const std::filesystem::path& path, const XmlDocument& document) {
+void saveProjectXML(const std::filesystem::path& path, const XmlDocument& document) {
     if (xmlSaveFormatFileEnc(path.c_str(), document.get(), "UTF-8", 1) < 0) {
-        throw std::runtime_error("Could not save project URDF.");
+        throw std::runtime_error("Could not save project XML.");
     }
 }
 
@@ -1292,12 +1322,16 @@ void requireProjectPack(const auto& result) {
     if (!result.succeeded()) throw std::runtime_error("Project compilation failed: " + result.message);
 }
 
-void applyMJCFContactFilter(EngineModel& model, std::uint32_t root) {
+void applyMJCFContactFilter(EngineModel& model, std::uint32_t root, bool fixedRoot) {
     std::vector<std::uint32_t> weld(model.bodies.size(), root);
     for (const auto& joint : model.joints) {
         weld[joint.childBody] = joint.jointType == MR_JOINT_FIXED
             ? weld[joint.parentBody] : joint.childBody;
     }
+    const auto parentWeld = [&](std::uint32_t group) {
+        const auto parent = model.bodies[group].parentBody;
+        return parent < weld.size() ? weld[parent] : MR_INVALID_INDEX;
+    };
     for (auto& shape : model.shapes) shape.flags |= MR_SHAPE_FLAG_AUTHORED_COLLISION_FILTER;
     for (std::uint32_t a = 0; a < model.shapes.size(); ++a) {
         const auto groupA = weld[model.shapes[a].bodyIndex];
@@ -1306,22 +1340,25 @@ void applyMJCFContactFilter(EngineModel& model, std::uint32_t root) {
             // MJCF excludes within a weld and between neighboring moving
             // welds. A world-welded fixture can support its moving child.
             if (groupA == groupB ||
-                (groupA != root && groupB != root &&
-                 (weld[model.bodies[groupA].parentBody] == groupB ||
-                  weld[model.bodies[groupB].parentBody] == groupA))) {
+                ((!fixedRoot || (groupA != root && groupB != root)) &&
+                 (parentWeld(groupA) == groupB || parentWeld(groupB) == groupA))) {
                 model.collisionExclusions.push_back({a, b});
             }
         }
     }
 }
 
-void writeRobotProject(const Arguments& options) {
-    if (options.projectID.empty() || options.projectID.size() > 64 ||
-        !std::ranges::all_of(options.projectID, [](unsigned char c) {
+void validateProjectID(const std::string& id) {
+    if (id.empty() || id.size() > 64 ||
+        !std::ranges::all_of(id, [](unsigned char c) {
             return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
         })) {
         throw std::runtime_error("The project ID must use lowercase ASCII letters, digits, and hyphens.");
     }
+}
+
+void writeRobotProject(const Arguments& options) {
+    validateProjectID(options.projectID);
     if (std::filesystem::exists(options.output) && !std::filesystem::is_empty(options.output)) {
         throw std::runtime_error("Robot compilation requires an empty output directory.");
     }
@@ -1343,8 +1380,24 @@ void writeRobotProject(const Arguments& options) {
     std::map<std::filesystem::path, std::filesystem::path> copied;
     localizeProjectMeshes(xmlDocGetRootElement(document.get()), source.parent_path(),
         sourceDirectory, copied);
-    saveProjectURDF(projectURDF, document);
-    if (isMJCF) std::filesystem::copy_file(source, sourceDirectory / "model.xml");
+    saveProjectXML(projectURDF, document);
+    if (isMJCF) {
+        if (!mjcf.expandedIncludes && mjcf.meshes.empty()) {
+            std::filesystem::copy_file(source, sourceDirectory / "model.xml");
+        } else {
+            for (const auto& mesh : mjcf.meshes) {
+                const auto [entry, inserted] = copied.try_emplace(mesh.path,
+                    std::filesystem::path{"meshes"} /
+                        (std::to_string(copied.size()) + mesh.path.extension().string()));
+                if (inserted) std::filesystem::copy_file(mesh.path, sourceDirectory / entry->second);
+                if (!xmlSetProp(mesh.element, BAD_CAST "file", BAD_CAST entry->second.c_str())) {
+                    throw std::bad_alloc{};
+                }
+            }
+            saveProjectXML(sourceDirectory / "model.xml", mjcf.model);
+            std::filesystem::copy_file(source, sourceDirectory / "original.xml");
+        }
+    }
     std::filesystem::path srdf;
     if (!options.srdf.empty()) {
         srdf = sourceDirectory / "model.srdf";
@@ -1354,6 +1407,11 @@ void writeRobotProject(const Arguments& options) {
     EngineModel mechanics;
     metalrobo::RobotDescriptionCookOptions cook;
     cook.gravityAndTimestep.z = -gravity;
+    if (isMJCF) {
+        cook.gravityAndTimestep.w = 0.02f / static_cast<float>(mjcf.physicsSubsteps);
+        cook.meshMode = metalrobo::RobotDescriptionMeshMode::convexHull;
+    }
+    if (mjcf.floatingPose) cook.rootMode = metalrobo::RobotDescriptionRootMode::floating;
     cook.friction.x = options.friction;
     cook.friction.y = options.friction * 0.75f;
     requireProjectPack(metalrobo::cookRobotDescriptionFiles(projectURDF, srdf, mechanics, cook));
@@ -1401,25 +1459,35 @@ void writeRobotProject(const Arguments& options) {
     // The solver anchors a fixed root at zero. Keep URDF link origins at
     // that anchor, including models whose fixed root has an inertial offset.
     const auto center = mechanics.bodies.at(root).centerOfMass;
-    for (auto& joint : mechanics.joints) {
-        if (joint.parentBody == root) {
-            joint.parentAnchor.x += center.x;
-            joint.parentAnchor.y += center.y;
-            joint.parentAnchor.z += center.z;
+    if (const auto& pose = mjcf.floatingPose) {
+        const auto [x, y, z, qx, qy, qz, qw] = *pose;
+        const auto offset = simd_act(simd_quaternion(qx, qy, qz, qw),
+            simd_make_double3(center.x, center.y, center.z));
+        const std::array initial{static_cast<float>(x + offset.x),
+            static_cast<float>(y + offset.y), static_cast<float>(z + offset.z),
+            static_cast<float>(qx), static_cast<float>(qy), static_cast<float>(qz), static_cast<float>(qw)};
+        std::ranges::copy(initial, mechanics.defaultQ.begin());
+    } else {
+        for (auto& joint : mechanics.joints) {
+            if (joint.parentBody == root) {
+                joint.parentAnchor.x += center.x;
+                joint.parentAnchor.y += center.y;
+                joint.parentAnchor.z += center.z;
+            }
         }
+        mechanics.bodies[root].centerOfMass = {};
     }
-    mechanics.bodies[root].centerOfMass = {};
     // Keep robot self-collision enabled. Floor rows on an immovable base or
     // fixed descendants have zero effective mass and should never be emitted.
     std::vector<bool> fixed(mechanics.bodies.size(), false);
-    fixed[root] = true;
+    fixed[root] = !mjcf.floatingPose.has_value();
     for (const auto& joint : mechanics.joints) {
         fixed[joint.childBody] = fixed[joint.parentBody] && joint.jointType == MR_JOINT_FIXED;
     }
     constexpr auto floorGroup = 2u;
     constexpr auto fixedGroup = 4u;
     for (auto& shape : mechanics.shapes) {
-        if (shape.bodyIndex == root) {
+        if (fixed[root] && shape.bodyIndex == root) {
             shape.localPosition.x += center.x;
             shape.localPosition.y += center.y;
             shape.localPosition.z += center.z;
@@ -1429,7 +1497,7 @@ void writeRobotProject(const Arguments& options) {
             shape.collisionMask &= ~(floorGroup | fixedGroup);
         }
     }
-    if (isMJCF) applyMJCFContactFilter(mechanics, root);
+    if (isMJCF) applyMJCFContactFilter(mechanics, root, fixed[root]);
     metalrobo::WorldAsset robot;
     robot.id = "robot";
     robot.semanticClass = "robot";
@@ -1515,7 +1583,7 @@ void writeRobotProject(const Arguments& options) {
 
     const auto presentationSource = sourceDirectory / "presentation.urdf";
     projectVisualMeshes(xmlDocGetRootElement(document.get()), sourceDirectory);
-    saveProjectURDF(presentationSource, document);
+    saveProjectXML(presentationSource, document);
     metalrobo::VisualAssetCookOptions visual;
     visual.metallibPath = options.metallib;
     cookPresentation(presentationSource, mechanics, options.projectID, rootName,
@@ -1550,9 +1618,12 @@ void writePandaTabletop(const Arguments& options) {
     }
     std::filesystem::create_directories(options.output);
     const auto output = std::filesystem::canonical(options.output);
+    const bool portable = !options.mjcf.empty();
+    if (portable) validateProjectID(options.projectID);
     const auto visualDescription = output / "panda-visual.urdf";
     writePandaVisualDescription(
-        std::filesystem::absolute(options.pandaModel).lexically_normal(), visualDescription);
+        std::filesystem::absolute(options.pandaModel).lexically_normal(), visualDescription,
+        portable ? output / "source" : std::filesystem::path{});
 
     EngineModel mechanics = metalrobo::makeFrankaPickPlaceEngineModel();
     // Anchor the fixed mount at the stock MJCF link origin. The solver places
@@ -1746,7 +1817,27 @@ void writePandaTabletop(const Arguments& options) {
     if (!tabletopVisual) throw std::runtime_error("Could not write Panda tabletop presentation.");
     std::filesystem::remove(visualDescription);
     std::filesystem::remove(output / config);
-    scene(output, "panda-tabletop", "panda-tabletop", "Franka Panda",
+    const std::string id = portable ? options.projectID : "panda-tabletop";
+    const std::string name = options.projectName.empty() ? "Franka Panda" : options.projectName;
+    if (portable) {
+        std::ofstream settings{output / "project.json"};
+        settings << "{\n  \"format\": \"numi.robot-project.v1\","
+                 << "\n  \"source_format\": \"mjcf\","
+                 << "\n  \"profile\": \"panda_tabletop\","
+                 << "\n  \"gravity\": 9.81,\n  \"friction\": 0.7,\n  \"effort\": 0.1,"
+                 << "\n  \"name\": " << jsonString(name) << ","
+                 << "\n  \"action_count\": " << mechanics.dofs.size()
+                 << ",\n  \"action_channels\": [";
+        for (const auto& dof : mechanics.dofs) {
+            settings << (dof.vIndex == 0u ? "\n    " : ",\n    ")
+                     << "{\"joint\": " << jsonString(mechanics.dofNames.at(dof.vIndex))
+                     << ", \"maximum_effort\": " << dof.limits.w << '}';
+        }
+        settings << "\n  ]\n}\n";
+        settings.close();
+        if (!settings) throw std::runtime_error("Could not save Panda project settings.");
+    }
+    scene(output, id, id, name,
         "tabletop", "Tabletop", "grasp", "Tabletop Grasp",
         "panda-tabletop-ground-visual-observation.json",
         {"--world-pack", "tabletop.worldpack", "--task-pack", "tabletop.taskpack",
@@ -1760,7 +1851,14 @@ void writePandaTabletop(const Arguments& options) {
 
 int main(const int argc, const char* const* argv) {
     try {
-        const Arguments options = arguments(argc, argv);
+        Arguments options = arguments(argc, argv);
+        if (!options.mjcf.empty() &&
+            (matchingPandaXML(options.mjcf, pandaModelHash) ||
+             matchingPandaXML(options.mjcf, pandaSceneHash))) {
+            options.pandaModel = options.mjcf;
+            writePandaTabletop(options);
+            return 0;
+        }
         if (!options.urdf.empty() || !options.mjcf.empty()) {
             writeRobotProject(options);
             return 0;

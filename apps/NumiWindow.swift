@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Darwin
 import Metal
 import MetalKit
@@ -303,7 +304,7 @@ private func numiWindowCatalogFiles(
     var files: [URL] = []
     files.reserveCapacity(roots.count)
     for root in roots {
-        if root.lastPathComponent.hasPrefix(pandaImportPrefix) { continue }
+        if root.lastPathComponent.hasPrefix("panda-import-") { continue }
         let values = try? root.resourceValues(forKeys: keys)
         if values?.isRegularFile == true {
             if predicate(root) { files.append(root) }
@@ -403,19 +404,22 @@ private func numiWindowSceneDirectory() -> URL {
                isDirectory: true)
 }
 
-private let pandaImportPrefix = "panda-import-"
-
 private struct NumiRobotProject: Decodable, Sendable {
     var format = "numi.robot-project.v1"
     var name: String?
     var source_format: String?
+    var profile: String?
+    struct ActionChannel: Decodable, Sendable { let joint: String }
+    var action_channels: [ActionChannel]?
     var gravity = 9.81
     var friction = 0.8
     var effort = 0.1
 
     var isValid: Bool {
         format == "numi.robot-project.v1" &&
-            (source_format == nil || source_format == "mjcf") && (0...100).contains(gravity) &&
+            (source_format == nil || source_format == "mjcf") &&
+            (profile == nil || (profile == "panda_tabletop" && source_format == "mjcf")) &&
+            (0...100).contains(gravity) &&
             (0...4).contains(friction) && (-1...1).contains(effort)
     }
 
@@ -432,9 +436,191 @@ private struct NumiRobotProject: Decodable, Sendable {
     }
 }
 
+struct NumiWindowReplaySelection: Sendable {
+    let actionClip: URL
+    let seed: UInt64
+    let control: Int
+    let actionCount: Int
+    var branch: ActuatorOverride?
+
+    struct ActuatorOverride: Sendable {
+        let index: Int
+        let value: Float
+    }
+}
+
+struct NumiWindowReplayRecord: Decodable {
+    let format: String
+    let label: String
+    let seed: UInt64
+    let controls: Int
+    let action_count: Int
+    let failure_control: Int
+    let contact_body: String?
+    let drive_effort_count: Int?
+    let physics_inputs: [String: String]
+    let evidence: [String: String]
+
+    private static let packOptions = [
+        "--world-pack", "--task-pack", "--robot-actuator-pack",
+        "--sensor-program-pack", "--reality-program-pack",
+    ]
+    private static let evidenceFiles: Set<String> = [
+        "actions.f32", "state.tsv", "outcomes.f32", "observations.f32", "timeline.tsv",
+    ]
+
+    static func folders(in project: URL) -> [URL] {
+        let root = project.appending(path: "Replays", directoryHint: .isDirectory)
+        guard (try? root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else {
+            return []
+        }
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: .skipsHiddenFiles
+        )) ?? []
+        return entries.filter { url in
+            let id = url.lastPathComponent
+            guard id.range(of: #"^[a-z0-9][a-z0-9-]{0,63}$"#, options: .regularExpression) != nil,
+                  let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            else { return false }
+            return values.isDirectory == true && values.isSymbolicLink == false
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    static func file(_ name: String, in folder: URL, limit: Int) throws -> URL {
+        let url = folder.appending(path: name)
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard url.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL,
+              values.isRegularFile == true, values.isSymbolicLink == false,
+              let size = values.fileSize, size <= limit else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return url
+    }
+
+    static func load(from folder: URL, for choice: NumiWindowSceneChoice) throws -> Self {
+        let url = try file("run.json", in: folder, limit: 32 * 1024)
+        let record = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+        let packFolder = choice.fileURL.deletingLastPathComponent()
+        let packs = packOptions.compactMap { option in
+            numiWindowArgumentValue(option, in: choice.launchArguments).map { URL(fileURLWithPath: $0) }
+        }
+        var expectedEvidence = evidenceFiles
+        if record.contact_body != nil { expectedEvidence.insert("force.tsv") }
+        if let width = record.drive_effort_count {
+            guard (1...16_384).contains(width) else { throw CocoaError(.fileReadCorruptFile) }
+            expectedEvidence.insert("drive.f32")
+        }
+        guard record.format == "numi.replay.v1",
+              (1...160).contains(record.label.count),
+              (1...1_048_576).contains(record.controls),
+              (1...16_384).contains(record.action_count),
+              (1...record.controls).contains(record.failure_control),
+              packs.count == packOptions.count,
+              Set(packs.map(\.lastPathComponent)) == Set(record.physics_inputs.keys),
+              Set(record.evidence.keys) == expectedEvidence
+        else { throw CocoaError(.fileReadCorruptFile) }
+        let actionClip = try file("actions.f32", in: folder, limit: 4 * 1024 * 1024)
+        guard try actionClip.resourceValues(forKeys: [.fileSizeKey]).fileSize ==
+                record.controls * record.action_count * 4 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        for pack in packs {
+            guard pack.deletingLastPathComponent().standardizedFileURL == packFolder.standardizedFileURL else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            try checkHash(pack.lastPathComponent, in: packFolder, against: record.physics_inputs)
+        }
+        for artifact in record.evidence.keys {
+            try checkHash(artifact, in: folder, against: record.evidence)
+        }
+        return record
+    }
+
+    private static func checkHash(_ name: String, in folder: URL, against hashes: [String: String]) throws {
+        let url = try file(name, in: folder, limit: 64 * 1024 * 1024)
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard digest == hashes[name] else {
+            throw CocoaError(.fileReadCorruptFile, userInfo: [
+                NSLocalizedDescriptionKey: "Replay verification failed for \(name).",
+            ])
+        }
+    }
+
+    func selection(
+        in folder: URL, at control: Int? = nil,
+        branch: NumiWindowReplaySelection.ActuatorOverride? = nil
+    ) -> NumiWindowReplaySelection {
+        NumiWindowReplaySelection(actionClip: folder.appending(path: "actions.f32"),
+                                  seed: seed, control: control ?? failure_control,
+                                  actionCount: action_count, branch: branch)
+    }
+}
+
+@MainActor
+private final class NumiReplayTimeline: NSStackView {
+    private let slider: NSSlider
+    private let descriptionLabel = NSTextField(labelWithString: "")
+    private let metricsLabel = NSTextField(wrappingLabelWithString: "")
+    private let labels: [Substring]
+    private let rows: [Substring]
+    private let recordedControl: Int
+    var control: Int { slider.integerValue }
+
+    init(record: NumiWindowReplayRecord, folder: URL) {
+        let text = (try? String(contentsOf: folder.appending(path: "timeline.tsv"), encoding: .utf8)) ?? ""
+        let lines = text.split(separator: "\n")
+        labels = lines.first.map { $0.split(separator: "\t") } ?? []
+        rows = Array(lines.dropFirst())
+        recordedControl = record.failure_control
+        slider = NSSlider(value: Double(recordedControl), minValue: 1.0,
+                          maxValue: Double(max(2, record.controls)), target: nil, action: nil)
+        super.init(frame: NSRect(x: 0, y: 0, width: 355, height: 86))
+        orientation = .vertical
+        alignment = .leading
+        spacing = 7
+        slider.isEnabled = record.controls > 1
+        slider.target = self
+        slider.action = #selector(updateLabels)
+        slider.isContinuous = true
+        slider.setAccessibilityLabel("Replay control")
+        metricsLabel.lineBreakMode = .byWordWrapping
+        metricsLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        addArrangedSubview(descriptionLabel)
+        addArrangedSubview(slider)
+        addArrangedSubview(metricsLabel)
+        slider.widthAnchor.constraint(equalToConstant: 355).isActive = true
+        metricsLabel.widthAnchor.constraint(equalTo: slider.widthAnchor).isActive = true
+        updateLabels()
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("Use init(record:folder:)") }
+
+    @objc private func updateLabels() {
+        let label = control == recordedControl ? " · Recorded event" : ""
+        descriptionLabel.stringValue = "Control \(control)\(label)"
+        guard rows.indices.contains(control - 1) else { return }
+        let values = rows[control - 1].split(separator: "\t", omittingEmptySubsequences: false)
+        let keyValues = zip(labels, values)
+        let fields: [(String, String, String)] = [
+            ("arm_tracking_rms_deg", "Arm error", "°"),
+            ("left_jaw_n", "Left jaw", " N"), ("right_jaw_n", "Right jaw", " N"),
+            ("drive_terms_at_limit", "Drive terms at limit", ""),
+            ("commands_at_limit", "Commands at limit", ""),
+        ]
+        metricsLabel.stringValue = fields.compactMap { key, title, unit in
+            guard let field = keyValues.first(where: { $0.0 == key }),
+                  let value = Double(field.1), value.isFinite else { return nil }
+            return "\(title) \(String(format: "%.2f", value))\(unit)"
+        }.joined(separator: "  ·  ")
+    }
+}
+
 private func importRobotProject(
     source: URL, srdf: URL?, settings: NumiRobotProject?, name: String?,
-    library: URL, resources: URL
+    library: URL, resources: URL, replaysFrom: URL? = nil
 ) throws -> NumiWindowSceneChoice {
     let id = "robot-" + UUID().uuidString.lowercased()
     let filename = id + ".numi-window.json"
@@ -458,8 +644,24 @@ private func importRobotProject(
     if let srdf { arguments += ["--srdf", srdf.path] }
     if let name { arguments += ["--project-name", name] }
     try runNumiCatalogCompiler(resources: resources, arguments: arguments)
-    guard numiWindowReadScene(at: staged.appending(path: filename)) != nil else {
+    guard let stagedChoice = numiWindowReadScene(at: staged.appending(path: filename)) else {
         throw CocoaError(.fileReadCorruptFile)
+    }
+    if let replaysFrom {
+        let folders = NumiWindowReplayRecord.folders(in: replaysFrom)
+        if !folders.isEmpty {
+            let output = staged.appending(path: "Replays", directoryHint: .isDirectory)
+            try files.createDirectory(at: output, withIntermediateDirectories: false)
+            for folder in folders {
+                let record = try NumiWindowReplayRecord.load(from: folder, for: stagedChoice)
+                let target = output.appending(path: folder.lastPathComponent, directoryHint: .isDirectory)
+                try files.createDirectory(at: target, withIntermediateDirectories: false)
+                for name in record.evidence.keys.sorted() + ["run.json"] {
+                    try files.copyItem(at: folder.appending(path: name), to: target.appending(path: name))
+                }
+                _ = try NumiWindowReplayRecord.load(from: target, for: stagedChoice)
+            }
+        }
     }
     try files.moveItem(at: staged, to: destination)
     guard let project = numiWindowReadScene(at: destination.appending(path: filename)) else {
@@ -484,38 +686,6 @@ private func runNumiCatalogCompiler(resources: URL, arguments: [String]) throws 
             .last.map(String.init) ?? "The scene could not be compiled."
         throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey: reason])
     }
-}
-
-private func importPandaScene(
-    from selection: URL,
-    to library: URL,
-    resources: URL
-) throws -> NumiWindowSceneChoice {
-    let files = FileManager.default
-    try files.createDirectory(at: library, withIntermediateDirectories: true)
-    let destination = library.appending(path: "Panda Tabletop", directoryHint: .isDirectory)
-    let sceneName = "panda-tabletop.numi-window.json"
-    let staged = library.appending(path: pandaImportPrefix + UUID().uuidString, directoryHint: .isDirectory)
-    try files.createDirectory(at: staged, withIntermediateDirectories: false)
-    defer { try? files.removeItem(at: staged) }
-
-    try runNumiCatalogCompiler(resources: resources, arguments: [
-        "--panda-model", selection.path, "--output", staged.path,
-        "--metallib", resources.appending(path: "MetalRobo.metallib").path,
-    ])
-    guard numiWindowReadScene(at: staged.appending(path: sceneName)) != nil
-    else { throw CocoaError(.fileReadCorruptFile) }
-    do {
-        try files.moveItem(at: staged, to: destination)
-    } catch {
-        // The fixed destination preserves an already installed copy of the
-        // same pinned scene, including when another window publishes first.
-        guard numiWindowReadScene(at: destination.appending(path: sceneName)) != nil
-        else { throw error }
-    }
-    guard let scene = numiWindowReadScene(at: destination.appending(path: sceneName))
-    else { throw CocoaError(.fileReadCorruptFile) }
-    return scene
 }
 
 public func numiWindowSceneCatalog() -> [NumiWindowSceneChoice] {
@@ -764,6 +934,7 @@ private final class WindowFrameDelivery: @unchecked Sendable {
 struct NumiWindowPolicySelection: Sendable {
     let choiceID: String
     let policyURL: URL?
+    var replay: NumiWindowReplaySelection? = nil
 }
 
 struct NumiWindowCameraControl: Sendable {
@@ -1218,7 +1389,6 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         let fileMenu = NSMenu(title: "File")
         for (title, action, key) in [
             ("Open Robot or Project…", #selector(openRobotProject), "o"),
-            ("Open Panda Model…", #selector(openPandaModel), ""),
             ("Edit Experiment…", #selector(editRobotProject), ""),
             ("Export Robot Project…", #selector(exportRobotProject), "e"),
         ] {
@@ -1249,6 +1419,9 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             withTitle: "Restart Simulation", action: #selector(restartSimulation), keyEquivalent: "r"
         )
         restart.target = self
+        simulationMenu.addItem(.separator())
+        simulationMenu.addItem(withTitle: "Replay Recorded Failure…",
+                               action: #selector(openRecordedReplay), keyEquivalent: "").target = self
         let simulationItem = NSMenuItem()
         simulationItem.submenu = simulationMenu
         mainMenu.addItem(simulationItem)
@@ -1282,11 +1455,18 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         if item.action == #selector(exportStateSamples) {
             return !stateSamples.isEmpty && !reconfiguring
         }
-        if item.action == #selector(openPandaModel) || item.action == #selector(openRobotProject) {
+        if item.action == #selector(openRobotProject) {
             return !importingModel && !reconfiguring && !trainingActive
         }
         if item.action == #selector(exportRobotProject) || item.action == #selector(editRobotProject) {
-            return activeChoice?.projectFolder != nil && !importingModel && !reconfiguring && !trainingActive
+            guard let folder = activeChoice?.projectFolder,
+                  !importingModel && !reconfiguring && !trainingActive else { return false }
+            return item.action != #selector(editRobotProject) ||
+                (try? NumiRobotProject.read(from: folder))?.profile != "panda_tabletop"
+        }
+        if item.action == #selector(openRecordedReplay) {
+            guard let folder = activeChoice?.projectFolder else { return false }
+            return !reconfiguring && !trainingActive && !NumiWindowReplayRecord.folders(in: folder).isEmpty
         }
         if item.action == #selector(singleStep) {
             return paused && !reconfiguring && !trainingActive
@@ -1317,25 +1497,33 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         panel.allowedContentTypes = [Self.urdfType, .xml, Self.projectType]
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
-            do {
-                if url.pathExtension.lowercased() == "numiproject" {
-                    try self.prepareRobotProject(from: url, settings: NumiRobotProject.read(from: url))
-                } else {
-                    let candidate = url.deletingPathExtension().appendingPathExtension("srdf")
-                    let srdf = url.pathExtension.lowercased() == "urdf" &&
-                        FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
-                    self.startSceneImport(message: "Importing robot…") { library, resources in
-                        try importRobotProject(source: url, srdf: srdf, settings: nil,
-                                               name: nil, library: library, resources: resources)
-                    }
-                }
-            } catch {
-                self.presentProjectError(error)
-            }
+            self.importRobotOrProject(at: url)
         }
     }
 
-    private func prepareRobotProject(from folder: URL, settings: NumiRobotProject, name: String? = nil) throws {
+    func importRobotOrProject(at url: URL, onError: ((Error) -> Void)? = nil) {
+        do {
+            if url.pathExtension.lowercased() == "numiproject" {
+                try prepareRobotProject(from: url, settings: NumiRobotProject.read(from: url),
+                                        onError: onError)
+            } else {
+                let candidate = url.deletingPathExtension().appendingPathExtension("srdf")
+                let srdf = url.pathExtension.lowercased() == "urdf" &&
+                    FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
+                startSceneImport(message: "Importing robot…", onError: onError) { library, resources in
+                    try importRobotProject(source: url, srdf: srdf, settings: nil,
+                                           name: nil, library: library, resources: resources)
+                }
+            }
+        } catch {
+            if let onError { onError(error) } else { presentProjectError(error) }
+        }
+    }
+
+    private func prepareRobotProject(
+        from folder: URL, settings: NumiRobotProject, name: String? = nil,
+        onError: ((Error) -> Void)? = nil
+    ) throws {
         let mjcf = settings.source_format == "mjcf"
         let source = folder.appending(path: mjcf ? "source/model.xml" : "source/model.urdf")
         let parent = folder.resolvingSymlinksInPath().standardizedFileURL.path + "/"
@@ -1347,9 +1535,11 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         if let srdf, !srdf.resolvingSymlinksInPath().path.hasPrefix(parent) {
             throw CocoaError(.fileReadCorruptFile)
         }
-        startSceneImport(message: "Compiling experiment…") { library, resources in
-            try importRobotProject(source: source, srdf: srdf, settings: settings,
-                                   name: name ?? settings.name, library: library, resources: resources)
+        startSceneImport(message: "Compiling experiment…", onError: onError) { library, resources in
+            let experiment = settings.profile == "panda_tabletop" ? nil : settings
+            return try importRobotProject(source: source, srdf: srdf, settings: experiment,
+                                          name: name ?? settings.name, library: library, resources: resources,
+                                          replaysFrom: name == nil ? folder : nil)
         }
     }
 
@@ -1431,7 +1621,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     private func startSceneImport(
-        message: String,
+        message: String, onError: ((Error) -> Void)? = nil,
         operation: @escaping @Sendable (URL, URL) throws -> NumiWindowSceneChoice
     ) {
         guard !importingModel, let resources = numiWindowAppResources() else { return }
@@ -1466,20 +1656,8 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             } catch {
                 guard !closed else { return }
                 showPolicyStatus("Scene import failed")
-                await NSAlert(error: error).beginSheetModal(for: window)
-            }
-        }
-    }
-
-    @objc private func openPandaModel() {
-        let panel = NSOpenPanel()
-        panel.title = "Open Panda Model"
-        panel.message = "Choose the stock Panda panda.xml or scene.xml from MuJoCo Menagerie."
-        panel.allowedContentTypes = [.xml]
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard let self, response == .OK, let selection = panel.url else { return }
-            self.startSceneImport(message: "Importing Panda Tabletop…") { library, resources in
-                try importPandaScene(from: selection, to: library, resources: resources)
+                if let onError { onError(error) }
+                else { await NSAlert(error: error).beginSheetModal(for: window) }
             }
         }
     }
@@ -2227,7 +2405,98 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         setup.present(over: window)
     }
 
-    private func requestScene(_ choice: NumiWindowSceneChoice) {
+    @objc private func openRecordedReplay() {
+        guard let choice = activeChoice, let folder = choice.projectFolder else { return }
+        let folders = NumiWindowReplayRecord.folders(in: folder)
+        guard !folders.isEmpty else { return }
+        let selector = NSAlert()
+        selector.messageText = "Open a recorded replay"
+        selector.addButton(withTitle: "Open")
+        selector.addButton(withTitle: "Cancel")
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 28))
+        popup.addItems(withTitles: folders.map(\.lastPathComponent))
+        selector.accessoryView = popup
+        selector.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn, popup.indexOfSelectedItem >= 0 else { return }
+            let selected = folders[popup.indexOfSelectedItem]
+            do {
+                let record = try NumiWindowReplayRecord.load(from: selected, for: choice)
+                self.showReplay(record, in: selected, choice: choice)
+            } catch {
+                NSAlert(error: error).beginSheetModal(for: self.window)
+            }
+        }
+    }
+
+    private func showReplay(_ record: NumiWindowReplayRecord, in folder: URL, choice: NumiWindowSceneChoice) {
+        let alert = NSAlert()
+        alert.messageText = record.label
+        alert.informativeText = "Choose where to pause within \(record.controls) controls."
+        let timeline = NumiReplayTimeline(record: record, folder: folder)
+        alert.accessoryView = timeline
+        alert.addButton(withTitle: "Replay")
+        alert.addButton(withTitle: "Cancel")
+        if record.controls > 1 { alert.addButton(withTitle: "Preview Branch…") }
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            if response == .alertFirstButtonReturn {
+                self.requestScene(choice, replay: record.selection(in: folder, at: timeline.control))
+            } else if response == .alertThirdButtonReturn {
+                guard timeline.control < record.controls else {
+                    let message = NSAlert()
+                    message.messageText = "Choose a control before the end to branch"
+                    message.beginSheetModal(for: self.window) { _ in
+                        self.showReplay(record, in: folder, choice: choice)
+                    }
+                    return
+                }
+                self.configureReplayBranch(record, at: timeline.control, in: folder, choice: choice)
+            }
+        }
+    }
+
+    private func configureReplayBranch(
+        _ record: NumiWindowReplayRecord, at control: Int, in folder: URL,
+        choice: NumiWindowSceneChoice
+    ) {
+        let channels: [String]
+        if let project = choice.projectFolder, let settings = try? NumiRobotProject.read(from: project),
+           let stored = settings.action_channels, stored.count == record.action_count {
+            channels = stored.map(\.joint)
+        } else if record.action_count == 9,
+                  let project = choice.projectFolder, (try? NumiRobotProject.read(from: project))?.profile == "panda_tabletop" {
+            channels = (1...7).map { "Joint \($0)" } + ["Left finger", "Right finger"]
+        } else {
+            channels = (1...record.action_count).map { "Actuator \($0)" }
+        }
+        let selector = NSPopUpButton(frame: .zero)
+        selector.addItems(withTitles: channels)
+        let value = NSTextField(string: "0")
+        value.placeholderString = "−1 to 1"
+        let controls = NSStackView(views: [selector, value])
+        controls.orientation = .horizontal
+        value.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        controls.frame = NSRect(x: 0, y: 0, width: 320, height: 30)
+        let alert = NSAlert()
+        alert.messageText = "Preview a branch"
+        alert.informativeText = "Set one actuator command from −1 to 1 for controls after \(control)."
+        alert.addButton(withTitle: "Preview")
+        alert.addButton(withTitle: "Cancel")
+        alert.accessoryView = controls
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn else { return }
+            guard let command = Float(value.stringValue), command.isFinite, abs(command) <= 1 else {
+                let message = NSAlert()
+                message.messageText = "Enter a command from −1 to 1"
+                message.beginSheetModal(for: self.window)
+                return
+            }
+            let branch = NumiWindowReplaySelection.ActuatorOverride(index: selector.indexOfSelectedItem, value: command)
+            self.requestScene(choice, replay: record.selection(in: folder, at: control, branch: branch))
+        }
+    }
+
+    private func requestScene(_ choice: NumiWindowSceneChoice, replay: NumiWindowReplaySelection? = nil) {
         guard !reconfiguring else {
             return
         }
@@ -2262,7 +2531,11 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         loadingLabel.isHidden = hasPresentedFrame
         updateCoachCard()
         updateChrome(force: true)
-        onSceneSelected?(choice.id)
+        if let replay {
+            onPolicySelected?(NumiWindowPolicySelection(choiceID: choice.id, policyURL: nil, replay: replay))
+        } else {
+            onSceneSelected?(choice.id)
+        }
     }
 
     private func finishReconfiguration() {
@@ -2403,9 +2676,13 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         updateChrome(force: true)
     }
 
-    func showCompletedReplay() {
+    func showCompletedReplay(at control: Int?) {
         if !paused { togglePause() }
-        showPolicyStatus("Replay complete · ⌘R to restart")
+        if let control {
+            showPolicyStatus("Paused at replay control \(control) · Resume to continue")
+        } else {
+            showPolicyStatus("Replay complete · ⌘R to restart")
+        }
     }
 
     func showPhysicsPaused(_ summary: String) {
@@ -2981,6 +3258,15 @@ public final class NumiWindowBridge: @unchecked Sendable {
         requestPolicySelection(selection)
     }
 
+    func requestProjectForRuntimeCheck(_ url: URL) {
+        DispatchQueue.main.async { [window] in
+            window.importRobotOrProject(at: url) { error in
+                FileHandle.standardError.write(Data("numi project check import failed: \(error)\n".utf8))
+                window.closeWindow()
+            }
+        }
+    }
+
     func closeAfterRuntimeCheck() {
         stateCondition.withLock { runtimeCheckPassed = true }
         DispatchQueue.main.async { [window] in
@@ -2992,9 +3278,9 @@ public final class NumiWindowBridge: @unchecked Sendable {
         stateCondition.withLock { runtimeCheckPassed }
     }
 
-    func pauseAfterReplay() {
+    func pauseAfterReplay(at control: Int? = nil) {
         setSimulationPaused(true)
-        DispatchQueue.main.async { [window] in window.showCompletedReplay() }
+        DispatchQueue.main.async { [window] in window.showCompletedReplay(at: control) }
     }
 
     func pauseAfterPhysicsFailure(_ summary: String) {

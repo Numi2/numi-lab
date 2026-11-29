@@ -1,9 +1,10 @@
 # Panda Tabletop
 
-Open **File → Open Panda Model** in Numi Lab and select `panda.xml` or
+Open **File → Open Robot or Project** in Numi Lab and select `panda.xml` or
 `scene.xml` from the pinned [MuJoCo Menagerie Panda model](https://github.com/google-deepmind/mujoco_menagerie/tree/eea4c7431b63da8278b0ff31638e0b0e941cec0e/franka_emika_panda).
 Keep the stock `assets` directory beside the XML. The app saves the
-compiled scene at `~/Library/Application Support/Numi Lab/Scenes/Panda Tabletop`.
+compiled project in `~/Library/Application Support/Numi Lab/Scenes`. Use
+**File → Export Robot Project** to save a named copy.
 The task starts with open fingers, approaches the cube, closes, lifts, and
 holds. The app pauses at the final frame. **Command-R** replays the task
 from the same initial pose.
@@ -34,7 +35,7 @@ native-only run uses the Python 3.11+ standard library.
 
 ```sh
 app="/path/to/Numi Lab.app"
-scene="$HOME/Library/Application Support/Numi Lab/Scenes/Panda Tabletop/panda-tabletop.numi-window.json"
+scene="/path/to/Panda Tabletop.numiproject/panda-tabletop.numi-window.json"
 
 python3 compare.py "$scene" \
   --rollout "$app/Contents/MacOS/metalrobo_task_rollout" \
@@ -77,8 +78,8 @@ You can also compile without opening the app. Use an empty output directory.
 
 ```sh
 "$app/Contents/Helpers/metalrobo_numi_window_catalog_compile" \
-  --panda-model "/path/to/Panda Model/scene.xml" \
-  --output /path/to/new-panda-scene \
+  --mjcf "/path/to/Panda Model/scene.xml" \
+  --output "/path/to/Panda Tabletop.numiproject" \
   --metallib "$app/Contents/Resources/MetalRobo.metallib"
 ```
 
@@ -86,3 +87,48 @@ To repeat the same trajectory with a different object, pass
 `--panda-cube-mass` in kilograms and `--panda-cube-friction` as a coefficient
 while compiling. Use a fresh output directory per variant. The comparison
 reads those values from the compiled scene and applies them to the MuJoCo cube.
+
+## Find and replay a grasp loss
+
+Install the repository's `python` package in a virtual environment, then
+run the sweep on a freshly compiled Panda project.
+
+```sh
+python3 failure_replay.py "/path/to/Panda Tabletop.numiproject" \
+  --app "/Applications/Numi Lab.app" --worlds 512
+```
+
+The sweep varies the jaw position targets during a loaded hold. It retains
+an unchanged control world, finds a world that loses the object and checks
+the first loss of bilateral load using the native contact-force trace.
+The script verifies the selected world's state against a one-world replay.
+It stores the failure and a verified branch that restores the jaw commands
+while preserving the original action, state, sensor, and contact prefix.
+Open the project in Numi Lab and choose **Simulation → Replay Recorded Failure**
+to inspect the event or the branch. The two saved runs can also be verified
+from Python with `metalrobo.replay.verify_replay`.
+
+## Apple M6 qualification
+
+The 16 GiB M6 ran the compiled loaded tabletop scene through 370 controls
+per world with four 5 ms physics substeps per control. These timings are
+warm, with trace export disabled and every control accepted.
+
+| Worlds | Numi full task | MuJoCo 4.0.1 CPU physics only | MuJoCo CPU task comparator |
+|---:|---:|---:|---:|
+| 128 | 86.28 ms | 395.86 ms | 388.87 ms |
+| 512 | 334.67 ms | 1,591.54 ms | 1,527.66 ms |
+
+The physics-only baseline used five interleaved pairs with a separately tuned
+12-thread worker pool. The CPU task comparator used the same applied command
+targets and added observation history, bilateral jaw loads, and task metrics.
+Its measurements used a separate five-run series and its task metrics are
+implemented independently. See [MuJoCo 4.0.1](https://github.com/google-deepmind/mujoco/releases/tag/4.0.1)
+for the reference runtime.
+
+The nominal one-world task took 18.12 ms warm. Across three object masses,
+two additional jaw settings and the open-jaw control, state and contact
+traces reproduced exactly. Loaded mean jaw forces agreed within 1.64% and
+lift within 4 mm against the matched MuJoCo scenes. These results establish
+simulation agreement for the measured workflows. A hardware comparison
+requires calibrated force and slip measurements from the same grasp setup.

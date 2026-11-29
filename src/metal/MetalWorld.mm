@@ -656,6 +656,7 @@ struct MetalWorldSubmissionState {
     bool nativeTask = false;
     bool captureContactEvidence = false;
     bool publishFinalState = true;
+    bool publishCompactDriveEffort = false;
     bool publishStateTrajectory = true;
     bool ownsInFlight = false;
 };
@@ -9087,7 +9088,8 @@ bool requestsCompactArticulation(
     constexpr auto unsupportedTaskFlags =
         MR_TASK_PROGRAM_THREAT_TEACHER | MR_TASK_PROGRAM_TERRAIN |
         MR_TASK_PROGRAM_INTERACTION_RESET | MR_TASK_PROGRAM_INTERACTION_REFERENCE;
-    return config.preferCompactArticulation && batch.environmentCount == 1u &&
+    return config.preferCompactArticulation && batch.environmentCount != 0u &&
+        (batch.environmentCount == 1u || !config.captureContactEvidence) &&
         task.valid() && task.randomizationOperators().empty() &&
         task.impactEvents().empty() &&
         (task.header().schedule.w & unsupportedTaskFlags) == 0u &&
@@ -9178,7 +9180,19 @@ void prepareCompactArticulation(
 
     MRResidentProgramGPU program{};
     try {
-        program = detail::compileResidentArticulation(world, batch.initialSceneBodies);
+        const auto initialScene = batch.initialSceneBodies.first(world.sceneBodyCount());
+        // Static scenery is part of the compact program. This path shares
+        // that program only among worlds with identical authored scenery.
+        if (!initialScene.empty()) {
+            for (std::size_t environment = 1u; environment < batch.environmentCount; ++environment) {
+                const auto scene = batch.initialSceneBodies.subspan(
+                    environment * initialScene.size(), initialScene.size());
+                if (std::memcmp(scene.data(), initialScene.data(), initialScene.size_bytes()) != 0) {
+                    return;
+                }
+            }
+        }
+        program = detail::compileResidentArticulation(world, initialScene);
         detail::bindResidentArticulationActions(config.taskProgram, config.timestepSeconds, program);
     } catch (const std::invalid_argument&) {
         return;
@@ -9231,7 +9245,10 @@ void prepareCompactArticulation(
     if (context.compactArticulationPipeline == nil) return;
     id<MTLBuffer> programBuffer = [context.device newBufferWithBytes:&program
         length:sizeof(program) options:MTLResourceStorageModeShared];
-    id<MTLBuffer> warmBuffer = [context.device newBufferWithLength:sizeof(MRResidentWarmStateGPU)
+    const std::size_t warmBytes = static_cast<std::size_t>(batch.environmentCount) *
+        sizeof(MRResidentWarmStateGPU);
+    if (warmBytes > context.device.maxBufferLength) return;
+    id<MTLBuffer> warmBuffer = [context.device newBufferWithLength:warmBytes
         options:MTLResourceStorageModePrivate];
     if (programBuffer != nil && warmBuffer != nil) {
         programBuffer.label = @"Compact articulated program";
@@ -9257,7 +9274,8 @@ bool encodeCompactArticulation(
     std::size_t qState,
     std::size_t vState,
     std::size_t sceneState,
-    bool firstControl
+    bool firstControl,
+    std::uint32_t environments
 ) {
     id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
     if (encoder == nil) return false;
@@ -9271,12 +9289,12 @@ bool encodeCompactArticulation(
         {1u, kEffortTrajectory}, {2u, qState}, {3u, vState}, {4u, sceneState},
         {6u, kWorldDispatch}, {7u, kResetMasks}, {9u, kEnvironmentStatuses},
         {10u, kContactStatuses}, {11u, kContacts}, {12u, kWorkingEffort},
-        {13u, kCandidateAcceleration},
+        {13u, kCandidateAcceleration}, {14u, kContactDispatch},
     };
     for (const auto& [slot, buffer] : bindings) {
         [encoder setBuffer:context.buffers[buffer] offset:0u atIndex:slot];
     }
-    [encoder dispatchThreadgroups:MTLSizeMake(1u, 1u, 1u)
+    [encoder dispatchThreadgroups:MTLSizeMake(environments, 1u, 1u)
             threadsPerThreadgroup:MTLSizeMake(96u, 1u, 1u)];
     [encoder endEncoding];
     return true;
@@ -9286,10 +9304,19 @@ bool encodeCompactArticulation(
 // allocation cannot fit, that submission uses the per-control task graph.
 bool ensureCompactTaskScratch(
     detail::MetalWorldContextState& context,
-    std::size_t controls
+    std::size_t controls,
+    std::size_t environments
 ) {
-    const std::size_t frameBytes = controls * sizeof(MRResidentTaskFrameGPU);
-    const std::size_t observationBytes = (controls + 1u) * sizeof(MRResidentTaskObservationGPU);
+    std::size_t frameCount = 0u;
+    std::size_t observationCount = 0u;
+    std::size_t frameBytes = 0u;
+    std::size_t observationBytes = 0u;
+    if (!checkedMultiply(controls, environments, frameCount) ||
+        !checkedMultiply(controls + 1u, environments, observationCount) ||
+        !checkedMultiply(frameCount, sizeof(MRResidentTaskFrameGPU), frameBytes) ||
+        !checkedMultiply(observationCount, sizeof(MRResidentTaskObservationGPU), observationBytes)) {
+        return false;
+    }
     if (frameBytes > context.device.maxBufferLength ||
         observationBytes > context.device.maxBufferLength) {
         return false;
@@ -9329,7 +9356,8 @@ bool encodeCompactTask(
     std::size_t vState,
     std::size_t sceneState,
     bool initialize,
-    std::uint32_t controls
+    std::uint32_t controls,
+    std::uint32_t environments
 ) {
     id<MTLArgumentEncoder> argumentEncoder = context.compactTaskArgumentEncoder;
     [argumentEncoder setArgumentBuffer:context.compactTaskArguments offset:0u];
@@ -9348,14 +9376,14 @@ bool encodeCompactTask(
     struct Pass {
         id<MTLComputePipelineState> pipeline;
         NSString* label;
-        std::uint32_t groups;
+        MTLSize groups;
         std::uint32_t threads;
     };
     const Pass passes[] = {
-        {context.compactTaskRecordPipeline, @"Record resident task physics", 1u, 96u},
-        {context.compactTaskEvaluatePipeline, @"Evaluate resident task frames", controls + 1u, 32u},
-        {context.compactTaskAssemblePipeline, @"Assemble resident task history", controls + 1u, 32u},
-        {context.compactTaskCommitPipeline, @"Commit resident task state", 1u, 32u},
+        {context.compactTaskRecordPipeline, @"Record resident task physics", MTLSizeMake(environments, 1u, 1u), 96u},
+        {context.compactTaskEvaluatePipeline, @"Evaluate resident task frames", MTLSizeMake(controls + 1u, environments, 1u), 32u},
+        {context.compactTaskAssemblePipeline, @"Assemble resident task history", MTLSizeMake(controls + 1u, environments, 1u), 32u},
+        {context.compactTaskCommitPipeline, @"Commit resident task state", MTLSizeMake(environments, 1u, 1u), 32u},
     };
     for (const auto& pass : passes) {
         id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
@@ -9373,7 +9401,7 @@ bool encodeCompactTask(
             [encoder setBuffer:context.compactTaskObservations offset:0u atIndex:5u];
         }
         [encoder setBuffer:context.compactTaskFrames offset:0u atIndex:4u];
-        [encoder dispatchThreadgroups:MTLSizeMake(pass.groups, 1u, 1u)
+        [encoder dispatchThreadgroups:pass.groups
                 threadsPerThreadgroup:MTLSizeMake(pass.threads, 1u, 1u)];
         [encoder endEncoding];
     }
@@ -16464,6 +16492,9 @@ MetalWorldDiagnostics MetalWorldSubmission::wait(
                     staged.layout.initialVElements
                 );
             }
+            if (pending->publishCompactDriveEffort) {
+                staged.finalCompactDriveEffort.resize(staged.layout.initialVElements);
+            }
             if (pending->publishStateTrajectory) {
                 staged.observations.resize(
                     staged.layout.observationElements
@@ -16610,6 +16641,9 @@ MetalWorldDiagnostics MetalWorldSubmission::wait(
                     staged.accelerations,
                     buffers[kAccelerationTrajectory]
                 );
+            }
+            if (pending->publishCompactDriveEffort) {
+                copyOutput(staged.finalCompactDriveEffort, stateOutputBuffer(kWorkingEffort));
             }
             copyOutput(
                 staged.statuses,
@@ -17190,7 +17224,8 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                 selectedState->compactTaskArguments != nil &&
                 !config.policyProgram.valid() && !config.deviceObservationProgram.valid() &&
                 config.taskProgram.layout().motionFeatureCount == 0u &&
-                ensureCompactTaskScratch(*selectedState, diagnostics.layout.dispatch.controlStepCount);
+                ensureCompactTaskScratch(*selectedState, diagnostics.layout.dispatch.controlStepCount,
+                                         batch.environmentCount);
             const std::size_t taskScratch = selectedState->compactTaskFrames.length +
                 selectedState->compactTaskObservations.length;
             selectedState->stats.retainedBufferBytes +=
@@ -17365,7 +17400,7 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
             if (compactTask && !encodeCompactTask(
                     *residentData, *selectedState, commandBuffer, sourceQ, sourceV,
                     sourceScene, uploadInitialState,
-                    diagnostics.layout.dispatch.controlStepCount
+                    diagnostics.layout.dispatch.controlStepCount, batch.environmentCount
                 )) {
                 return reject(
                     std::move(diagnostics),
@@ -17582,7 +17617,8 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                 if (compactArticulation &&
                     (!encodeCompactArticulation(
                          *residentData, *selectedState, commandBuffer, pass,
-                         sourceQ, sourceV, sourceScene, uploadInitialState && controlStep == 0u
+                         sourceQ, sourceV, sourceScene, uploadInitialState && controlStep == 0u,
+                         batch.environmentCount
                      ) ||
                      !encodeWorldBodyProjection(
                          *selectedState, commandBuffer, sourceQ, sourceScene, batch.environmentCount
@@ -18084,6 +18120,10 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                     readbackIndices.push_back(sourceRodEdges);
                 }
             }
+            const bool publishCompactDriveEffort = compactArticulation && config.publishCompactDriveEffort;
+            if (publishCompactDriveEffort) {
+                readbackIndices.push_back(kWorkingEffort);
+            }
             if (config.captureContactEvidence && compactArticulation) {
                 readbackIndices.push_back(kContacts);
             } else if (config.captureContactEvidence) {
@@ -18161,6 +18201,7 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                 config.captureContactEvidence;
             pending->publishFinalState =
                 config.publishFinalState;
+            pending->publishCompactDriveEffort = publishCompactDriveEffort;
             pending->publishStateTrajectory =
                 config.publishStateTrajectory;
             pending->start = std::chrono::steady_clock::now();

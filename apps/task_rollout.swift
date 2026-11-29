@@ -231,6 +231,11 @@ private struct Options {
     var interactionPushMaximumVelocity: Float?
     var interactionPushIntervalSeconds: Float?
     var stateTrace: String?
+    var outcomeTrace: String?
+    var observationTrace: String?
+    var driveEffortTrace: String?
+    var replayPauseControl: Int?
+    var replaySelection: NumiWindowReplaySelection?
     var contactTrace: String?
     var contactForceTrace: String?
     var contactBody: String?
@@ -378,9 +383,13 @@ private struct Options {
                 zeroActions = true
             case "--action-stream":
                 actionStream = try value()
+                actionClip = nil
+                loopActionClip = false
                 index += 1
             case "--action-clip":
                 actionClip = try value()
+                actionStream = nil
+                loopActionClip = false
                 index += 1
             case "--loop-action-clip":
                 loopActionClip = true
@@ -539,6 +548,18 @@ private struct Options {
                             : 0
                     )
                 )
+                index += 1
+            case "--outcome-trace":
+                outcomeTrace = try value()
+                index += 1
+            case "--observation-trace":
+                observationTrace = try value()
+                index += 1
+            case "--drive-effort-trace":
+                driveEffortTrace = try value()
+                index += 1
+            case "--pause-at-control":
+                replayPauseControl = try Self.integer(value(), option)
                 index += 1
             case "--state-trace":
                 stateTrace = try value()
@@ -800,6 +821,15 @@ private struct Options {
         }
         if contactForceTrace != nil && contactBody == nil {
             throw MetalRoboTaskRolloutError.invalidShape("--contact-force-trace requires --contact-body.")
+        }
+        if (outcomeTrace != nil || observationTrace != nil) && repeats != 1 {
+            throw MetalRoboTaskRolloutError.invalidShape("Outcome and observation traces require --repeats 1.")
+        }
+        if driveEffortTrace != nil && (repeats != 1 || chunk != 1) {
+            throw MetalRoboTaskRolloutError.invalidShape("--drive-effort-trace requires --repeats 1 --chunk 1.")
+        }
+        if let replayPauseControl, replayPauseControl < 1 || actionClip == nil {
+            throw MetalRoboTaskRolloutError.invalidShape("--pause-at-control requires a positive control and an action clip.")
         }
         if stateTrace != nil && (repeats != 1 || chunk != 1) {
             throw MetalRoboTaskRolloutError.invalidShape(
@@ -1442,7 +1472,8 @@ private enum TaskRolloutMain {
         for choice: NumiWindowSceneChoice,
         preserving baseline: Options,
         defaultPhysicsSubsteps: Int,
-        policyOverride: URL? = nil
+        policyOverride: URL? = nil,
+        replay: NumiWindowReplaySelection? = nil
     ) throws -> Options {
         var options = try Options(
             arguments: [CommandLine.arguments[0]] + choice.launchArguments,
@@ -1468,6 +1499,14 @@ private enum TaskRolloutMain {
         options.velocityIterations = baseline.velocityIterations
         options.finalVelocityIterations = baseline.finalVelocityIterations
         options.seed = baseline.seed
+        if let replay {
+            options.actionClip = replay.actionClip.path
+            options.loopActionClip = false
+            options.zeroActions = false
+            options.seed = replay.seed
+            options.replayPauseControl = replay.control
+            options.replaySelection = replay
+        }
         if !options.hasAuthoredPhysicsSubsteps {
             options.physicsSubsteps = defaultPhysicsSubsteps
         }
@@ -1690,7 +1729,8 @@ private enum TaskRolloutMain {
         options: Options,
         window: NumiWindowBridge?,
         onFirstPresented: ((NumiWindowPolicyContract) -> Void)? = nil,
-        onRestartPresented: (() -> Void)? = nil
+        onRestartPresented: (() -> Void)? = nil,
+        onReplayCheckpoint: ((Int, [Float]) throws -> Void)? = nil
     ) throws {
             guard window?.isClosed != true else {
                 throw NumiWindowError.closed
@@ -1725,6 +1765,7 @@ private enum TaskRolloutMain {
             let needsStateTrace = options.stateTrace != nil || options.captureDirectory != nil
             var stateReadbackEnabled = needsStateTrace
             if stateReadbackEnabled { try context.setStateReadback(true) }
+            if options.driveEffortTrace != nil { try context.setCompactDriveReadback(true) }
             let streamedActions: [Float]? = try options.actionStream.map {
                 let layout = context.layout
                 let stepEnvironments = options.environments
@@ -1746,10 +1787,29 @@ private enum TaskRolloutMain {
                     expectedCount: elements.partialValue
                 )
             }
-            let actionClip = try options.actionClip.map {
-                try readActionClip(path: $0, actionCount: context.layout.actionCount)
+            let actionClip = try options.actionClip.map { path in
+                let width = context.layout.actionCount
+                var actions = try readActionClip(path: path, actionCount: width)
+                if let replay = options.replaySelection {
+                    guard replay.actionCount == width, replay.control <= actions.count / width else {
+                        throw MetalRoboTaskRolloutError.invalidShape("Replay action layout does not match the project.")
+                    }
+                    if let branch = replay.branch, (0..<width).contains(branch.index) {
+                        for index in stride(from: replay.control * width + branch.index,
+                                            to: actions.count, by: width) {
+                            actions[index] = branch.value
+                        }
+                    }
+                }
+                return actions
             }
             let clipStepCount = actionClip.map { $0.count / context.layout.actionCount }
+            if let pauseControl = options.replayPauseControl,
+               window == nil || pauseControl > (clipStepCount ?? 0) {
+                throw MetalRoboTaskRolloutError.invalidShape(
+                    "The replay checkpoint must be within an action clip in the viewer."
+                )
+            }
             var usesCompiledPolicy =
                 options.nativePolicy || options.policyPack != nil
             if let policyPack = options.policyPack {
@@ -2152,6 +2212,9 @@ private enum TaskRolloutMain {
             var policyRolloutFingerprint:
                 UInt64 = 1_469_598_103_934_665_603
             let outcomeSchema = context.outcomeSchema
+            var outcomeTraceData = Data()
+            var observationTraceData = Data()
+            var driveEffortTraceData = Data()
             var outcomeSums = [Double](
                 repeating: 0,
                 count: outcomeSchema.count
@@ -2203,6 +2266,9 @@ private enum TaskRolloutMain {
             let interactivePreview = window != nil &&
                 options.rolloutPack == nil &&
                 options.stateTrace == nil &&
+                options.outcomeTrace == nil &&
+                options.observationTrace == nil &&
+                options.driveEffortTrace == nil &&
                 options.contactTrace == nil &&
                 options.contactForceTrace == nil &&
                 options.motionFeatureTrace == nil &&
@@ -2273,14 +2339,21 @@ private enum TaskRolloutMain {
                     }
                     let batchLimit = min(singleStep ? 1 : options.chunk, options.steps - completed)
                     let clipRemaining = window == nil ? nil : clipStepCount.map { $0 - globalStep }
-                    let stepCount = if let clipRemaining, clipRemaining > 0 {
+                    let clipLimit = if let clipRemaining, clipRemaining > 0 {
                         min(batchLimit, clipRemaining)
                     } else {
                         batchLimit
                     }
+                    let checkpointRemaining = options.replayPauseControl.map { $0 - globalStep }
+                    let stepCount = if let checkpointRemaining, checkpointRemaining > 0 {
+                        min(clipLimit, checkpointRemaining)
+                    } else {
+                        clipLimit
+                    }
+                    let reachesCheckpoint = checkpointRemaining == stepCount
                     let endsClip = !usesCompiledPolicy && clipRemaining == stepCount
                     let now = CFAbsoluteTimeGetCurrent()
-                    let sampleState = endsClip || (window?.wantsStateSamples == true &&
+                    let sampleState = reachesCheckpoint || endsClip || (window?.wantsStateSamples == true &&
                         (singleStep || now >= nextStateSample))
                     if stateReadbackEnabled != (needsStateTrace || sampleState) {
                         stateReadbackEnabled = needsStateTrace || sampleState
@@ -2495,7 +2568,15 @@ private enum TaskRolloutMain {
                         )
                         completed += stepCount
                         globalStep += stepCount
-                        if endsClip && !options.loopActionClip && accepted {
+                        if accepted && reachesCheckpoint {
+                            window?.pauseAfterReplay(at: globalStep)
+                            if let onReplayCheckpoint {
+                                guard window?.waitForPresentation(after: presentationBeforeAdvance, timeout: 5) == true
+                                else { throw MetalRoboTaskRolloutError.native("The replay checkpoint did not present.") }
+                                try onReplayCheckpoint(globalStep,
+                                    context.finalConfiguration() + context.finalSceneStates())
+                            }
+                        } else if endsClip && !options.loopActionClip && accepted {
                             window?.pauseAfterReplay()
                         }
 
@@ -2592,6 +2673,18 @@ private enum TaskRolloutMain {
                         throw MetalRoboTaskRolloutError.native(
                             "Task-authored outcome shape is inconsistent."
                         )
+                    }
+                    if options.driveEffortTrace != nil {
+                        let effort = try context.finalCompactDriveEffort()
+                        effort.withUnsafeBytes { driveEffortTraceData.append(contentsOf: $0) }
+                    }
+                    if options.observationTrace != nil {
+                        let observations = try context.actorObservations(controlStepCount: stepCount)
+                        observations.withUnsafeBytes { observationTraceData.append(contentsOf: $0) }
+                    }
+                    if options.outcomeTrace != nil {
+                        // The Mac runtime is little-endian. Samples follow control and environment order.
+                        typedOutcomes.withUnsafeBytes { outcomeTraceData.append(contentsOf: $0) }
                     }
                     for transitionIndex in observedTransitions.indices {
                         let base = transitionIndex * outcomeSchema.count
@@ -3051,6 +3144,15 @@ private enum TaskRolloutMain {
 
             let collectionEnd = clock.now
             let collectionLayout = context.layout
+            if let path = options.outcomeTrace {
+                try outcomeTraceData.write(to: URL(fileURLWithPath: path), options: .atomic)
+            }
+            if let path = options.observationTrace {
+                try observationTraceData.write(to: URL(fileURLWithPath: path), options: .atomic)
+            }
+            if let path = options.driveEffortTrace {
+                try driveEffortTraceData.write(to: URL(fileURLWithPath: path), options: .atomic)
+            }
             if let stateTrace = options.stateTrace {
                 try (stateTraceLines.joined(separator: "\n") + "\n")
                     .write(
@@ -3359,6 +3461,8 @@ private enum TaskRolloutMain {
                 "action_fingerprint": String(layout.actionFingerprint),
                 "actor_observation_count": layout.actorObservationCount,
                 "action_count": layout.actionCount,
+                "drive_effort_count": options.driveEffortTrace == nil ? 0 : layout.velocityCount,
+                "outcome_trace_channels": options.outcomeTrace == nil ? [] : outcomeSchema.map(\.id),
                 "outcomes": Dictionary(uniqueKeysWithValues:
                     outcomeSchema.enumerated().map { index, descriptor in
                         (
@@ -3698,6 +3802,8 @@ private enum TaskRolloutMain {
             rawArguments.removeAll { $0.hasPrefix("-psn_") }
         }
         let bundleCheck = resources != nil && Array(rawArguments.dropFirst()) == ["--check"]
+        let checkProject = bundleCheck ? ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_PROJECT"]
+            .map { URL(fileURLWithPath: $0) } : nil
         let bundleDefault = resources != nil && (rawArguments.count == 1 || bundleCheck)
         do {
             if bundleDefault, let resources {
@@ -3819,7 +3925,8 @@ private enum TaskRolloutMain {
                 var runtimeCheckSceneIndex = 0
                 var runtimeCheckAttemptedPolicies: Set<URL> = []
                 var firstFrameReported = false
-                var restartVerified = !bundleCheck
+                var restartVerified = !bundleCheck || checkProject != nil
+                var requestedProjectCheck = false
                 while !window.isClosed {
                     do {
                         try run(
@@ -3856,6 +3963,30 @@ private enum TaskRolloutMain {
                                     )
                                 }
                                 restoringConfirmedConfiguration = false
+                                if let checkProject {
+                                    if !requestedProjectCheck {
+                                        requestedProjectCheck = true
+                                        window.requestProjectForRuntimeCheck(checkProject)
+                                    } else if requestedSelection.replay == nil,
+                                              let choice = sceneChoices.first(where: { $0.id == requestedSelection.choiceID }) {
+                                        writeDiagnostic("numi window check opened \(choice.robotName)")
+                                        let folder = choice.fileURL.deletingLastPathComponent()
+                                        if let replayFolder = NumiWindowReplayRecord.folders(in: folder).first {
+                                            do {
+                                                let replay = try NumiWindowReplayRecord.load(from: replayFolder, for: choice)
+                                                window.requestPolicySelectionForRuntimeCheck(
+                                                    NumiWindowPolicySelection(choiceID: choice.id, policyURL: nil,
+                                                                              replay: replay.selection(in: replayFolder)))
+                                            } catch {
+                                                writeDiagnostic("numi window check rejected replay: \(error)")
+                                                window.reportFailure(numiWindowErrorSummary(error))
+                                            }
+                                        } else {
+                                            window.closeAfterRuntimeCheck()
+                                        }
+                                    }
+                                    return
+                                }
                                 if !restartVerified {
                                     window.requestRestartForRuntimeCheck()
                                     return
@@ -3920,7 +4051,25 @@ private enum TaskRolloutMain {
                                     "__numi_window_missing_scene_check__"
                                 )
                                 runtimeCheckSceneIndex = 1
-                            } : nil
+                            } : nil,
+                            onReplayCheckpoint: checkProject == nil ? nil : { tick, state in
+                                guard let replay = requestedSelection.replay, replay.control == tick else {
+                                    throw MetalRoboTaskRolloutError.native("Unexpected replay checkpoint.")
+                                }
+                                let url = replay.actionClip.deletingLastPathComponent().appending(path: "state.tsv")
+                                let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+                                guard lines.indices.contains(tick) else {
+                                    throw MetalRoboTaskRolloutError.native("The recorded checkpoint is missing.")
+                                }
+                                let fields = lines[tick].split(separator: "\t")
+                                let sameState = state.map { String(format: "%.9g", $0) }
+                                    .elementsEqual(fields.dropFirst().map(String.init))
+                                guard fields.first.flatMap({ Int($0) }) == tick, sameState else {
+                                    throw MetalRoboTaskRolloutError.native("Displayed replay state differs from its recorded checkpoint.")
+                                }
+                                writeDiagnostic("numi window check rendered the exact replay checkpoint at control \(tick)")
+                                window.closeAfterRuntimeCheck()
+                            }
                         )
                         break
                     } catch NumiWindowError.train(let request) {
@@ -3997,7 +4146,8 @@ private enum TaskRolloutMain {
                                 for: choice,
                                 preserving: activeOptions,
                                 defaultPhysicsSubsteps: defaultPhysicsSubsteps,
-                                policyOverride: selection.policyURL
+                                policyOverride: selection.policyURL,
+                                replay: selection.replay
                             )
                             requestedSelection = selection
                         } catch {

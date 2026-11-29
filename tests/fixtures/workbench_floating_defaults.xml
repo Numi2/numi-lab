@@ -1,0 +1,8 @@
+<mujocoinclude>
+  <default>
+    <default class="floating">
+      <joint damping="0.04"/>
+      <geom rgba="0.19 0.53 0.75 1"/>
+    </default>
+  </default>
+</mujocoinclude>

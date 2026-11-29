@@ -148,4 +148,50 @@ assert abs(vectors["mover"][2] - 9.81) < 0.2, vectors
 assert vectors["mover"] == [-force for force in vectors["pedestal"]], vectors
 assert vectors["numi_mjcf_world"] == [0, 0, 0], vectors
 PY
-printf '%s\n' 'Numi Mac workbench passed relocation, motor routing, contact force, and exact replay.'
+for model in floating four_bar; do
+    "$compiler" --mjcf "$repo/tests/fixtures/workbench_$model.xml" \
+        --output "$work/$model.numiproject" --metallib "$library"
+    "$rollout" --scene-file "$work/$model.numiproject/robot-project.numi-window.json" \
+        --headless --steps 200 --state-trace "$work/$model.tsv" >"$work/$model.json"
+done
+"$compiler" --mjcf "$work/floating.numiproject/source/model.xml" \
+    --output "$work/reimported.numiproject" --metallib "$library"
+cmp "$work/floating.numiproject/robot.worldpack" "$work/reimported.numiproject/robot.worldpack"
+sed 's/<joint name="parallel_cranks" joint1="output" joint2="input"\/>/<connect body1="coupler" body2="follower" anchor="0.55 0.3 0.25"\/>/' \
+    "$repo/tests/fixtures/workbench_four_bar.xml" >"$work/cartesian.xml"
+if "$compiler" --mjcf "$work/cartesian.xml" --output "$work/unsupported.numiproject" \
+    --metallib "$library" 2>"$work/cartesian.log"; then
+    printf '%s\n' 'An unsupported Cartesian equality was accepted.' >&2
+    exit 1
+fi
+grep -qi 'connect' "$work/cartesian.log"
+python3 - "$work" <<'PY_TEST'
+import json
+import math
+from pathlib import Path
+import sys
+
+work = Path(sys.argv[1])
+for model in ("floating", "four_bar"):
+    report = json.loads((work / f"{model}.json").read_text())
+    assert report["failed_environment_steps"] == 0, report
+    rows = [list(map(float, row.split())) for row in (work / f"{model}.tsv").read_text().splitlines()[1:]]
+    assert len(rows) == 200
+    if model == "floating":
+        first = rows[0]
+        diagonal = .03 / math.sqrt(2)
+        assert abs(first[1] - (.25 + diagonal)) < 1e-6, first
+        assert abs(first[2] - (.1 + diagonal)) < 1e-6, first
+        assert abs(first[3] - (.77 - 9.81 * .005**2 * 10)) < 1e-6, first
+        assert abs(first[6] - math.sin(math.pi / 8)) < 1e-6, first
+        assert abs(first[7] - math.cos(math.pi / 8)) < 1e-6, first
+        assert max(abs(row[8]) for row in rows) > .01
+    else:
+        assert max(abs(row[1]) for row in rows) > .15
+        for _, crank, coupler, follower, *_ in rows:
+            hinge_a = complex(-.3 * math.sin(crank), .3 * math.cos(crank))
+            hinge_a += .55 * complex(math.cos(crank + coupler), math.sin(crank + coupler))
+            hinge_b = complex(.55 - .3 * math.sin(follower), .3 * math.cos(follower))
+            assert abs(hinge_a - hinge_b) < .001
+PY_TEST
+printf '%s\n' 'Numi Mac workbench passed relocation, motor routing, force, replay, floating base, and four-bar closure.'

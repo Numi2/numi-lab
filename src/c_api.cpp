@@ -4139,6 +4139,26 @@ uint32_t mr_task_rollout_used_compact_task_graph(const MRTaskRolloutHandle* hand
     return requireTaskRolloutHandle(handle) && handle->usedCompactTaskGraph ? 1u : 0u;
 }
 
+int mr_task_rollout_set_compact_drive_readback(
+    MRTaskRolloutHandle* handle, const uint32_t enabled
+) {
+    if (!requireTaskRolloutHandle(handle)) return -1;
+    if (enabled > 1u) {
+        gLastError = "Task-rollout drive-readback flag is invalid.";
+        return -1;
+    }
+    handle->stepConfig.publishCompactDriveEffort = enabled != 0u;
+    gLastError.clear();
+    return 0;
+}
+
+const float* mr_task_rollout_final_compact_drive(const MRTaskRolloutHandle* handle) {
+    if (!requireTaskRolloutHandle(handle) || handle->result.finalCompactDriveEffort.empty()) {
+        return nullptr;
+    }
+    return handle->result.finalCompactDriveEffort.data();
+}
+
 int mr_task_rollout_set_state_readback(
     MRTaskRolloutHandle* handle,
     const uint32_t enabled

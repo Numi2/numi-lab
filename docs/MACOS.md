@@ -25,8 +25,8 @@ folder. Use the [source viewer](NUMI_CLI.md) for building catalogs and training.
 same-name SRDF or a supported MuJoCo MJCF XML model. Cooked scenes are stored
 in the scene library. **File → Edit Experiment** saves a new copy with its own gravity,
 friction, and effort amplitude. **File → Export Robot Project** creates a
-portable `.numiproject` package with the source, assets, settings, and native
-packs. Open the package to compile it into the local library. Each project
+portable `.numiproject` package with the source, assets, settings, native
+packs, and recorded replays. Open it to compile the project into the local library. Each project
 must include a movable, actuated joint with a positive authored effort limit
 and at least one visual. Relative OBJ, STL, and GLB meshes must live under
 the URDF directory. Visual primitives support box, sphere, and cylinder.
@@ -35,11 +35,14 @@ from the robot selector.
 
 ### MJCF support
 
-Use a standalone `.xml` file with named fixed-base bodies, explicit mass
-and inertia, up to one hinge or limited slide per body, and at least one
-direct joint motor. Motors use positive scalar gear and symmetric control
-limits. The importer preserves joint pivots, quaternion orientations, limits,
-damping, and the authored downward gravity and timestep. The timestep must
+Use an `.xml` file with named bodies, explicit mass and inertia, up to one
+hinge or limited slide per body, and at least one direct joint motor with
+positive scalar gear and symmetric control limits. The importer preserves
+joint pivots, quaternion orientations, limits, actuated-joint damping, and
+the authored downward gravity and timestep. A single top-level floating
+articulation can use `freejoint` or `joint type="free"`. Local includes and
+nested defaults can supply supported joint, geom, and motor attributes.
+Local convex OBJ and STL meshes support per-axis scale. The timestep must
 divide the 20 ms control period into 1–100 equal substeps. Body geoms can be
 boxes, spheres, and cylinders with standard collision masks or both masks
 set to zero for visual-only geometry. An optional horizontal world plane at
@@ -51,12 +54,15 @@ Normalized action rows follow the MJCF motor declaration order. The project's
 name when present. When recooking an older project, use the regenerated
 channel map to align existing action clips.
 
-Models with defaults, includes, meshes, floating joints, custom contact
-parameters, or other unsupported MJCF features report an error with the XML
-line that needs attention. Numi Lab runs imported projects with its own Metal
-solver and contact model. Exported MJCF projects retain the input XML and the
-compiled model. The [comparison fixture](../tests/fixtures/workbench_pendulum.xml)
-is a small example you can open directly in the app.
+For joint couplings, `equality/joint` accepts two independent hinge coordinates
+or two independent slide coordinates of the same type and a zero-offset linear
+ratio. The [four-bar fixture](../tests/fixtures/workbench_four_bar.xml) uses
+two couplings to close a parallelogram. Models that use Cartesian loop
+constraints such as `connect`, custom contact parameters, or unsupported
+elements report an error with the XML line that needs attention. Numi Lab runs
+imported projects with its own Metal solver and contact model. Exported projects
+keep a portable source model and the compiled packs. The [floating arm](../tests/fixtures/workbench_floating.xml)
+and [pendulum](../tests/fixtures/workbench_pendulum.xml) can be opened directly.
 
 **View → Export State Samples** writes up to the latest 300 samples, taken
 about five times a second while the inspector is open. Headless
@@ -70,9 +76,28 @@ the tangential components. Sum the rows for each tick and opposing body to
 measure its net contribution. The
 [Python experiment API](#script-a-run) can compile and run the same project.
 
-**File → Open Panda Model** imports the pinned stock Panda from MuJoCo
-Menagerie into the native tabletop grasp workflow. The [Panda example](../examples/panda_tabletop/README.md)
-lists the supported model revision and the headless comparison commands.
+Choose the pinned MuJoCo Menagerie `panda.xml` or `scene.xml` in the regular
+**File → Open Robot or Project** dialog to open the native Panda tabletop
+workflow. The [Panda example](../examples/panda_tabletop/README.md) lists
+the supported revision and the headless comparison commands.
+
+## Replay a failure
+
+Open a project that contains a recorded run and choose **Simulation →
+Replay Recorded Failure**. The timeline shows the event marker. Drag the
+slider to inspect any accepted control, then choose **Replay** to run from
+the recorded reset and pause at that control. **Preview Branch** changes
+one actuator command after the selected control. Resume to see its effect.
+
+Python's `metalrobo.replay` module records, verifies, and saves branches inside
+the same project. A recorded run binds the action clip and physics packs to
+accepted state and task observations, with optional contact vectors and the
+compact solver's last-substep drive terms. The timeline shows the Panda arm's
+tracking error and measured jaw contact load per control. A command at its
+normalized limit and a solver drive term at its authored force or torque
+limit are separate fields. Copy or export the whole `.numiproject` to share
+the run. Checkpoints reconstruct solver history from the recorded reset and
+action prefix. See the [Panda failure example](../examples/panda_tabletop/README.md#find-and-replay-a-grasp-loss).
 
 The bundled X500 Flight Demo repeats a climb, turn, and descent from a
 fixed camera. All four propellers follow the simulated motor speeds and
@@ -181,3 +206,10 @@ and [iOS target](IOS.md).
 
 Export forces from a single environment with
 `experiment.run(contact_body="mover", contact_force_trace=Path("forces.tsv"))`.
+Use `action_stream` for distinct controls per world. Store little-endian
+Float32 values in control, world, then actuator order. `outcome_trace` and
+`observation_trace` return little-endian Float32 values in control, world,
+then channel order. The run report supplies the channel names or width.
+`drive_effort_trace` samples generalized drive terms on the compact solver
+at the final physics substep of each control. Prismatic terms use newtons
+and revolute terms use newton-metres.

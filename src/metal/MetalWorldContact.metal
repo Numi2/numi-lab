@@ -7658,6 +7658,7 @@ kernel void mr_world_solve_generalized_constraints(
                 const float3 direction =
                     row.direction.xyz;
                 float response = row.regularization;
+                float relative = 0.0f;
                 bool hasArticulation = false;
                 for (uint endpointIndex = 0u;
                      endpointIndex < block.endpointCount;
@@ -7719,6 +7720,10 @@ kernel void mr_world_solve_generalized_constraints(
                             inverseRodMasses[
                                 endpoint.objectIndex
                             ] * dot(direction, direction);
+                        relative += sign * dot(
+                            direction,
+                            candidateRodNodes[rodNodeBase + endpoint.objectIndex].velocity.xyz
+                        );
                     } else if (
                         endpoint.jacobianKind ==
                         MR_CONSTRAINT_IR_JACOBIAN_BODY_LOCAL_POINT
@@ -7735,14 +7740,15 @@ kernel void mr_world_solve_generalized_constraints(
                             candidateBodies[
                                 bodyBase + endpoint.objectIndex
                             ];
-                        const float3 point =
-                            body.position.xyz +
-                            multiply(
-                                rotationMatrix(
-                                    body.orientation
-                                ),
-                                endpoint.anchor.xyz
-                            );
+                        const float3 lever = multiply(
+                            rotationMatrix(body.orientation),
+                            endpoint.anchor.xyz
+                        );
+                        const float3 point = body.position.xyz + lever;
+                        relative += sign * dot(
+                            direction,
+                            body.linearVelocityAndInverseMass.xyz + cross(body.angularVelocity.xyz, lever)
+                        );
                         const float3 endpointImpulse =
                             sign * direction;
                         response += dot(
@@ -7777,6 +7783,8 @@ kernel void mr_world_solve_generalized_constraints(
                     statuses[environment] = status;
                     return;
                 }
+                // Every row sees the velocity left by the previous impulse,
+                // including the pre-contact sweep and the other endpoints.
                 for (uint dof = 0u;
                      dof < dispatch.nv;
                      ++dof) {
@@ -7785,8 +7793,8 @@ kernel void mr_world_solve_generalized_constraints(
                         solution[dof],
                         response
                     );
+                    relative = fma(rightHandSide[dof], velocity[dof], relative);
                 }
-                const float relative = row.relativeVelocity;
                 if (!(response > 1.0e-12f) ||
                     !isfinite(response) ||
                     !isfinite(relative)) {

@@ -14,11 +14,62 @@ struct ResidentTaskResources {
 #undef MR_TASK_RESOURCE
 };
 
+struct ResidentTaskSlice {
+#define MR_TASK_SLICE(Index, Type, Field, Buffer) device Type* Field;
+    MR_RESIDENT_TASK_ARGUMENTS(MR_TASK_SLICE)
+#undef MR_TASK_SLICE
+    device float* rawActions;
+    uint environment;
+};
+
 namespace {
+
+ResidentTaskSlice residentTaskSlice(constant ResidentTaskResources& buffers, uint environment) {
+    ResidentTaskSlice r;
+#define MR_TASK_SLICE(Index, Type, Field, Buffer) r.Field = buffers.Field;
+    MR_RESIDENT_TASK_ARGUMENTS(MR_TASK_SLICE)
+#undef MR_TASK_SLICE
+    r.environment = environment;
+    const uint actionCount = r.program->counts0.x;
+    const uint stateStride = r.program->layout.w * actionCount;
+    const uint actorStride = r.program->layout.x * r.program->layout.y;
+    const uint criticStride = r.program->counts0.z * r.program->articulation.w;
+    r.rawActions = r.actionHistory + r.world->environmentCount * stateStride +
+        environment * actionCount;
+    r.actionHistory += environment * stateStride;
+    r.actorHistory += environment * actorStride;
+    r.cleanHistory += environment * actorStride;
+    r.criticHistory += environment * criticStride;
+    r.actor += environment * actorStride;
+    r.critic += environment * criticStride;
+    if ((r.program->schedule.w & MR_TASK_PROGRAM_CRITIC_INCLUDES_CLEAN_HISTORY) != 0u) {
+        r.critic += environment * actorStride;
+    }
+    r.actions += environment * actionCount;
+    r.q += environment * r.world->qStride;
+    r.v += environment * r.world->vStride;
+    r.effort += environment * r.world->effortEnvironmentStride;
+    r.acceleration += environment * r.world->vStride;
+    r.scene += environment * r.contactDispatch->sceneBodyStride;
+    r.initialScene += environment * r.contactDispatch->sceneBodyStride;
+    r.bodies += environment * r.contactDispatch->bodyStateStride;
+    r.contacts += environment * r.contactDispatch->constraintStride;
+    r.observations += environment * r.world->observationEnvironmentStride;
+    r.accelerations += environment * r.world->vStride;
+    r.resetMasks += environment;
+    r.evidence += environment;
+    r.state += environment;
+    r.contactStatus += environment;
+    r.status += environment;
+    r.contactStatuses += environment;
+    r.statuses += environment;
+    r.transitions += environment;
+    return r;
+}
 
 void projectResidentTaskBodies(
     constant MRResidentProgramGPU& program,
-    constant ResidentTaskResources& r,
+    thread const ResidentTaskSlice& r,
     threadgroup const ResidentScratch& scratch,
     uint lane
 ) {
@@ -80,10 +131,11 @@ MRResidentBodySampleGPU recordedPose(
 // can prepare physics ahead of the task publication pass.
 kernel void mr_resident_task_record_physics(
     constant MRResidentProgramGPU& program [[buffer(0)]],
-    constant ResidentTaskResources& r [[buffer(1)]],
-    device MRResidentWarmStateGPU& persistent [[buffer(2)]],
+    constant ResidentTaskResources& buffers [[buffer(1)]],
+    device MRResidentWarmStateGPU* warmStates [[buffer(2)]],
     constant uint& initialize [[buffer(3)]],
-    device MRResidentTaskFrameGPU* frames [[buffer(4)]],
+    device MRResidentTaskFrameGPU* allFrames [[buffer(4)]],
+    uint environment [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]],
     uint wave [[simdgroup_index_in_threadgroup]]
 ) {
@@ -92,6 +144,9 @@ kernel void mr_resident_task_record_physics(
     threadgroup uint stripeCounts[2];
     threadgroup uint factorStatus;
     threadgroup uint islandStatus[3];
+    const ResidentTaskSlice r = residentTaskSlice(buffers, environment);
+    device MRResidentWarmStateGPU& persistent = warmStates[environment];
+    device MRResidentTaskFrameGPU* frames = allFrames + environment * r.world->controlStepCount;
 
     const uint actionCount = r.program->counts0.x;
     const uint filterBase = (r.program->layout.w - 1u) * actionCount;
@@ -236,7 +291,7 @@ namespace {
 
 MRBodyStateGPU taskFrameBody(
     constant MRResidentProgramGPU& program,
-    constant ResidentTaskResources& r,
+    thread const ResidentTaskSlice& r,
     device const MRResidentTaskFrameGPU& frame,
     uint index,
     bool reset
@@ -258,7 +313,7 @@ MRBodyStateGPU taskFrameBody(
 }
 
 float taskRawAction(
-    constant ResidentTaskResources& r,
+    thread const ResidentTaskSlice& r,
     uint resetIndex,
     int tick,
     uint action
@@ -271,7 +326,7 @@ float taskRawAction(
 
 float evaluateResidentObservation(
     constant MRResidentProgramGPU& program,
-    constant ResidentTaskResources& r,
+    thread const ResidentTaskSlice& r,
     device const MRResidentTaskFrameGPU& frame,
     MRTaskObservationOperatorGPU operation,
     device const MRTaskActionBindingGPU* actions,
@@ -311,7 +366,7 @@ float evaluateResidentObservation(
 
 MRTaskTransitionGPU evaluateResidentReward(
     constant MRResidentProgramGPU& program,
-    constant ResidentTaskResources& r,
+    thread const ResidentTaskSlice& r,
     device const MRResidentTaskFrameGPU& frame,
     device const MRTaskActionBindingGPU* actions,
     uint control
@@ -411,13 +466,13 @@ MRTaskTransitionGPU evaluateResidentReward(
     transition.policyRevision = r.dispatch->policyRevision;
     transition.taskProgress.x = frame.task.y == 0u
         ? r.state[0].episode.z
-        : resident_task::sampledDifficultyBand(*r.dispatch, *r.program, 0u, frame.task.w);
+        : resident_task::sampledDifficultyBand(*r.dispatch, *r.program, r.environment, frame.task.w);
     return transition;
 }
 
 void publishRecordedPhysics(
     constant MRResidentProgramGPU& program,
-    constant ResidentTaskResources& r,
+    thread const ResidentTaskSlice& r,
     device const MRResidentTaskFrameGPU& frame,
     uint control,
     uint lane
@@ -444,15 +499,17 @@ void publishRecordedPhysics(
     if (lane == 0u) {
         MRMetalWorldStatusGPU world{};
         world.flags = r.world->flags;
+        world.environment = r.environment;
         world.controlStep = control;
         world.code = result.x;
         world.failingSubstep = accepted ? MR_INVALID_INDEX : result.z;
         world.failingIndex = MR_INVALID_INDEX;
         world.successfulSubsteps = result.z;
         world.diagnostics.x = result.z == 0u ? 0.0f : 3.402823466e38f;
-        r.statuses[control] = world;
+        r.statuses[control * r.world->environmentCount] = world;
 
         MRMetalWorldContactStatusGPU contacts{};
+        contacts.environment = r.environment;
         contacts.controlStep = control;
         contacts.code = result.x;
         contacts.physicsSubstep = accepted ? result.z - 1u : result.z;
@@ -466,7 +523,7 @@ void publishRecordedPhysics(
         contacts.firstFailingConstraint = MR_INVALID_INDEX;
         contacts.firstFailingEventKeyLow = MR_INVALID_INDEX;
         contacts.firstFailingEventKeyHigh = MR_INVALID_INDEX;
-        r.contactStatuses[control] = contacts;
+        r.contactStatuses[control * r.world->environmentCount] = contacts;
         r.resetMasks[control * r.world->resetMaskStepStride] = frame.task.z;
     }
 }
@@ -475,13 +532,17 @@ void publishRecordedPhysics(
 
 kernel void mr_resident_task_evaluate(
     constant MRResidentProgramGPU& program [[buffer(0)]],
-    constant ResidentTaskResources& r [[buffer(1)]],
-    device const MRResidentTaskFrameGPU* frames [[buffer(4)]],
-    device MRResidentTaskObservationGPU* observations [[buffer(5)]],
-    uint control [[threadgroup_position_in_grid]],
+    constant ResidentTaskResources& buffers [[buffer(1)]],
+    device const MRResidentTaskFrameGPU* allFrames [[buffer(4)]],
+    device MRResidentTaskObservationGPU* allObservations [[buffer(5)]],
+    uint2 group [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_threadgroup]]
 ) {
+    const uint control = group.x;
+    const ResidentTaskSlice r = residentTaskSlice(buffers, group.y);
     const uint count = r.world->controlStepCount;
+    device const MRResidentTaskFrameGPU* frames = allFrames + group.y * count;
+    device MRResidentTaskObservationGPU* observations = allObservations + group.y * (count + 1u);
     const bool resetFrame = control == count;
     device const MRResidentTaskFrameGPU& frame = frames[resetFrame ? 0u : control];
     const auto actions = resident_task::taskTable<MRTaskActionBindingGPU>(r.arena, r.program->offsets0.x);
@@ -499,13 +560,14 @@ kernel void mr_resident_task_evaluate(
     }
     if (resetFrame) return;
     publishRecordedPhysics(program, r, frame, control, lane);
-    if (lane == 0u) r.transitions[control] = evaluateResidentReward(program, r, frame, actions, control);
+    if (lane == 0u) r.transitions[control * r.dispatch->outputs.z] =
+        evaluateResidentReward(program, r, frame, actions, control);
 }
 
 namespace {
 
 float historyValue(
-    constant ResidentTaskResources& r,
+    thread const ResidentTaskSlice& r,
     device const MRResidentTaskObservationGPU* records,
     uint resetIndex,
     uint slot,
@@ -524,7 +586,7 @@ float historyValue(
 }
 
 void updateResidentTimeline(
-    constant ResidentTaskResources& r,
+    thread const ResidentTaskSlice& r,
     device const MRResidentTaskFrameGPU* frames
 ) {
     const float dt = r.dispatch->timing.x;
@@ -535,7 +597,7 @@ void updateResidentTimeline(
     ulong nextWindow = evidence.controlSteps + episodeLimit - evidence.controlSteps % episodeLimit;
     for (uint control = 0u; control < r.world->controlStepCount; ++control) {
         const uint4 task = frames[control].task;
-        const MRTaskTransitionGPU transition = r.transitions[control];
+        const MRTaskTransitionGPU transition = r.transitions[control * r.dispatch->outputs.z];
         const float4 seconds = resident_task::scheduleSecondsForBand(*r.program, transition.taskProgress.x);
         if (task.z != 0u) {
             state = MRTaskStateGPU{};
@@ -543,8 +605,8 @@ void updateResidentTimeline(
             state.episode.z = transition.taskProgress.x;
             state.status.x = 1u;
             state.threatMetadata = uint4(MR_INVALID_INDEX, MR_TASK_THREAT_NONE, 0u, MR_INVALID_INDEX);
-            state.schedule.x = resident_task::durationSteps(*r.dispatch, 0u, task.w, 0u, 32u, seconds.x, seconds.y);
-            state.schedule.y = resident_task::durationSteps(*r.dispatch, 0u, task.w, 0u, 33u, seconds.z, seconds.w);
+            state.schedule.x = resident_task::durationSteps(*r.dispatch, r.environment, task.w, 0u, 32u, seconds.x, seconds.y);
+            state.schedule.y = resident_task::durationSteps(*r.dispatch, r.environment, task.w, 0u, 33u, seconds.z, seconds.w);
         }
         state.episode.x = task.x;
         state.status.y = transition.termination.x;
@@ -559,11 +621,11 @@ void updateResidentTimeline(
             : fmod(phase, resident_task::kTwoPi);
         if (state.status.y == 0u) {
             state.schedule.x = state.schedule.x <= 1u
-                ? resident_task::durationSteps(*r.dispatch, 0u, state.episode.y, task.x, 64u, seconds.x, seconds.y)
+                ? resident_task::durationSteps(*r.dispatch, r.environment, state.episode.y, task.x, 64u, seconds.x, seconds.y)
                 : state.schedule.x - 1u;
         }
         state.schedule.y = state.schedule.y == 0u || state.status.y != 0u
-            ? resident_task::durationSteps(*r.dispatch, 0u, state.episode.y, task.x, 65u, seconds.z, seconds.w)
+            ? resident_task::durationSteps(*r.dispatch, r.environment, state.episode.y, task.x, 65u, seconds.z, seconds.w)
             : state.schedule.y - 1u;
         resident_task::accumulateTaskEvidence(evidence, transition);
         if (++evidence.controlSteps == nextWindow) {
@@ -578,13 +640,17 @@ void updateResidentTimeline(
 } // namespace
 
 kernel void mr_resident_task_assemble(
-    constant ResidentTaskResources& r [[buffer(1)]],
-    device const MRResidentTaskFrameGPU* frames [[buffer(4)]],
-    device const MRResidentTaskObservationGPU* records [[buffer(5)]],
-    uint control [[threadgroup_position_in_grid]],
+    constant ResidentTaskResources& buffers [[buffer(1)]],
+    device const MRResidentTaskFrameGPU* allFrames [[buffer(4)]],
+    device const MRResidentTaskObservationGPU* allRecords [[buffer(5)]],
+    uint2 group [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_threadgroup]]
 ) {
+    const uint control = group.x;
+    const ResidentTaskSlice r = residentTaskSlice(buffers, group.y);
     const uint count = r.world->controlStepCount;
+    device const MRResidentTaskFrameGPU* frames = allFrames + group.y * count;
+    device const MRResidentTaskObservationGPU* records = allRecords + group.y * (count + 1u);
     const bool terminal = control >= count;
     const uint index = min(control, count - 1u);
     const uint4 meta = frames[index].task;
@@ -620,12 +686,16 @@ kernel void mr_resident_task_assemble(
 
 kernel void mr_resident_task_commit(
     constant MRResidentProgramGPU& program [[buffer(0)]],
-    constant ResidentTaskResources& r [[buffer(1)]],
-    device const MRResidentTaskFrameGPU* frames [[buffer(4)]],
-    device const MRResidentTaskObservationGPU* records [[buffer(5)]],
+    constant ResidentTaskResources& buffers [[buffer(1)]],
+    device const MRResidentTaskFrameGPU* allFrames [[buffer(4)]],
+    device const MRResidentTaskObservationGPU* allRecords [[buffer(5)]],
+    uint environment [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_threadgroup]]
 ) {
+    const ResidentTaskSlice r = residentTaskSlice(buffers, environment);
     const uint count = r.world->controlStepCount;
+    device const MRResidentTaskFrameGPU* frames = allFrames + environment * count;
+    device const MRResidentTaskObservationGPU* records = allRecords + environment * (count + 1u);
     const uint last = count - 1u;
     device const MRResidentTaskFrameGPU& frame = frames[last];
     const uint resetIndex = frame.task.y;
@@ -658,7 +728,7 @@ kernel void mr_resident_task_commit(
                 taskRawAction(r, resetIndex, int(count) - int(filter) + int(slot), lane);
         }
         r.actionHistory[filter * actions + lane] = frame.filtered[lane];
-        r.actionHistory[(filter + 1u) * actions + lane] = r.actions[last * r.dispatch->strides.x + lane];
+        r.rawActions[lane] = r.actions[last * r.dispatch->strides.x + lane];
     }
     threadgroup ResidentScratch scratch;
     if (lane < r.world->nq) {
@@ -672,8 +742,8 @@ kernel void mr_resident_task_commit(
     simdgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
     projectResidentTaskBodies(program, r, scratch, lane);
     if (lane == 0u) {
-        r.status[0] = r.statuses[last];
-        r.contactStatus[0] = r.contactStatuses[last];
+        r.status[0] = r.statuses[last * r.world->environmentCount];
+        r.contactStatus[0] = r.contactStatuses[last * r.world->environmentCount];
         updateResidentTimeline(r, frames);
     }
 }

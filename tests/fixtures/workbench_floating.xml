@@ -1,0 +1,20 @@
+<mujoco model="Floating arm">
+  <compiler angle="radian"/>
+  <option timestep="0.005"/>
+  <include file="workbench_floating_defaults.xml"/>
+  <worldbody>
+    <body name="chassis" pos="0.25 0.1 0.75" quat="0.9238795325 0 0 0.3826834324" childclass="floating">
+      <freejoint name="base"/>
+      <inertial pos="0.03 0 0.02" mass="2" diaginertia="0.02 0.03 0.04"/>
+      <geom type="box" size="0.15 0.08 0.03"/>
+      <body name="arm" pos="0.1 0 0.015">
+        <joint name="arm_hinge" axis="0 1 0"/>
+        <inertial pos="0.08 0 0" mass="0.2" diaginertia="0.0001 0.002 0.002"/>
+        <geom type="box" size="0.09 0.02 0.02" pos="0.08 0 0"/>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="arm_motor" joint="arm_hinge" ctrlrange="-0.4 0.4"/>
+  </actuator>
+</mujoco>

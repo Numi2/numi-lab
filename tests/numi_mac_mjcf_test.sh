@@ -53,6 +53,16 @@ for visual in (moved / "visual").glob("*.mrvpack"):
     assert str(folder).encode() not in visual.read_bytes(), visual
 
 source = (moved / "source/model.xml").read_text()
+assets = folder / "assets"
+assets.mkdir()
+(assets / "tetra.obj").write_text(
+    "v 0 0 0\nv 0.1 0 0\nv 0 0.1 0\nv 0 0 0.1\nf 1 3 2\nf 1 2 4\nf 2 3 4\nf 1 4 3\n"
+)
+(folder / "mesh.xml").write_text(
+    source.replace('angle="degree"', 'angle="degree" meshdir="assets"')
+    .replace("<worldbody>", '<asset><mesh file="tetra.obj"/></asset><worldbody>')
+    .replace('<body name="stand">', '<body name="stand"><geom mesh="tetra" contype="0" conaffinity="0"/>')
+)
 cases = {
     "doctype": '<!DOCTYPE mujoco [<!ENTITY unrelated "ignored">]>\n' + source,
     "include": source.replace("<worldbody>", '<include file="other.xml"/><worldbody>'),
@@ -76,9 +86,14 @@ reject() {
     fi
     grep -F -- "$2" "$work/$1.log"
 }
+"$compiler" --mjcf "$work/mesh.xml" --output "$work/Mesh.numiproject"
+"$compiler" --mjcf "$work/Mesh.numiproject/source/model.xml" --output "$work/Recooked Mesh.numiproject"
+for pack in worldpack taskpack actuators sensors reality; do
+    cmp "$work/Mesh.numiproject/robot.$pack" "$work/Recooked Mesh.numiproject/robot.$pack"
+done
 reject doctype 'without an XML document type'
-reject include 'Unsupported content'
-reject free 'Unsupported content'
+reject include 'Expected a file inside the model directory'
+reject free 'Use a freejoint on the sole top-level body'
 reject two-joints 'Expected one <joint>'
 reject timestep 'must divide the 20 ms control period'
 reject asymmetric 'symmetric, enforced motor ctrlrange'

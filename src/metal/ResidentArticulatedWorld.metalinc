@@ -1281,15 +1281,17 @@ kernel void mr_resident_articulated_control(
     device float* q [[buffer(2)]],
     device float* v [[buffer(3)]],
     device MRBodyStateGPU* scene [[buffer(4)]],
-    device MRResidentWarmStateGPU& persistent [[buffer(5)]],
+    device MRResidentWarmStateGPU* warmStates [[buffer(5)]],
     device const MRMetalWorldDispatchGPU& dispatch [[buffer(6)]],
     device const uint* resetMasks [[buffer(7)]],
     constant MRMetalWorldPassGPU& pass [[buffer(8)]],
-    device MRMetalWorldStatusGPU& status [[buffer(9)]],
-    device MRMetalWorldContactStatusGPU& contactStatus [[buffer(10)]],
+    device MRMetalWorldStatusGPU* statuses [[buffer(9)]],
+    device MRMetalWorldContactStatusGPU* contactStatuses [[buffer(10)]],
     device MRContactConstraintGPU* contacts [[buffer(11)]],
     device float* appliedEffort [[buffer(12)]],
     device float* acceleration [[buffer(13)]],
+    device const MRMetalWorldContactDispatchGPU& contactDispatch [[buffer(14)]],
+    uint environment [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]],
     uint wave [[simdgroup_index_in_threadgroup]]
 ) {
@@ -1298,14 +1300,22 @@ kernel void mr_resident_articulated_control(
     threadgroup uint stripeCounts[2];
     threadgroup uint factorStatus;
     threadgroup uint islandStatus[3];
+    device MRMetalWorldStatusGPU& status = statuses[environment];
+    device MRMetalWorldContactStatusGPU& contactStatus = contactStatuses[environment];
     if (status.code != MR_STEP_SUCCESS || contactStatus.code != MR_STEP_SUCCESS) return;
 
     const bool reset = pass.reserved0 != 0u ||
         ((dispatch.flags & MR_METAL_WORLD_HAS_RESETS) != 0u &&
-         resetMasks[pass.controlStep * dispatch.resetMaskStepStride] != 0u);
+         resetMasks[pass.controlStep * dispatch.resetMaskStepStride + environment] != 0u);
+    const uint qBase = environment * dispatch.qStride;
+    const uint vBase = environment * dispatch.vStride;
+    const uint effortBase = environment * dispatch.effortEnvironmentStride;
     residentControl(
-        program, targets + pass.controlStep * dispatch.effortStepStride, q, v, scene,
-        persistent, status, contactStatus, contacts, appliedEffort, acceleration, reset,
+        program, targets + pass.controlStep * dispatch.effortStepStride + effortBase,
+        q + qBase, v + vBase, scene + environment * contactDispatch.sceneBodyStride,
+        warmStates[environment], status, contactStatus,
+        contacts + environment * contactDispatch.constraintStride, appliedEffort + effortBase,
+        acceleration + vBase, reset,
         scratch, upperHits, stripeCounts, factorStatus, islandStatus, lane, wave
     );
 }

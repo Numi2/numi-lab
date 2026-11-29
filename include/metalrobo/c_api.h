@@ -683,6 +683,9 @@ MR_API uint32_t mr_task_rollout_used_compact_task_graph(
 // Opt-in inspection/export readback. Disabled by default so training keeps
 // simulator state device-resident. When enabled, final_q aliases the last
 // accepted post-step state until the next advance, reset, or destroy.
+// Last accepted compact drive term, in generalized velocity order.
+MR_API int mr_task_rollout_set_compact_drive_readback(MRTaskRolloutHandle* handle, uint32_t enabled);
+MR_API const float* mr_task_rollout_final_compact_drive(const MRTaskRolloutHandle* handle);
 MR_API int mr_task_rollout_set_state_readback(
     MRTaskRolloutHandle* handle,
     uint32_t enabled

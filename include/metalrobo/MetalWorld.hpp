@@ -502,6 +502,7 @@ struct MetalWorldStepConfig {
     // Native rollout sessions disable both and retain simulator state on the
     // device while still publishing checked status records.
     bool publishFinalState = true;
+    bool publishCompactDriveEffort = false;
     bool publishStateTrajectory = true;
     float manifoldBreakingSeparation = 0.02f;
     float manifoldBreakingTangential = 0.02f;
@@ -687,6 +688,8 @@ struct MetalWorldResult {
     // Accepted state after the last encoded control step.
     std::vector<float> finalQ;
     std::vector<float> finalV;
+    // Last-substep implicit drive term in generalized velocity order.
+    std::vector<float> finalCompactDriveEffort;
     std::vector<MRBodyStateGPU> finalSceneBodies;
     std::vector<MRRodNodeStateGPU> finalRodNodes;
     std::vector<MRRodEdgeStateGPU> finalRodEdges;
