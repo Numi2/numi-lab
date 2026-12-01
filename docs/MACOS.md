@@ -10,7 +10,7 @@ preparation indicator stays visible while Metal initializes.
 | Pause / Resume or Space | Hold the current frame and pause physics, or continue the run. |
 | Restart or Command-R | Return the current simulation to its initial state and resume it. |
 | Period while paused | Advance one control tick. |
-| View → Simulation State or Command-I | Show accepted state, select a coordinate or contact force to plot, and collect CSV samples. |
+| Inspect, View → Simulation State, or Command-I | Show accepted state, select a coordinate or contact force to plot, and collect CSV samples. |
 | Drag, Shift-drag, scroll | Orbit, pan, and zoom the camera while running or paused. |
 | Reset View, R, or Command-0 | Return to the scene's authored camera. |
 | Command-W or Command-Q | Close the simulation and exit the app. |
@@ -21,7 +21,7 @@ reopen the app. The app adds the catalog's robot, environment, and task options
 to the toolbar. Compatible policy packs can live in the sibling `Policies`
 folder. Use the [source viewer](NUMI_CLI.md) for building catalogs and training.
 
-**File → Open Robot or Project** imports a fixed-base URDF with its optional
+The **Open** toolbar button and **File → Open Robot or Project** both import a fixed-base URDF with its optional
 same-name SRDF or a supported MuJoCo MJCF XML model. Cooked scenes are stored
 in the scene library. **File → Edit Experiment** saves a new copy with its own gravity,
 friction, and effort amplitude. **File → Export Robot Project** creates a
@@ -78,7 +78,9 @@ measure its net contribution. The
 
 Choose the pinned MuJoCo Menagerie `panda.xml` or `scene.xml` in the regular
 **File → Open Robot or Project** dialog to open the native Panda tabletop
-workflow. The [Panda example](../examples/panda_tabletop/README.md) lists
+workflow. Use **File → Edit Experiment** to vary the cube’s mass and static
+friction in a separate project. Reopening an exported copy restores those
+settings. The [Panda example](../examples/panda_tabletop/README.md) lists
 the supported revision and the headless comparison commands.
 
 ## Replay a failure

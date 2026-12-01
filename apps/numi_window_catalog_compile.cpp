@@ -107,8 +107,7 @@ Arguments arguments(const int argc, const char* const* argv) {
     if (result.output.empty() || importCount > 1 ||
         (importCount == 0 && result.workspace.empty()) ||
         (importCount != 0 && result.starter) ||
-        (!result.srdf.empty() && result.urdf.empty()) ||
-        ((result.pandaCubeMass || result.pandaCubeFriction) && result.pandaModel.empty())) {
+        (!result.srdf.empty() && result.urdf.empty())) {
         throw std::invalid_argument(
             "Specify --output and one of --workspace [--starter], --panda-model, --mjcf, or --urdf [--srdf]."
         );
@@ -1826,8 +1825,15 @@ void writePandaTabletop(const Arguments& options) {
                  << "\n  \"profile\": \"panda_tabletop\","
                  << "\n  \"gravity\": 9.81,\n  \"friction\": 0.7,\n  \"effort\": 0.1,"
                  << "\n  \"name\": " << jsonString(name) << ","
-                 << "\n  \"action_count\": " << mechanics.dofs.size()
-                 << ",\n  \"action_channels\": [";
+                 << "\n  \"action_count\": " << mechanics.dofs.size();
+        settings << std::setprecision(std::numeric_limits<float>::max_digits10);
+        if (options.pandaCubeMass) {
+            settings << ",\n  \"panda_cube_mass_kg\": " << *options.pandaCubeMass;
+        }
+        if (options.pandaCubeFriction) {
+            settings << ",\n  \"panda_cube_static_friction\": " << *options.pandaCubeFriction;
+        }
+        settings << ",\n  \"action_channels\": [";
         for (const auto& dof : mechanics.dofs) {
             settings << (dof.vIndex == 0u ? "\n    " : ",\n    ")
                      << "{\"joint\": " << jsonString(mechanics.dofNames.at(dof.vIndex))
@@ -1858,6 +1864,9 @@ int main(const int argc, const char* const* argv) {
             options.pandaModel = options.mjcf;
             writePandaTabletop(options);
             return 0;
+        }
+        if ((options.pandaCubeMass || options.pandaCubeFriction) && options.pandaModel.empty()) {
+            throw std::invalid_argument("Cube settings require a supported Panda tabletop model.");
         }
         if (!options.urdf.empty() || !options.mjcf.empty()) {
             writeRobotProject(options);

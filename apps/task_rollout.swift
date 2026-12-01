@@ -2282,6 +2282,7 @@ private enum TaskRolloutMain {
             let profilePlayback = interactivePreview &&
                 ProcessInfo.processInfo.environment["NUMI_MAC_PROFILE_PLAYBACK"] == "1"
             var playbackSteps: Int64 = 0
+            var previewDeadline: Double?
             var playbackStart: (wall: Double, presented: UInt64, steps: Int64)?
 
             var repeatElapsedSeconds: [Double] = []
@@ -2330,10 +2331,12 @@ private enum TaskRolloutMain {
                         globalStep = 0
                         completed = 0
                         previewRecovery = NumiPreviewRecovery()
+                        previewDeadline = nil
                         restartAwaitingPresentation = onRestartPresented != nil
                     }
                     let singleStep = window?.takeStepRequest() == true
                     if window?.isSimulationPaused == true && !singleStep {
+                        previewDeadline = nil
                         window?.waitWhileSimulationPaused()
                         continue
                     }
@@ -2373,7 +2376,7 @@ private enum TaskRolloutMain {
                     // of retaining them for the million-step preview.
                     try autoreleasepool {
                     let previewChunkStart = interactivePreview
-                        ? CFAbsoluteTimeGetCurrent()
+                        ? ProcessInfo.processInfo.systemUptime
                         : 0
                     let resetBatch = options.scheduledResets
                         ? masks(
@@ -2584,14 +2587,17 @@ private enum TaskRolloutMain {
                         // drops stale frames transactionally, but without this
                         // pacing the hidden physics loop still monopolizes the
                         // shared Apple GPU and can destabilize WindowServer.
-                        let targetSeconds = Double(stepCount) * 0.02
-                        let elapsedSeconds =
-                            CFAbsoluteTimeGetCurrent() - previewChunkStart
-                        if elapsedSeconds < targetSeconds {
-                            Thread.sleep(
-                                forTimeInterval:
-                                    targetSeconds - elapsedSeconds
-                            )
+                        if singleStep {
+                            previewDeadline = nil
+                        } else {
+                            let duration = Double(stepCount) * 0.02
+                            // Carry short scheduling delays across chunks. Bound
+                            // catch-up so a stalled render cannot cause a long burst.
+                            let start = max(previewDeadline ?? previewChunkStart, previewChunkStart - duration)
+                            let deadline = start + duration
+                            previewDeadline = deadline
+                            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                            if remaining > 0 { Thread.sleep(forTimeInterval: remaining) }
                         }
                         if profilePlayback, let window {
                             playbackSteps += Int64(stepCount)

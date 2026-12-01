@@ -414,13 +414,17 @@ private struct NumiRobotProject: Decodable, Sendable {
     var gravity = 9.81
     var friction = 0.8
     var effort = 0.1
+    var panda_cube_mass_kg: Float?
+    var panda_cube_static_friction: Float?
 
     var isValid: Bool {
         format == "numi.robot-project.v1" &&
             (source_format == nil || source_format == "mjcf") &&
             (profile == nil || (profile == "panda_tabletop" && source_format == "mjcf")) &&
             (0...100).contains(gravity) &&
-            (0...4).contains(friction) && (-1...1).contains(effort)
+            (0...4).contains(friction) && (-1...1).contains(effort) &&
+            (panda_cube_mass_kg.map { profile == "panda_tabletop" && (0.01...1).contains($0) } ?? true) &&
+            (panda_cube_static_friction.map { profile == "panda_tabletop" && (0...4).contains($0) } ?? true)
     }
 
     static func read(from folder: URL) throws -> Self {
@@ -498,9 +502,13 @@ struct NumiWindowReplayRecord: Decodable {
         return url
     }
 
-    static func load(from folder: URL, for choice: NumiWindowSceneChoice) throws -> Self {
+    static func readManifest(from folder: URL) throws -> Self {
         let url = try file("run.json", in: folder, limit: 32 * 1024)
-        let record = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    }
+
+    static func load(from folder: URL, for choice: NumiWindowSceneChoice) throws -> Self {
+        let record = try readManifest(from: folder)
         let packFolder = choice.fileURL.deletingLastPathComponent()
         let packs = packOptions.compactMap { option in
             numiWindowArgumentValue(option, in: choice.launchArguments).map { URL(fileURLWithPath: $0) }
@@ -635,7 +643,12 @@ private func importRobotProject(
         mjcf ? "--mjcf" : "--urdf", source.path, "--output", staged.path, "--project-id", id,
         "--metallib", resources.appending(path: "MetalRobo.metallib").path,
     ]
-    if let settings {
+    if let settings, settings.profile == "panda_tabletop" {
+        if let mass = settings.panda_cube_mass_kg { arguments += ["--panda-cube-mass", String(mass)] }
+        if let friction = settings.panda_cube_static_friction {
+            arguments += ["--panda-cube-friction", String(friction)]
+        }
+    } else if let settings {
         arguments += [
             "--gravity", String(settings.gravity), "--friction", String(settings.friction),
             "--effort", String(settings.effort),
@@ -1077,6 +1090,8 @@ private final class NumiStatePlot: NSView {
 private final class NumiWindowController: NSObject, MTKViewDelegate,
     NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation
 {
+    private static let openToolbarItem = NSToolbarItem.Identifier("numi.window.open")
+    private static let inspectorToolbarItem = NSToolbarItem.Identifier("numi.window.inspect")
     private static let pauseToolbarItem = NSToolbarItem.Identifier(
         "numi.window.pause"
     )
@@ -1456,13 +1471,13 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             return !stateSamples.isEmpty && !reconfiguring
         }
         if item.action == #selector(openRobotProject) {
-            return !importingModel && !reconfiguring && !trainingActive
+            return hasPresentedFrame && !importingModel && !reconfiguring && !trainingActive
         }
         if item.action == #selector(exportRobotProject) || item.action == #selector(editRobotProject) {
             guard let folder = activeChoice?.projectFolder,
                   !importingModel && !reconfiguring && !trainingActive else { return false }
             return item.action != #selector(editRobotProject) ||
-                (try? NumiRobotProject.read(from: folder))?.profile != "panda_tabletop"
+                (try? NumiRobotProject.read(from: folder)) != nil
         }
         if item.action == #selector(openRecordedReplay) {
             guard let folder = activeChoice?.projectFolder else { return false }
@@ -1491,6 +1506,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     private static let urdfType = UTType(filenameExtension: "urdf") ?? .xml
 
     @objc private func openRobotProject() {
+        guard hasPresentedFrame, !importingModel, !reconfiguring, !trainingActive else { return }
         let panel = NSOpenPanel()
         panel.title = "Open Robot or Project"
         panel.message = "Choose a URDF robot, a supported MJCF XML model, or a Numi robot project."
@@ -1524,6 +1540,11 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         from folder: URL, settings: NumiRobotProject, name: String? = nil,
         onError: ((Error) -> Void)? = nil
     ) throws {
+        guard settings.isValid else {
+            throw CocoaError(.validationNumberTooLarge, userInfo: [
+                NSLocalizedDescriptionKey: "Enter a cube mass from 0.01 to 1 kg and friction from 0 to 4.",
+            ])
+        }
         let mjcf = settings.source_format == "mjcf"
         let source = folder.appending(path: mjcf ? "source/model.xml" : "source/model.urdf")
         let parent = folder.resolvingSymlinksInPath().standardizedFileURL.path + "/"
@@ -1536,8 +1557,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             throw CocoaError(.fileReadCorruptFile)
         }
         startSceneImport(message: "Compiling experiment…", onError: onError) { library, resources in
-            let experiment = settings.profile == "panda_tabletop" ? nil : settings
-            return try importRobotProject(source: source, srdf: srdf, settings: experiment,
+            try importRobotProject(source: source, srdf: srdf, settings: settings,
                                           name: name ?? settings.name, library: library, resources: resources,
                                           replaysFrom: name == nil ? folder : nil)
         }
@@ -1573,6 +1593,10 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         guard let choice = activeChoice, let folder = choice.projectFolder else { return }
         do {
             let settings = try NumiRobotProject.read(from: folder)
+            if settings.profile == "panda_tabletop" {
+                editPandaProject(from: folder, settings: settings, title: choice.robotName)
+                return
+            }
             let alert = NSAlert()
             alert.messageText = "Save an Experiment Copy"
             alert.informativeText = "Effort sets the first actuated joint’s sine-wave amplitude as a fraction of its effort limit."
@@ -1612,6 +1636,52 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             }
         } catch {
             presentProjectError(error)
+        }
+    }
+
+    private func editPandaProject(from folder: URL, settings: NumiRobotProject, title: String) {
+        let alert = NSAlert()
+        alert.messageText = "Save a Panda Tabletop Experiment"
+        alert.informativeText = "Change the cube’s mass or surface friction, then run the tabletop grasp."
+        alert.addButton(withTitle: "Save Copy and Run")
+        alert.addButton(withTitle: "Cancel")
+        let name = NSTextField(string: title + " Copy")
+        let mass = NSTextField(string: String(settings.panda_cube_mass_kg ?? 0.1))
+        let friction = NSTextField(string: String(settings.panda_cube_static_friction ?? 0.7))
+        let form = NSGridView(views: [
+            [NSTextField(labelWithString: "Name"), name],
+            [NSTextField(labelWithString: "Cube mass (kg)"), mass],
+            [NSTextField(labelWithString: "Cube static friction"), friction],
+        ])
+        name.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
+        form.rowSpacing = 7
+        alert.accessoryView = form
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn else { return }
+            let title = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            var updated = settings
+            updated.panda_cube_mass_kg = Float(mass.stringValue)
+            updated.panda_cube_static_friction = Float(friction.stringValue)
+            guard !title.isEmpty, updated.panda_cube_mass_kg != nil,
+                  updated.panda_cube_static_friction != nil, updated.isValid else {
+                self.presentProjectError(CocoaError(.validationNumberTooLarge, userInfo: [
+                    NSLocalizedDescriptionKey: "Enter a name, cube mass from 0.01 to 1 kg, and friction from 0 to 4.",
+                ]))
+                return
+            }
+            // Leave untouched defaults implicit so an identical copy keeps the
+            // same native material layout as the original.
+            if settings.panda_cube_mass_kg == nil, updated.panda_cube_mass_kg == 0.1 {
+                updated.panda_cube_mass_kg = nil
+            }
+            if settings.panda_cube_static_friction == nil, updated.panda_cube_static_friction == 0.7 {
+                updated.panda_cube_static_friction = nil
+            }
+            do {
+                try self.prepareRobotProject(from: folder, settings: updated, name: title)
+            } catch {
+                self.presentProjectError(error)
+            }
         }
     }
 
@@ -2172,8 +2242,10 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     func toolbarDefaultItemIdentifiers(
         _ toolbar: NSToolbar
     ) -> [NSToolbarItem.Identifier] {
-        var items = [Self.pauseToolbarItem]
+        var items: [NSToolbarItem.Identifier] = packaged ? [Self.openToolbarItem] : []
+        items.append(Self.pauseToolbarItem)
         if canRestart { items.append(Self.restartToolbarItem) }
+        if packaged { items.append(Self.inspectorToolbarItem) }
         if !packaged || sceneChoices.count > 1 {
             items += [Self.robotSelectorToolbarItem, Self.sceneSelectorToolbarItem,
                       Self.taskSelectorToolbarItem]
@@ -2191,6 +2263,20 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     ) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
         item.target = self
+        if itemIdentifier == Self.openToolbarItem {
+            item.action = #selector(openRobotProject)
+            item.label = "Open"
+            item.toolTip = "Open a robot model or experiment (⌘O)"
+            item.image = NSImage(systemSymbolName: "folder", accessibilityDescription: item.label)
+            return item
+        }
+        if itemIdentifier == Self.inspectorToolbarItem {
+            item.action = #selector(toggleStateInspector)
+            item.label = "Inspect"
+            item.toolTip = "Show accepted simulation state, forces and plots (⌘I)"
+            item.image = NSImage(systemSymbolName: "waveform.path", accessibilityDescription: item.label)
+            return item
+        }
         if itemIdentifier == Self.pauseToolbarItem {
             item.action = #selector(togglePause)
             configurePauseItem(item)
@@ -2414,11 +2500,22 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         selector.addButton(withTitle: "Open")
         selector.addButton(withTitle: "Cancel")
         let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 28))
-        popup.addItems(withTitles: folders.map(\.lastPathComponent))
+        popup.setAccessibilityLabel("Recorded run")
+        for folder in folders {
+            let record = try? NumiWindowReplayRecord.readManifest(from: folder)
+            let title = if let record, (1...160).contains(record.label.count) {
+                "\(record.label) · Control \(record.failure_control)"
+            } else {
+                folder.lastPathComponent
+            }
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.representedObject = folder
+            popup.menu?.addItem(item)
+        }
         selector.accessoryView = popup
         selector.beginSheetModal(for: window) { [weak self] response in
-            guard let self, response == .alertFirstButtonReturn, popup.indexOfSelectedItem >= 0 else { return }
-            let selected = folders[popup.indexOfSelectedItem]
+            guard let self, response == .alertFirstButtonReturn,
+                  let selected = popup.selectedItem?.representedObject as? URL else { return }
             do {
                 let record = try NumiWindowReplayRecord.load(from: selected, for: choice)
                 self.showReplay(record, in: selected, choice: choice)
