@@ -21,6 +21,39 @@ _PACK_OPTIONS = ("--world-pack", "--task-pack", "--robot-actuator-pack",
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _PANDA_HOME = (0.0, -math.pi / 4, 0.0, -3 * math.pi / 4, 0.0, math.pi / 2,
                math.pi / 4, .035, .035)
+_PANDA_REWARD_CHANNELS = frozenset({
+    "reward", "task_reward", "grasp_reward", "lift_reward",
+    "object_position_reward", "placement_reward",
+})
+
+
+def _reward_rounding_count(recorded: bytes, actual: bytes, channels: list[str]) -> int | None:
+    """Count rounding differences in derived Panda scores, or reject the trace."""
+    if recorded == actual:
+        return 0
+    if not channels or len(recorded) != len(actual) or len(recorded) % (4 * len(channels)):
+        return None
+    count = 0
+    for index, ((first,), (second,)) in enumerate(zip(
+        struct.iter_unpack("<I", recorded), struct.iter_unpack("<I", actual), strict=True,
+    )):
+        if first == second:
+            continue
+        if channels[index % len(channels)] not in _PANDA_REWARD_CHANNELS:
+            return None
+        first_magnitude = first & 0x7fffffff
+        second_magnitude = second & 0x7fffffff
+        if max(first_magnitude, second_magnitude) >= 0x7f800000:  # NaN or infinity
+            return None
+        flushed = min(first_magnitude, second_magnitude) == 0 and max(first_magnitude, second_magnitude) < 0x00800000
+        if not flushed and ((first ^ second) >> 31 or abs(first - second) > 2):
+            return None
+        count += 1
+    return count
+
+
+def _panda_tabletop(experiment: Experiment) -> bool:
+    return json.loads((experiment.project / "project.json").read_text()).get("profile") == "panda_tabletop"
 
 
 def _digest(path: Path) -> str:
@@ -74,16 +107,22 @@ def _capture(experiment: Experiment, folder: Path, manifest: dict) -> dict:
         raise ValueError("The replay contains a rejected physics step")
     if result.stats["action_count"] != manifest["action_count"]:
         raise ValueError("The native action width changed")
+    if "outcome_channels" in manifest and result.stats["outcome_trace_channels"] != manifest["outcome_channels"]:
+        raise ValueError("The native outcome channel layout changed")
     return result.stats
 
 
-def _timeline(experiment: Experiment, folder: Path, manifest: dict) -> None:
+def _timeline(
+    experiment: Experiment, folder: Path, manifest: dict, *,
+    outcome_data: bytes | None = None, output: Path | None = None,
+) -> None:
     settings = json.loads((experiment.project / "project.json").read_text())
     profile = settings.get("profile")
     width = manifest["action_count"]
     actions = struct.iter_unpack(f"<{width}f", (folder / "actions.f32").read_bytes())
     outcomes = manifest["outcome_channels"]
-    outcome_data = (folder / "outcomes.f32").read_bytes()
+    if outcome_data is None:
+        outcome_data = (folder / "outcomes.f32").read_bytes()
     stride = 4 * len(outcomes)
     drive_width = manifest.get("drive_effort_count") or 0
     drive = (folder / "drive.f32").read_bytes() if drive_width else b""
@@ -97,7 +136,7 @@ def _timeline(experiment: Experiment, folder: Path, manifest: dict) -> None:
                 entry = forces.setdefault(tick, {})
                 entry[name] = entry.get(name, 0.0) + float(row["normal_force_n"])
     panda = profile == "panda_tabletop"
-    with (folder / "state.tsv").open() as states, (folder / "timeline.tsv").open("w", newline="") as dest:
+    with (folder / "state.tsv").open() as states, (output or folder / "timeline.tsv").open("w", newline="") as dest:
         header = next(states)
         writer = csv.writer(dest, delimiter="\t", lineterminator="\n")
         channels = ["control", "peak_normalized_command", "commands_at_limit", *outcomes]
@@ -179,7 +218,7 @@ def _record(experiment: Experiment, name: str, action_clip: Path, *,
         manifest["actor_observation_count"] = stats["actor_observation_count"]
         _timeline(experiment, staging, manifest)
         if parent is not None:
-            _verify_checkpoint(parent, staging, manifest)
+            _verify_checkpoint(experiment, parent, staging, manifest)
             manifest["parent"] = {"id": parent.name, "after_control": checkpoint,
                                   "run_sha256": _digest(parent / "run.json")}
         manifest["evidence"] = {file.name: _digest(file) for file in staging.iterdir()}
@@ -211,17 +250,35 @@ def _read(experiment: Experiment, name: str) -> tuple[Path, dict]:
     return folder, manifest
 
 
-def verify_replay(experiment: Experiment, name: str) -> dict:
-    """Reconstruct the reset and warm starts and require byte-exact evidence."""
+def verify_replay(experiment: Experiment, name: str, *, strict: bool = False) -> dict:
+    """Reconstruct native state and verify the recording.
+
+    Panda reward scores may round differently on another GPU. Pass strict=True
+    to require identical bytes for those scores as well.
+    """
     source, manifest = _read(experiment, name)
     with TemporaryDirectory(prefix="numi-replay-") as scratch:
         target = Path(scratch)
         (target / "actions.f32").write_bytes((source / "actions.f32").read_bytes())
         stats = _capture(experiment, target, manifest)
-        _timeline(experiment, target, manifest)
+        recorded_outcomes = None
+        rounded = 0
         for file, digest in manifest["evidence"].items():
-            if _digest(target / file) != digest:
-                raise ValueError(f"Native replay differs from recorded evidence: {file}")
+            if file == "timeline.tsv" or _digest(target / file) == digest:
+                continue
+            if file == "outcomes.f32" and not strict and _panda_tabletop(experiment):
+                recorded_outcomes = (source / file).read_bytes()
+                count = _reward_rounding_count(
+                    recorded_outcomes, (target / file).read_bytes(), manifest["outcome_channels"],
+                )
+                if count is not None:
+                    rounded = count
+                    continue
+            raise ValueError(f"Native replay differs from recorded evidence: {file}")
+        _timeline(experiment, target, manifest, outcome_data=recorded_outcomes)
+        if _digest(target / "timeline.tsv") != manifest["evidence"]["timeline.tsv"]:
+            raise ValueError("Native replay differs from recorded evidence: timeline.tsv")
+    stats["replay_reward_rounding_count"] = rounded
     return stats
 
 
@@ -251,13 +308,12 @@ def branch_replay(experiment: Experiment, source: str, name: str, actions: Path,
         )
 
 
-def _verify_checkpoint(source: Path, target: Path, manifest: dict) -> None:
+def _verify_checkpoint(experiment: Experiment, source: Path, target: Path, manifest: dict) -> None:
     checkpoint = manifest["failure_control"]
-    for name in ("state.tsv", "timeline.tsv"):
-        source_rows = (source / name).read_bytes().splitlines()
-        target_rows = (target / name).read_bytes().splitlines()
-        if source_rows[:checkpoint + 1] != target_rows[:checkpoint + 1]:
-            raise ValueError(f"The branch changed {name} before the checkpoint")
+    prefix_rows = checkpoint + 1
+    if ((source / "state.tsv").read_bytes().splitlines()[:prefix_rows] !=
+            (target / "state.tsv").read_bytes().splitlines()[:prefix_rows]):
+        raise ValueError("The branch changed state.tsv before the checkpoint")
     if manifest["contact_body"]:
         def forces(path: Path) -> list[bytes]:
             rows = path.read_bytes().splitlines()[1:]
@@ -268,9 +324,26 @@ def _verify_checkpoint(source: Path, target: Path, manifest: dict) -> None:
     widths = {"outcomes.f32": len(manifest["outcome_channels"]),
               "observations.f32": manifest["actor_observation_count"],
               "drive.f32": manifest.get("drive_effort_count", 0)}
+    recorded_prefix = None
     for name, width in widths.items():
         if width:
             bound = 4 * checkpoint * width
             with (source / name).open("rb") as original, (target / name).open("rb") as branch:
-                if original.read(bound) != branch.read(bound):
-                    raise ValueError(f"The branch changed {name} before the checkpoint")
+                recorded, actual = original.read(bound), branch.read(bound)
+            if recorded == actual and len(recorded) == bound:
+                continue
+            if (name == "outcomes.f32" and len(recorded) == bound and _panda_tabletop(experiment)
+                    and _reward_rounding_count(recorded, actual, manifest["outcome_channels"]) is not None):
+                recorded_prefix = recorded
+                continue
+            raise ValueError(f"The branch changed {name} before the checkpoint")
+    timeline = (target / "timeline.tsv").read_bytes()
+    if recorded_prefix is not None:
+        outcomes = (target / "outcomes.f32").read_bytes()
+        with TemporaryDirectory(prefix="numi-branch-check-") as temporary:
+            comparison = Path(temporary) / "timeline.tsv"
+            _timeline(experiment, target, manifest,
+                      outcome_data=recorded_prefix + outcomes[len(recorded_prefix):], output=comparison)
+            timeline = comparison.read_bytes()
+    if (source / "timeline.tsv").read_bytes().splitlines()[:prefix_rows] != timeline.splitlines()[:prefix_rows]:
+        raise ValueError("The branch changed timeline.tsv before the checkpoint")

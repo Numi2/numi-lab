@@ -99,7 +99,13 @@ tracking error and measured jaw contact load per control. A command at its
 normalized limit and a solver drive term at its authored force or torque
 limit are separate fields. Copy or export the whole `.numiproject` to share
 the run. Checkpoints reconstruct solver history from the recorded reset and
-action prefix. See the [Panda failure example](../examples/panda_tabletop/README.md#find-and-replay-a-grasp-loss).
+action prefix. Panda verification requires exact state, actions, observations,
+drive terms, contact forces and event flags. Across Apple GPUs, derived Panda
+reward scores may differ by up to two Float32 representable values or round a
+subnormal to zero. Verification reports those differences in
+`replay_reward_rounding_count`. Use `verify_replay(..., strict=True)` to require
+identical reward bytes too. Recordings retain their original evidence.
+See the [Panda failure example](../examples/panda_tabletop/README.md#find-and-replay-a-grasp-loss).
 
 The bundled X500 Flight Demo repeats a climb, turn, and descent from a
 fixed camera. All four propellers follow the simulated motor speeds and
