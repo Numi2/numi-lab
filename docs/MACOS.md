@@ -21,7 +21,7 @@ reopen the app. The app adds the catalog's robot, environment, and task options
 to the toolbar. Compatible policy packs can live in the sibling `Policies`
 folder. Use the [source viewer](NUMI_CLI.md) for building catalogs and training.
 
-The **Open** toolbar button and **File → Open Robot or Project** both import a fixed-base URDF with its optional
+The **Open** toolbar button and **File → Open Model or Project** both import a fixed-base URDF with its optional
 same-name SRDF or a supported MuJoCo MJCF XML model. Cooked scenes are stored
 in the scene library. **File → Edit Experiment** saves a new copy with its own gravity,
 friction, and effort amplitude. **File → Export Robot Project** creates a
@@ -32,6 +32,34 @@ and at least one visual. Relative OBJ, STL, and GLB meshes must live under
 the URDF directory. Visual primitives support box, sphere, and cylinder.
 Collision meshes use closed convex OBJ or STL. Start with **Bench Pendulum**
 from the robot selector.
+
+### Thermal, electrical and coupled experiments
+
+In the toolbar choose **New Experiment** and select **Heat Transfer**, **RC Circuit**, or **Circuit with Heating**. You can also find them in **File**. Choose **Run**, select a node in the plot and drag the sample slider to inspect its value and time. Editing a parameter clears the previous result. Return to the flight or robotics window and press **Resume** to continue it.
+
+Use **Add Node** and **Add Connection** to build your own topology. For heat transfer, set temperature in °C, capacity in J/K, constant heat input in W and resistance in K/W. For circuits, set node voltage in V, capacitance to ground in F, injected current in A and resistance in Ω. Check **Fixed** for an ideal boundary. Enter zero capacity for an algebraic junction whose value is solved from its connections. In a coupled experiment, choose **Resistor heat to** to send the electrical loss into a thermal node. Several resistors can heat the same node.
+
+**Save As** writes an editable `.numinet` document. Reopen it from Finder or **Open Model or Project**. **Export CSV** saves all nodes at every step, including the initial state. **Verify CSV** recomputes the current experiment and compares each sample and channel label with the exported trace.
+
+**Open** also accepts text SPICE `.cir` netlists with a title, positive resistors, grounded capacitors, independent constant current sources, grounded DC voltage sources, one `.tran STEP STOP [UIC]` and `.end`. Engineering suffixes include `m` for milli and `meg` for mega. With UIC, capacitor IC values set the starting voltage. Otherwise Numi solves the DC operating point first. Unsupported devices and directives report their input line. To try an RC charge, save the following as `charge.cir` and open it.
+
+```spice
+Capacitor charge
+V1 supply 0 DC 5
+R1 supply output 1k
+C1 output 0 100u
+.tran 1m 500m UIC
+.end
+```
+
+The native CPU solver uses fixed-step backward Euler. It factors each domain's conductance and capacity matrix once. For one-way electrothermal coupling, it evaluates resistor power from the accepted end-of-step voltage and applies it to the thermal solve. Resistances and capacities remain constant. Halve the timestep to estimate integration error. Network projects currently support up to 64 nodes, 512 links and 10,000 time intervals. These are lumped models. Spatial heat diffusion meshes, semiconductor devices and temperature-dependent electrical feedback require additional physics.
+
+```sh
+numi="/Applications/Numi Lab.app/Contents/MacOS/metalrobo_task_rollout"
+"$numi" --new-network electrothermal heater.numinet
+"$numi" --run-network heater.numinet heater.csv
+"$numi" --verify-network heater.numinet heater.csv
+```
 
 ### MJCF support
 
@@ -77,7 +105,7 @@ measure its net contribution. The
 [Python experiment API](#script-a-run) can compile and run the same project.
 
 Choose the pinned MuJoCo Menagerie `panda.xml` or `scene.xml` in the regular
-**File → Open Robot or Project** dialog to open the native Panda tabletop
+**File → Open Model or Project** dialog to open the native Panda tabletop
 workflow. Use **File → Edit Experiment** to vary the cube’s mass and static
 friction in a separate project. Reopening an exported copy restores those
 settings. The [Panda example](../examples/panda_tabletop/README.md) lists

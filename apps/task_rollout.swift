@@ -3823,6 +3823,8 @@ private enum TaskRolloutMain {
             .map { URL(fileURLWithPath: $0) } : nil
         let bundleDefault = resources != nil && (rawArguments.count == 1 || bundleCheck)
         do {
+            let args = Array(rawArguments.dropFirst())
+            if try NetworkTrace.command(args) { return }
             if try NumiReplay.runCommand(Array(rawArguments.dropFirst())) { return }
             if bundleDefault, let resources {
                 let standard = ProcessInfo.processInfo.environment["NUMI_MAC_RENDER_720P"] == "1"

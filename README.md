@@ -32,7 +32,7 @@ same compiled native physics path.
 
 The Numi Lab Mac preview opens directly into a live X500 flight demo
 on Apple silicon with macOS 26 or later. It bundles the simulator, Metal
-shaders, the X500 flight demo, and the Bench Pendulum experiment. [Mac app controls and packaging](docs/MACOS.md)
+shaders, the X500 flight demo, and the Bench Pendulum experiment. In the toolbar, choose **New Experiment** to model heat transfer, an RC circuit, or a circuit heating a thermal network. Open a supported SPICE RC netlist or save a custom topology as a portable network experiment. [Mac app controls and packaging](docs/MACOS.md)
 
 From an Apple Silicon Mac with Xcode and the build prerequisites, run this
 from the Numi Lab source checkout:

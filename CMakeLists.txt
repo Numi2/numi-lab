@@ -8,7 +8,7 @@ endif()
 
 project(
     MetalRobo
-    VERSION 0.5.6
+    VERSION 0.5.7
     DESCRIPTION "Metal-native robotics simulation and reinforcement learning"
     LANGUAGES C CXX OBJCXX
 )
@@ -1075,6 +1075,9 @@ if(METALROBO_HAS_SWIFT)
         metalrobo_task_rollout
         apps/task_rollout.swift
         apps/NumiWindow.swift
+        apps/NumiNetwork.swift
+        apps/NumiSPICE.swift
+        apps/NumiNetworkWindow.swift
         apps/NumiReplay.swift
         apps/NumiTraining.swift
         bindings/swift/MetalRoboTaskRollout.swift
@@ -1084,6 +1087,9 @@ if(METALROBO_HAS_SWIFT)
         metalrobo_numi_window_check
         apps/numi_window_check.swift
         apps/NumiWindow.swift
+        apps/NumiNetwork.swift
+        apps/NumiSPICE.swift
+        apps/NumiNetworkWindow.swift
         apps/NumiReplay.swift
         apps/NumiTraining.swift
         bindings/swift/MetalRoboTaskRollout.swift
@@ -1136,6 +1142,9 @@ if(METALROBO_HAS_SWIFT)
         metalrobo_task_train
         apps/task_train.swift
         apps/NumiWindow.swift
+        apps/NumiNetwork.swift
+        apps/NumiSPICE.swift
+        apps/NumiNetworkWindow.swift
         apps/NumiReplay.swift
         apps/NumiTraining.swift
         bindings/swift/MetalRoboTaskRollout.swift

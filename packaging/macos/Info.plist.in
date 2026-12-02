@@ -28,8 +28,21 @@
   <string>26.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>CFBundleDocumentTypes</key>
+  <array><dict>
+    <key>CFBundleTypeName</key><string>Numi Network Experiment</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>com.numilab.network</string></array>
+  </dict></array>
   <key>UTExportedTypeDeclarations</key>
   <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>com.numilab.network</string>
+      <key>UTTypeDescription</key><string>Numi Network Experiment</string>
+      <key>UTTypeConformsTo</key><array><string>public.json</string></array>
+      <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>numinet</string></array></dict>
+    </dict>
     <dict>
       <key>UTTypeIdentifier</key><string>com.numilab.robot-project</string>
       <key>UTTypeDescription</key><string>Numi Robot Project</string>

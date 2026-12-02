@@ -1111,8 +1111,11 @@ private final class NumiStatePlot: NSView {
 
 @MainActor
 private final class NumiWindowController: NSObject, MTKViewDelegate,
-    NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation
+    NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation, NSApplicationDelegate
 {
+    private var networkWindow: NumiNetworkWindow?
+    private static let newToolbarItem = NSToolbarItem.Identifier("numi.window.new")
+    private static let networkType = UTType(exportedAs: "com.numilab.network", conformingTo: .json)
     private static let openToolbarItem = NSToolbarItem.Identifier("numi.window.open")
     private static let inspectorToolbarItem = NSToolbarItem.Identifier("numi.window.inspect")
     private static let pauseToolbarItem = NSToolbarItem.Identifier(
@@ -1408,6 +1411,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
 
     func installApplicationMenu() {
         guard packaged else { return }
+        NSApp.delegate = self
         let mainMenu = NSMenu()
         let appMenu = NSMenu()
         let about = appMenu.addItem(
@@ -1418,7 +1422,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         about.target = NSApplication.shared
         appMenu.addItem(.separator())
         let quit = appMenu.addItem(
-            withTitle: "Quit Numi Lab", action: #selector(closeFromMenu), keyEquivalent: "q"
+            withTitle: "Quit Numi Lab", action: #selector(quitFromMenu), keyEquivalent: "q"
         )
         quit.target = self
         let appItem = NSMenuItem()
@@ -1427,7 +1431,10 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
 
         let fileMenu = NSMenu(title: "File")
         for (title, action, key) in [
-            ("Open Robot or Project…", #selector(openRobotProject), "o"),
+            ("New Heat Transfer Experiment", #selector(newHeat), "n"),
+            ("New RC Circuit", #selector(newCircuit), ""),
+            ("New Circuit with Heating", #selector(newHeater), ""),
+            ("Open Model or Project…", #selector(openRobotProject), "o"),
             ("Edit Experiment…", #selector(editRobotProject), ""),
             ("Export Robot Project…", #selector(exportRobotProject), "e"),
         ] {
@@ -1444,6 +1451,15 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         let fileItem = NSMenuItem()
         fileItem.submenu = fileMenu
         mainMenu.addItem(fileItem)
+
+        let editMenu = NSMenu(title: "Edit")
+        for (name, selector, key) in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
+                                      ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
+            editMenu.addItem(withTitle: name, action: Selector(selector), keyEquivalent: key)
+        }
+        let editItem = NSMenuItem()
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
 
         let simulationMenu = NSMenu(title: "Simulation")
         let pause = simulationMenu.addItem(withTitle: "Pause", action: #selector(togglePause),
@@ -1485,6 +1501,12 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if networkWindow?.isKey == true,
+           [#selector(togglePause), #selector(singleStep), #selector(restartSimulation), #selector(resetCameraAction),
+            #selector(editRobotProject), #selector(exportRobotProject), #selector(openRecordedReplay),
+            #selector(recordAuthoredReplay), #selector(toggleStateInspector), #selector(exportStateSamples)].contains(item.action) {
+            return false
+        }
         if item.action == #selector(togglePause) {
             item.title = paused ? "Resume" : "Pause"
             return !reconfiguring || paused
@@ -1532,7 +1554,58 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     @objc private func closeFromMenu() {
-        closeWindow()
+        if let networkWindow, networkWindow.isKey { networkWindow.close() }
+        else { closeWindow() }
+    }
+
+    @objc private func quitFromMenu() { closeWindow() }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { networkWindow?.mayQuit() ?? true }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        (networkWindow?.mayQuit() ?? true) ? .terminateNow : .terminateCancel
+    }
+
+    func checkNetworkProject(_ url: URL, completion: @escaping (Bool) -> Void) {
+        do {
+            let model = try NetworkProject.read(url)
+            let action: Selector
+            switch model.domain {
+            case .thermal: action = #selector(newHeat)
+            case .electrical: action = #selector(newCircuit)
+            case .electrothermal: action = #selector(newHeater)
+            }
+            let items = NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] } ?? []
+            guard let item = items.first(where: { $0.action == action }),
+                  NSApp.sendAction(action, to: item.target, from: item), let networkWindow else {
+                completion(false)
+                return
+            }
+            importRobotOrProject(at: url) { error in
+                FileHandle.standardError.write(Data("Network open failed: \(error)\n".utf8))
+            }
+            networkWindow.check(model) { passed in
+                networkWindow.close()
+                completion(passed)
+            }
+        } catch { completion(false) }
+    }
+
+    @objc private func newHeater() { presentNetwork(.example(.electrothermal)) }
+    @objc private func newHeat() { presentNetwork(.example(.thermal)) }
+    @objc private func newCircuit() { presentNetwork(.example(.electrical)) }
+
+    private func presentNetwork(_ project: NetworkProject) {
+        if hasPresentedFrame && !paused && !reconfiguring { togglePause() }
+        if let networkWindow { networkWindow.show(project); return }
+        let editor = NumiNetworkWindow(project)
+        editor.onClose = { [weak self] in self?.networkWindow = nil }
+        networkWindow = editor
+        editor.present()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.pathExtension.lowercased() == "numinet" {
+            importRobotOrProject(at: url)
+        }
     }
 
     private static let projectType = UTType(exportedAs: "com.numilab.robot-project", conformingTo: .package)
@@ -1541,9 +1614,9 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     @objc private func openRobotProject() {
         guard hasPresentedFrame, !importingModel, !reconfiguring, !trainingActive else { return }
         let panel = NSOpenPanel()
-        panel.title = "Open Robot or Project"
-        panel.message = "Choose a URDF robot, a supported MJCF XML model, or a Numi robot project."
-        panel.allowedContentTypes = [Self.urdfType, .xml, Self.projectType]
+        panel.title = "Open Model or Project"
+        panel.message = "Choose a network experiment, SPICE RC netlist (.cir), robot project, URDF, or supported MJCF model."
+        panel.allowedContentTypes = [Self.networkType, UTType(filenameExtension: "cir") ?? .plainText, Self.urdfType, .xml, Self.projectType]
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
             self.importRobotOrProject(at: url)
@@ -1552,7 +1625,9 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
 
     func importRobotOrProject(at url: URL, onError: ((Error) -> Void)? = nil) {
         do {
-            if url.pathExtension.lowercased() == "numiproject" {
+            if ["numinet","cir"].contains(url.pathExtension.lowercased()) {
+                presentNetwork(try NetworkProject.read(url))
+            } else if url.pathExtension.lowercased() == "numiproject" {
                 try prepareRobotProject(from: url, settings: NumiRobotProject.read(from: url),
                                         onError: onError)
             } else {
@@ -2275,7 +2350,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     func toolbarDefaultItemIdentifiers(
         _ toolbar: NSToolbar
     ) -> [NSToolbarItem.Identifier] {
-        var items: [NSToolbarItem.Identifier] = packaged ? [Self.openToolbarItem] : []
+        var items: [NSToolbarItem.Identifier] = packaged ? [Self.newToolbarItem, Self.openToolbarItem] : []
         items.append(Self.pauseToolbarItem)
         if canRestart { items.append(Self.restartToolbarItem) }
         if packaged { items.append(Self.inspectorToolbarItem) }
@@ -2296,6 +2371,18 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     ) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
         item.target = self
+        if itemIdentifier == Self.newToolbarItem {
+            let menu = NSMenu()
+            menu.addItem(withTitle: "Heat Transfer", action: #selector(newHeat), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "RC Circuit", action: #selector(newCircuit), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Circuit with Heating", action: #selector(newHeater), keyEquivalent: "").target = self
+            let newItem = NSMenuToolbarItem(itemIdentifier: itemIdentifier)
+            newItem.label = "New Experiment"
+            newItem.image = NSImage(systemSymbolName: "plus", accessibilityDescription: newItem.label)
+            newItem.menu = menu
+            newItem.showsIndicator = true
+            return newItem
+        }
         if itemIdentifier == Self.openToolbarItem {
             item.action = #selector(openRobotProject)
             item.label = "Open"
@@ -3490,10 +3577,19 @@ public final class NumiWindowBridge: @unchecked Sendable {
     }
 
     func requestProjectForRuntimeCheck(_ url: URL) {
-        DispatchQueue.main.async { [window] in
-            window.importRobotOrProject(at: url) { error in
+        DispatchQueue.main.async { [self] in
+            if ["numinet", "cir"].contains(url.pathExtension.lowercased()) {
+                self.window.checkNetworkProject(url) { passed in
+                    if passed {
+                        FileHandle.standardError.write(Data("numi network project opened, plotted and verified\n".utf8))
+                        self.closeAfterRuntimeCheck()
+                    } else { self.window.closeWindow() }
+                }
+                return
+            }
+            self.window.importRobotOrProject(at: url) { error in
                 FileHandle.standardError.write(Data("numi project check import failed: \(error)\n".utf8))
-                window.closeWindow()
+                self.window.closeWindow()
             }
         }
     }

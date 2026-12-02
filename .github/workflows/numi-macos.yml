@@ -39,6 +39,7 @@ jobs:
       - name: Check catalog metadata and CPU mechanics
         run: |
           build/bin/metalrobo_numi_window_check
+          python3 tests/numi_mac_network_test.py build/bin/metalrobo_task_rollout
           build/bin/metalrobo_robot_description_cooker_probe
           tests/numi_mac_mjcf_test.sh build/bin/metalrobo_numi_window_catalog_compile
           ctest --test-dir build --output-on-failure

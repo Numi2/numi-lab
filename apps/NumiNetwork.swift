@@ -1,0 +1,274 @@
+import Foundation
+
+struct NetworkError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+enum NetworkDomain: String, Codable, CaseIterable {
+    case thermal, electrical, electrothermal
+    var title: String {
+        switch self {
+        case .thermal: return "Heat transfer"
+        case .electrical: return "RC circuit"
+        case .electrothermal: return "Circuit with heating"
+        }
+    }
+    var quantity: String { self == .thermal ? "Temperature" : "Voltage" }
+    var unit: String { self == .thermal ? "°C" : "V" }
+    var capacityUnit: String { self == .thermal ? "J/K" : "F" }
+    var sourceUnit: String { self == .thermal ? "W" : "A" }
+    var resistanceUnit: String { self == .thermal ? "K/W" : "Ω" }
+}
+
+struct NetworkProject: Codable, Equatable {
+    struct Node: Codable, Equatable, Identifiable {
+        var id: String
+        var name: String
+        var initial: Double
+        // A missing capacity denotes an ideal fixed-temperature or fixed-voltage boundary.
+        var capacity: Double?
+        var source: Double
+        var domain: NetworkDomain? = nil
+    }
+    struct Link: Codable, Equatable {
+        var from: String
+        var to: String
+        var resistance: Double
+        var heatNode: String? = nil
+    }
+    var version = 1
+    var domain: NetworkDomain
+    var duration: Double
+    var steps: Int
+    var nodes: [Node]
+    var links: [Link]
+
+    static func example(_ domain: NetworkDomain) -> Self {
+        if domain == .electrothermal {
+            return Self(domain: domain, duration: 200, steps: 1000,
+                        nodes: [Node(id: "supply", name: "Supply", initial: 12, source: 0, domain: .electrical),
+                                Node(id: "return", name: "Ground", initial: 0, source: 0, domain: .electrical),
+                                Node(id: "heater", name: "Heater", initial: 20, capacity: 20, source: 0, domain: .thermal),
+                                Node(id: "air", name: "Ambient", initial: 20, source: 0, domain: .thermal)],
+                        links: [Link(from: "supply", to: "return", resistance: 12, heatNode: "heater"),
+                                Link(from: "heater", to: "air", resistance: 2)])
+        }
+        let heat = domain == .thermal
+        return Self(domain: domain, duration: heat ? 300 : 0.5, steps: 500,
+                    nodes: [Node(id: "load", name: heat ? "Aluminium block" : "Capacitor", initial: heat ? 80 : 0,
+                                 capacity: heat ? 100 : 0.0001, source: 0),
+                            Node(id: "boundary", name: heat ? "Ambient" : "Supply", initial: heat ? 20 : 5,
+                                 capacity: nil, source: 0)],
+                    links: [Link(from: "load", to: "boundary", resistance: heat ? 1 : 1000)])
+    }
+
+    func validate() throws {
+        guard version == 1 else { throw NetworkError("This project needs a different network format version.") }
+        guard (1...64).contains(nodes.count), links.count <= 512 else {
+            throw NetworkError("Use 1–64 nodes and up to 512 connections.")
+        }
+        guard duration.isFinite, duration > 0, (1...10000).contains(steps),
+              duration / Double(steps) > 0 else { throw NetworkError("Use a positive duration and 1–10,000 steps.") }
+        let ids = Set(nodes.map(\.id))
+        guard ids.count == nodes.count else { throw NetworkError("Each node needs a unique ID.") }
+        for node in nodes {
+            let name = node.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !node.id.isEmpty, !name.isEmpty, !node.name.contains(where: \.isNewline),
+                  node.initial.isFinite, node.source.isFinite else {
+                throw NetworkError("Each node needs a name and finite initial and source values.")
+            }
+            guard (domain == .electrothermal ? node.domain == .thermal || node.domain == .electrical :
+                   node.domain == nil || node.domain == domain) else { throw NetworkError("Choose a valid domain for each node.") }
+            if let capacity = node.capacity {
+                guard capacity.isFinite && capacity >= 0 else { throw NetworkError("Capacity at \(node.name) must be zero or positive.") }
+            } else if node.source != 0 { throw NetworkError("A fixed node cannot also inject a source.") }
+        }
+        guard Set(nodes.map(\.name)).count == nodes.count else { throw NetworkError("Give each node a distinct name.") }
+        let byID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
+        for link in links {
+            guard ids.contains(link.from), ids.contains(link.to), link.from != link.to,
+                  link.resistance.isFinite, link.resistance > 0 else {
+                throw NetworkError("Each resistance must be positive and connect two different existing nodes.")
+            }
+            guard byID[link.from]?.domain == byID[link.to]?.domain ||
+                  domain != .electrothermal else { throw NetworkError("A resistance connects nodes of the same domain.") }
+            if let target = link.heatNode {
+                guard domain == .electrothermal, byID[link.from]?.domain == .electrical,
+                      let body = byID[target], body.domain == .thermal, body.capacity != nil else {
+                    throw NetworkError("Route resistor heating to a thermal storage node or junction.")
+                }
+            }
+        }
+        // A purely algebraic island has no absolute potential unless anchored.
+        var anchored = Set(nodes.filter { $0.capacity != 0 }.map(\.id))
+        while true {
+            let before = anchored.count
+            for link in links where anchored.contains(link.from) || anchored.contains(link.to) {
+                anchored.insert(link.from); anchored.insert(link.to)
+            }
+            if before == anchored.count { break }
+        }
+        guard anchored.count == nodes.count else { throw NetworkError("Connect every zero-capacity junction to storage or a fixed boundary.") }
+    }
+
+    static func read(_ url: URL) throws -> Self {
+        if url.pathExtension.lowercased() == "cir" { return try NumiSPICE.read(url) }
+        let project = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+        try project.validate()
+        return project
+    }
+
+    func save(_ url: URL) throws {
+        try validate()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(self).write(to: url, options: .atomic)
+    }
+
+    // Backward Euler for C dx/dt = source - Lx. Eliminate fixed boundaries and
+    // factor the symmetric positive-definite dynamic block once per experiment.
+    func simulate() throws -> NetworkTrace {
+        try validate()
+        let byID = Dictionary(uniqueKeysWithValues: nodes.enumerated().map { ($1.id, $0) })
+        let dt = duration / Double(steps)
+        let heaters = links.compactMap { link -> (a: Int, b: Int, target: Int, resistance: Double)? in
+            guard let target = link.heatNode else { return nil }
+            return (byID[link.from]!, byID[link.to]!, byID[target]!, link.resistance)
+        }
+        func blocks(junctionsOnly: Bool) throws -> [NetworkBlock] {
+            try [NetworkDomain.electrical, .thermal].map { kind in
+                let variables = nodes.indices.filter { i in
+                    (nodes[i].domain ?? domain) == kind && nodes[i].capacity != nil &&
+                    (!junctionsOnly || nodes[i].capacity == 0)
+                }
+                return try NetworkBlock(self, variables, byID, dt)
+            }
+        }
+        let advance = try blocks(junctionsOnly: false)
+        var state = nodes.map(\.initial)
+        var added = Array(repeating: 0.0, count: nodes.count)
+        func step(_ blocks: [NetworkBlock]) throws {
+            try blocks[0].solve(state: &state, added: added)
+            for (_, _, target, _) in heaters { added[target] = 0 }
+            for (a, b, target, resistance) in heaters {
+                let voltage = state[a] - state[b]
+                added[target] += (voltage / resistance) * voltage
+            }
+            try blocks[1].solve(state: &state, added: added)
+        }
+        if nodes.contains(where: { $0.capacity == 0 }) { try step(blocks(junctionsOnly: true)) }
+        var rows = [state]
+        rows.reserveCapacity(steps + 1)
+        for _ in 0..<steps {
+            try step(advance)
+            rows.append(state)
+        }
+        return NetworkTrace(project: self, rows: rows)
+    }
+}
+
+private struct NetworkBlock {
+    let indices: [Int]
+    let capacity: [Double]
+    let factor: [Double]
+    let source: [Double]
+    let boundaries: [(row: Int, node: Int, weight: Double)]
+    let dt: Double
+
+    init(_ model: NetworkProject, _ indices: [Int], _ byID: [String:Int], _ dt: Double) throws {
+        self.indices = indices
+        self.dt = dt
+        let n = indices.count
+        capacity = indices.map { model.nodes[$0].capacity! }
+        source = indices.map { model.nodes[$0].source }
+        let variable = Dictionary(uniqueKeysWithValues: indices.enumerated().map { ($1, $0) })
+        var matrix = Array(repeating: 0.0, count: n*n)
+        var fixed: [(Int, Int, Double)] = []
+        for i in 0..<n { matrix[i*n+i] = capacity[i] }
+        for link in model.links {
+            let a = byID[link.from]!, b = byID[link.to]!
+            let weight = dt / link.resistance
+            for (here,there) in [(a,b),(b,a)] {
+                guard let i = variable[here] else { continue }
+                matrix[i*n+i] += weight
+                if let j = variable[there] { matrix[i*n+j] -= weight }
+                else { fixed.append((i,there,weight)) }
+            }
+        }
+        for i in 0..<n {
+            for j in 0...i {
+                var value = matrix[i*n+j]
+                for k in 0..<j { value -= matrix[i*n+k] * matrix[j*n+k] }
+                if i == j {
+                    guard value > 0 && value.isFinite else { throw NetworkError("These parameters exceed numerical precision. Check capacities, resistances, and timestep.") }
+                    matrix[i*n+i] = value.squareRoot()
+                } else { matrix[i*n+j] = value / matrix[j*n+j] }
+            }
+        }
+        factor = matrix
+        boundaries = fixed
+    }
+
+    func solve(state: inout [Double], added: [Double]) throws {
+        let n = indices.count
+        guard n > 0 else { return }
+        var rhs = indices.enumerated().map { i, node in capacity[i] * state[node] + dt * (source[i] + added[node]) }
+        for (row,node,weight) in boundaries { rhs[row] += weight * state[node] }
+        for i in 0..<n {
+            for j in 0..<i { rhs[i] -= factor[i*n+j] * rhs[j] }
+            rhs[i] /= factor[i*n+i]
+        }
+        for i in (0..<n).reversed() {
+            for j in (i+1)..<n { rhs[i] -= factor[j*n+i] * rhs[j] }
+            rhs[i] /= factor[i*n+i]
+            guard rhs[i].isFinite else { throw NetworkError("The calculated state exceeded numerical range.") }
+            state[indices[i]] = rhs[i]
+        }
+    }
+}
+
+struct NetworkTrace {
+    let project: NetworkProject
+    let rows: [[Double]]
+    func time(_ index: Int) -> Double { project.duration * (Double(index) / Double(project.steps)) }
+    var csv: String {
+        let labels = project.nodes.map { node in
+            "\"" + node.name.replacingOccurrences(of: "\"", with: "\"\"") + " (" + (node.domain ?? project.domain).unit + ")\""
+        }
+        var data = (["time (s)"] + labels).joined(separator: ",") + "\n"
+        for (i,row) in rows.enumerated() {
+            data += ([String(time(i))] + row.map { String($0) }).joined(separator: ",") + "\n"
+        }
+        return data
+    }
+    func verify(_ url: URL) throws {
+        let actual = csv.split(separator: "\n", omittingEmptySubsequences: false)
+        let saved = try String(contentsOf: url, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false)
+        guard actual.count == saved.count else { throw NetworkError("Replay row count differs.") }
+        if let i = actual.indices.first(where: { actual[$0] != saved[$0] }) {
+            throw NetworkError(i == 0 ? "Replay channel names or units differ." : "Replay differs at sample \(i-1).")
+        }
+    }
+
+    static func command(_ args: [String]) throws -> Bool {
+        guard let kind = args.first, ["--new-network","--run-network","--verify-network"].contains(kind) else { return false }
+        guard args.count == 3 else { throw NetworkError("Use --new-network thermal|electrical|electrothermal PROJECT or --run-network/--verify-network PROJECT CSV.") }
+        let output = URL(fileURLWithPath: args[2])
+        if kind == "--new-network" {
+            guard let domain = NetworkDomain(rawValue: args[1]) else { throw NetworkError("Choose thermal, electrical, or electrothermal.") }
+            try NetworkProject.example(domain).save(output)
+        } else {
+            let input = URL(fileURLWithPath: args[1])
+            guard input.resolvingSymlinksInPath().standardizedFileURL != output.resolvingSymlinksInPath().standardizedFileURL else {
+                throw NetworkError("Choose separate project and trace paths.")
+            }
+            let trace = try NetworkProject.read(input).simulate()
+            if kind == "--run-network" { try trace.csv.write(to: output, atomically: true, encoding: .utf8) }
+            else { try trace.verify(output) }
+            print("\(kind == "--run-network" ? "Simulated" : "Verified") \(trace.rows.count) samples, \(trace.project.nodes.count) nodes.")
+        }
+        return true
+    }
+}
