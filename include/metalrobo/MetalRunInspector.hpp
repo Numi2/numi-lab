@@ -74,6 +74,10 @@ public:
         const mr_float4& orientation
     ) noexcept;
 
+    // Present an accepted host-integrated pose through the same frame ring.
+    bool presentHostBodies(std::span<const MRBodyStateGPU> bodies, uint64_t seed,
+                           uint64_t submission, uint32_t controls, float dt);
+
     // Re-encode the last accepted pose with the current camera and no physics.
     // Call from the same scheduler that submits the rollout.
     [[nodiscard]] bool redraw();

@@ -303,6 +303,25 @@ void MetalRunInspector::setCameraOverride(
     }
 }
 
+bool MetalRunInspector::presentHostBodies(std::span<const MRBodyStateGPU> bodies,
+    uint64_t seed, uint64_t submission, uint32_t controls, float dt) {
+    if (!state_ || bodies.empty()) return false;
+    const auto device = MTLCreateSystemDefaultDevice();
+    if (state_->lastQueue == nil) state_->lastQueue = [device newCommandQueue];
+    auto command = [state_->lastQueue commandBuffer];
+    auto buffer = [device newBufferWithBytes:bodies.data() length:bodies.size_bytes()
+                                     options:MTLResourceStorageModeShared];
+    if (command == nil || buffer == nil) return false;
+    const MetalWorldInspectionPass pass{.commandBuffer=(__bridge void*)command,
+        .currentBodies=(__bridge void*)buffer, .seed=seed, .submissionIndex=submission,
+        .controlStepCount=controls, .environmentCount=1u, .bodyCount=static_cast<uint32_t>(bodies.size()),
+        .controlTimestepSeconds=dt};
+    if (!encodeInspection(state_.get(), pass)) return false;
+    [command commit];
+    [command waitUntilCompleted];
+    return command.status == MTLCommandBufferStatusCompleted;
+}
+
 bool MetalRunInspector::redraw() {
     if (!state_ || state_->lastQueue == nil ||
         !state_->enabled.load(std::memory_order_acquire)) {

@@ -1463,6 +1463,12 @@ public final class MetalRoboTaskRolloutContext: @unchecked Sendable {
         return String(cString: value)
     }
 
+    public func preferSerialArm() throws {
+        guard mr_task_rollout_prefer_serial_arm(handle) == 0 else {
+            throw MetalRoboTaskRolloutError.native(Self.lastError())
+        }
+    }
+
     public func preferCompactArticulation() throws {
         guard mr_task_rollout_prefer_compact_articulation(handle) == 0 else {
             throw MetalRoboTaskRolloutError.native(Self.lastError())

@@ -1,4 +1,5 @@
 #include "metalrobo/c_api.h"
+#include "SerialArmTask.hpp"
 
 #include "metalrobo/EpisodeTwinCompiler.hpp"
 #include "metalrobo/Franka.hpp"
@@ -134,6 +135,8 @@ struct MRTaskRolloutHandle {
     std::uint32_t environmentCount = 0u;
     const char* physicsBackend = "unselected";
     bool usedCompactTaskGraph = false;
+    bool preferSerialArm = false;
+    std::optional<metalrobo::SerialArmTask> serialArm;
     std::uint64_t submittedControlSteps = 0u;
     std::uint64_t completedEnvironmentSteps = 0u;
     std::uint64_t submissionCount = 0u;
@@ -508,6 +511,7 @@ void resetTaskRolloutState(
     }
 
     handle.stepConfig.taskSeed = seed;
+    handle.serialArm.reset();
     handle.physicsBackend = "unselected";
     handle.usedCompactTaskGraph = false;
     handle.residentState =
@@ -1991,6 +1995,7 @@ void installPolicyPack(
             status.message
         );
     }
+    if (handle.serialArm) throw std::logic_error("Reset the serial arm rollout before installing a native policy.");
     handle.stepConfig.policyProgram = std::move(compiled);
 }
 
@@ -3856,7 +3861,7 @@ int mr_task_rollout_evidence_telemetry(
         return -1;
     }
     return translateErrors([&] {
-        if (!handle->residentState.valid()) {
+        if (!handle->residentState.valid() && !handle->serialArm) {
             throw std::logic_error(
                 "task evidence telemetry requires a completed resident submission"
             );
@@ -4122,11 +4127,22 @@ size_t mr_task_rollout_copy_visual_rgba(
 
 int mr_task_rollout_prefer_compact_articulation(MRTaskRolloutHandle* handle) {
     if (!requireTaskRolloutHandle(handle)) return -1;
-    if (handle->residentState.valid()) {
+    if (handle->residentState.valid() || handle->serialArm) {
         gLastError = "Choose the articulated solver before advancing the rollout.";
         return -1;
     }
     handle->stepConfig.preferCompactArticulation = true;
+    gLastError.clear();
+    return 0;
+}
+
+int mr_task_rollout_prefer_serial_arm(MRTaskRolloutHandle* handle) {
+    if (!requireTaskRolloutHandle(handle)) return -1;
+    if (handle->residentState.valid() || handle->serialArm) {
+        gLastError = "Choose the serial arm backend before advancing.";
+        return -1;
+    }
+    handle->preferSerialArm = true;
     gLastError.clear();
     return 0;
 }
@@ -4405,8 +4421,29 @@ int mr_task_rollout_advance(
         };
         metalrobo::MetalWorldSubmission submission;
         metalrobo::MetalWorldResult published;
-        metalrobo::MetalWorldDiagnostics diagnostics =
-            initializeResidentState
+        metalrobo::MetalWorldDiagnostics diagnostics;
+        if (handle->preferSerialArm && environmentCount == 1 && !handle->serialArm &&
+            initializeResidentState && !handle->stepConfig.publishCompactDriveEffort) {
+            handle->serialArm = metalrobo::SerialArmTask::compile(handle->world, handle->stepConfig,
+                                                                  handle->defaultSceneBodies);
+        }
+        if (handle->serialArm) {
+            auto trial = *handle->serialArm;
+            diagnostics = trial.advance(batch, handle->stepConfig, handle->defaultSceneBodies, published);
+            if (handle->inspectionVisualRuntime) {
+                std::vector<MRBodyStateGPU> bodies;
+                std::string reason;
+                if (!metalrobo::composeVisualBodyStates(handle->model, 1u, published.finalQ, published.finalV,
+                        published.finalSceneBodies, bodies, &reason) ||
+                    !handle->inspectionVisualRuntime->inspector->presentHostBodies(bodies,
+                        handle->stepConfig.taskSeed, handle->submissionCount, control_step_count,
+                        handle->stepConfig.timestepSeconds)) {
+                    throw std::runtime_error("Serial arm presentation failed. " + reason);
+                }
+            }
+            *handle->serialArm = trial;
+        } else {
+            diagnostics = initializeResidentState
             ? handle->context.initializeResidentState(
                 handle->world,
                 batch,
@@ -4421,12 +4458,11 @@ int mr_task_rollout_advance(
                 handle->residentState,
                 submission
             );
-        if (diagnostics.succeeded()) {
-            diagnostics = submission.wait(published);
+            if (diagnostics.succeeded()) diagnostics = submission.wait(published);
         }
         handle->usedCompactTaskGraph = diagnostics.published && diagnostics.usedCompactTaskGraph;
         if (diagnostics.succeeded()) {
-            handle->physicsBackend = diagnostics.usedCompactArticulation
+            handle->physicsBackend = handle->serialArm ? "cpu-serial-arm" : diagnostics.usedCompactArticulation
                 ? "metal-compact-articulation" : "metal-general";
         }
         advance->control_step_count = control_step_count;
@@ -4574,6 +4610,7 @@ int mr_task_rollout_copy_action_bindings(
 uint64_t mr_task_rollout_resident_state_fingerprint(
     MRTaskRolloutHandle* handle
 ) {
+    if (handle && handle->serialArm) return handle->serialArm->fingerprint();
     if (handle == nullptr || !handle->residentState.valid()) {
         return 0u;
     }

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -77,7 +78,7 @@ class Experiment:
         state_trace_environment: int = 0,
         contact_force_trace: Path | None = None, contact_body: str | None = None,
         outcome_trace: Path | None = None, observation_trace: Path | None = None,
-        drive_effort_trace: Path | None = None,
+        drive_effort_trace: Path | None = None, replay_backend: str | None = None,
     ) -> ExperimentResult:
         """Run the stored controller or broadcast explicit normalized actions.
 
@@ -135,7 +136,8 @@ class Experiment:
                     raise ValueError("Action rows must contain one value per project actuator")
                 submitted_clip = clip.read_bytes()
                 arguments += ["--action-clip", str(clip)]
-            result = subprocess.run(arguments, check=True, capture_output=True, text=True)
+            env = None if replay_backend is None else {**os.environ, "NUMI_MAC_REPLAY_BACKEND": replay_backend}
+            result = subprocess.run(arguments, check=True, capture_output=True, text=True, env=env)
         stats = json.loads(result.stdout)
         if submitted_clip is not None:
             digest = hashlib.sha256(submitted_clip).hexdigest()

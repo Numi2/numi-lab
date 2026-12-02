@@ -32,6 +32,7 @@ enum NumiReplay {
     }
 
     private struct Capture: Decodable {
+        let physics_backend: String
         let action_count: Int
         let actor_observation_count: Int
         let drive_effort_count: Int
@@ -116,7 +117,8 @@ enum NumiReplay {
         defer { try? FileManager.default.removeItem(at: working) }
         try actions.write(to: working.appending(path: "actions.f32"))
         let run = try capture(choice, in: working, controls: record.controls, seed: record.seed,
-                              contactBody: record.contact_body, drive: record.drive_effort_count != nil)
+                              contactBody: record.contact_body, drive: record.drive_effort_count != nil,
+                              backend: record.physics_backend ?? "legacy")
         guard run.action_count == record.action_count, run.actor_observation_count == record.actor_observation_count,
               run.drive_effort_count == (record.drive_effort_count ?? 0),
               run.outcome_trace_channels == record.outcome_channels else {
@@ -152,7 +154,8 @@ enum NumiReplay {
         let staging = try temporaryFolder(in: replays)
         defer { try? files.removeItem(at: staging) }
         try actions.write(to: staging.appending(path: "actions.f32"))
-        let run = try capture(choice, in: staging, controls: controls, seed: seed, contactBody: contactBody, drive: drive)
+        let run = try capture(choice, in: staging, controls: controls, seed: seed, contactBody: contactBody, drive: drive,
+                              backend: parent.map { $0.1.physics_backend ?? "legacy" })
         guard run.action_count == width else { throw Problem("The native action width changed.") }
         let lineage: NumiWindowReplayRecord.Parent?
         if let (source, original) = parent {
@@ -186,7 +189,7 @@ enum NumiReplay {
                                             drive_effort_count: drive ? run.drive_effort_count : nil,
                                             outcome_channels: run.outcome_trace_channels,
                                             actor_observation_count: run.actor_observation_count,
-                                            parent: lineage, physics_inputs: hashes, evidence: digests)
+                                            parent: lineage, physics_backend: run.physics_backend, physics_inputs: hashes, evidence: digests)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(record).write(to: staging.appending(path: "run.json"))
@@ -204,7 +207,7 @@ enum NumiReplay {
 
     private static func capture(
         _ choice: NumiWindowSceneChoice, in work: URL, controls: Int, seed: UInt64,
-        contactBody: String?, drive: Bool
+        contactBody: String?, drive: Bool, backend: String?
     ) throws -> Capture {
         guard let executable = Bundle.main.executableURL else { throw Problem("Cannot find the rollout executable.") }
         let process = Process()
@@ -219,6 +222,8 @@ enum NumiReplay {
                                    "--contact-force-trace", work.appending(path: "force.tsv").path]
         }
         if drive { arguments += ["--drive-effort-trace", work.appending(path: "drive.f32").path] }
+        if let backend { process.environment = ProcessInfo.processInfo.environment.merging(
+            ["NUMI_MAC_REPLAY_BACKEND": backend], uniquingKeysWith: { _, recorded in recorded }) }
         process.arguments = arguments
         let diagnostics = work.appending(path: ".stderr")
         FileManager.default.createFile(atPath: diagnostics.path, contents: nil)
@@ -239,6 +244,9 @@ enum NumiReplay {
             throw Problem(error)
         }
         let run = try JSONDecoder().decode(Capture.self, from: result)
+        if let backend, backend != "legacy", run.physics_backend != backend {
+            throw Problem("The recorded physics backend is unavailable for this project.")
+        }
         guard run.failed_environment_steps == 0 else {
             throw Problem("The rollout contains a rejected physics control.")
         }

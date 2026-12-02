@@ -449,6 +449,7 @@ struct NumiWindowReplaySelection: Sendable {
     let seed: UInt64
     let control: Int
     let actionCount: Int
+    var physicsBackend: String?
     var branch: ActuatorOverride?
 
     struct ActuatorOverride: Sendable {
@@ -469,6 +470,7 @@ struct NumiWindowReplayRecord: Codable, Sendable {
     let outcome_channels: [String]?
     let actor_observation_count: Int?
     let parent: Parent?
+    var physics_backend: String?
     let physics_inputs: [String: String]
     let evidence: [String: String]
 
@@ -583,7 +585,7 @@ struct NumiWindowReplayRecord: Codable, Sendable {
     ) -> NumiWindowReplaySelection {
         NumiWindowReplaySelection(actionClip: folder.appending(path: "actions.f32"),
                                   seed: seed, control: control ?? failure_control,
-                                  actionCount: action_count, branch: branch)
+                                  actionCount: action_count, physicsBackend: physics_backend, branch: branch)
     }
 }
 

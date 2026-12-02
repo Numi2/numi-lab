@@ -102,7 +102,11 @@ def _capture(experiment: Experiment, folder: Path, manifest: dict) -> dict:
         contact_force_trace=force, contact_body=manifest["contact_body"],
         outcome_trace=folder / "outcomes.f32", observation_trace=folder / "observations.f32",
         drive_effort_trace=drive,
+        replay_backend=manifest.get("physics_backend", "legacy") if manifest.get("physics_backend") != "auto" else None,
     )
+    backend = manifest.get("physics_backend")
+    if backend not in (None, "auto", "legacy") and result.stats.get("physics_backend") != backend:
+        raise ValueError("The recorded physics backend is unavailable for this project")
     if result.stats["failed_environment_steps"]:
         raise ValueError("The replay contains a rejected physics step")
     if result.stats["action_count"] != manifest["action_count"]:
@@ -211,7 +215,10 @@ def _record(experiment: Experiment, name: str, action_clip: Path, *,
         if drive_effort:
             # Readback is opt-in. The native rollout reports the accepted velocity width.
             manifest["drive_effort_count"] = width
+        manifest["physics_backend"] = (_read(experiment, parent.name)[1].get("physics_backend", "legacy")
+                                       if parent is not None else "auto")
         stats = _capture(experiment, staging, manifest)
+        manifest["physics_backend"] = stats.get("physics_backend", "legacy")
         if drive_effort:
             manifest["drive_effort_count"] = stats["drive_effort_count"]
         manifest["outcome_channels"] = stats["outcome_trace_channels"]

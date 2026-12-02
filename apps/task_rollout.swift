@@ -234,6 +234,7 @@ private struct Options {
     var outcomeTrace: String?
     var observationTrace: String?
     var driveEffortTrace: String?
+    var replayBackend = ProcessInfo.processInfo.environment["NUMI_MAC_REPLAY_BACKEND"]
     var replayPauseControl: Int?
     var replaySelection: NumiWindowReplaySelection?
     var contactTrace: String?
@@ -393,6 +394,8 @@ private struct Options {
                 index += 1
             case "--loop-action-clip":
                 loopActionClip = true
+            case "--metal-effort":
+                replayBackend = "legacy"
             case "--no-scheduled-resets":
                 scheduledResets = false
             case "--continue-after-termination", "--disable-task-terminations":
@@ -1506,6 +1509,7 @@ private enum TaskRolloutMain {
             options.seed = replay.seed
             options.replayPauseControl = replay.control
             options.replaySelection = replay
+            options.replayBackend = replay.physicsBackend ?? "legacy"
         }
         if !options.hasAuthoredPhysicsSubsteps {
             options.physicsSubsteps = defaultPhysicsSubsteps
@@ -1740,8 +1744,15 @@ private enum TaskRolloutMain {
             if numiWindowAppResources() != nil &&
                 options.velocityIterations == Options.defaultVelocityIterations &&
                 options.finalVelocityIterations == Options.defaultFinalVelocityIterations &&
-                ProcessInfo.processInfo.environment["NUMI_MAC_GENERAL_ARTICULATION"] != "1" {
+                options.replayBackend != "metal-general" &&
+                (options.replayBackend == "cpu-serial-arm" || options.replayBackend == "metal-compact-articulation" ||
+                 ProcessInfo.processInfo.environment["NUMI_MAC_GENERAL_ARTICULATION"] != "1") {
                 try context.preferCompactArticulation()
+                if options.replayBackend == nil || options.replayBackend == "cpu-serial-arm", let pack = options.worldPack,
+                   let settings = try? NumiRobotProject.read(from: URL(fileURLWithPath: pack).deletingLastPathComponent()),
+                   settings.source_format == "mjcf", settings.profile == nil {
+                    try context.preferSerialArm()
+                }
             }
             guard window?.isClosed != true else {
                 throw NumiWindowError.closed
@@ -3507,10 +3518,10 @@ private enum TaskRolloutMain {
                 } ?? "",
                 "device": context.deviceName,
                 "physics_backend": context.physicsBackend,
-                "task_graph": context.usedCompactTaskGraph ? "resident" : "per-control",
-                "solver_mode": context.physicsBackend == "metal-compact-articulation"
+                "task_graph": context.physicsBackend == "cpu-serial-arm" ? "cpu" : context.usedCompactTaskGraph ? "resident" : "per-control",
+                "solver_mode": context.physicsBackend == "cpu-serial-arm" ? "compliant_joint_limits" : context.physicsBackend == "metal-compact-articulation"
                     ? "compact_temporal_cone" : "temporal_cone",
-                "articulated_contact_responses":
+                "articulated_contact_responses": context.physicsBackend == "cpu-serial-arm" ? "no_collision_pairs" :
                     context.physicsBackend == "metal-compact-articulation"
                     ? "shared_ldlt"
                     : (options.materializeArticulatedContactResponses

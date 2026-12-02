@@ -8,7 +8,7 @@ endif()
 
 project(
     MetalRobo
-    VERSION 0.5.5
+    VERSION 0.5.6
     DESCRIPTION "Metal-native robotics simulation and reinforcement learning"
     LANGUAGES C CXX OBJCXX
 )
@@ -684,6 +684,7 @@ add_library(
     src/metal/MetalTactile.mm
     src/metal/MetalPointWorld.mm
     src/metal/MetalMeasuredSurfaceMechanics.mm
+    src/core/SerialArmTask.cpp
     src/c_api.cpp
 )
 add_dependencies(

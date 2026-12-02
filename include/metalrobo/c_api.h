@@ -667,6 +667,8 @@ MR_API size_t mr_task_rollout_copy_visual_rgba(
     uint32_t* width,
     uint32_t* height
 );
+// Opt into compliant scalar MJCF limits for eligible single-arm effort tasks.
+MR_API int mr_task_rollout_prefer_serial_arm(MRTaskRolloutHandle* handle);
 // Request compact physics before the first advance. Ineligible runs use
 // the general solver. The preference also applies after a reset.
 MR_API int mr_task_rollout_prefer_compact_articulation(
