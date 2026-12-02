@@ -90,6 +90,21 @@ home pose and torque caps. The replay timeline shows the fraction of the
 torque limit reached by the most heavily loaded drive. The project retains
 original XML, meshes and the supplied model license in `source/authored`.
 
+On the Apple M6, build 16 ran 21 paired trials per wrist motion against the
+native MuJoCo 4.0.1 reference. Each post-load rollout executed four simulated
+seconds in 2,000 steps. The table reports warm medians and errors across all
+200 controls.
+
+| UR5e wrist motion | Numi (ms) | MuJoCo (ms) | Speedup | Peak joint error (°) | Floor force RMS error (N) | Peak torque error (N·m) |
+|---|---:|---:|---:|---:|---:|---:|
+| oblique | 0.714 | 4.498 | 6.30× | 0.0001606 | 0.0001456 | 0.0005907 |
+| fast-entry | 0.728 | 4.971 | 6.83× | 0.0000112 | 0.0000299 | 0.0001390 |
+
+The M4 Pro and M6 produced byte-identical joint, observation, torque and
+contact traces across nine motions. Each Mac verified originals and branches
+recorded on both hosts. The M6 viewer rendered both 200-control wrist
+checkpoints. [Timings, physics traces and replay evidence](https://github.com/Numi2/numi-lab/releases/tag/v0.5.7-build16)
+
 Build 15 ran nine 200-control stock UR5e trajectories on an M4 Pro and an M6.
 Every corresponding joint-state, observation, torque, contact and floor-force
 export matched byte for byte. In the oblique wrist press, the peak joint
@@ -103,7 +118,7 @@ worst joint, 0.02461 N RMS in total floor force, and 0.456 N·m at the largest
 drive-torque transient. Coupled friction pyramids can use up to 640 solver
 sweeps. An entire stationary impulse sweep can terminate the iteration early.
 The optional `tests/numi_mac_ur5e_contact_oracle.py` checks the oblique press
-and three additional slides against pinned MuJoCo 4.0.1. These are
+and three additional slides plus two arm self-collisions against pinned MuJoCo 4.0.1. These are
 engine-to-engine comparisons on the stock floor scene.
 
 The native importer reports the
