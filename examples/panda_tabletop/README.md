@@ -152,5 +152,39 @@ of the same process. Full state and force traces were measured separately.
 Across three masses, two additional jaw settings and the open-gripper control,
 the arm-angle difference during hold was 0.027° RMS. Mean per-jaw normal force
 differed by 0.23–1.64% across loaded cases. State and contact-force exports
-repeated byte for byte in all six cases. The loaded first rollouts still
-exceed the 21 ms target.
+repeated byte for byte in all six cases. The loaded first rollouts in build 14 exceeded the 21 ms target.
+
+
+### Mac build 15 benchmark
+
+On an Apple M6 running macOS 27.0, the notarized 0.5.7 build 15 ran one
+Panda world for 370 controls and 1,480 physics substeps. Each case had 21
+paired fresh processes. Case and engine order were randomized. Both engines
+received the same primer and 350 ms idle interval. The first interval begins
+after scene setup. Warm timing uses the third rollout in each process.
+Numi ran the full Metal task graph. The native MuJoCo 4.0.1 comparator ran
+the corresponding CPU physics trajectory with the applied controls. Its
+separate state check matched the saved double-precision reference at every
+control. Times below are medians except for the indicated 95th percentile.
+
+| Case | First Numi / MuJoCo, ms | Warm Numi / MuJoCo, ms | Numi first p95, ms | First Numi runs under 21 ms |
+|---|---:|---:|---:|---:|
+| 100 g cube | 14.70 / 38.69 | 11.63 / 20.97 | 24.31 | 16 / 21 |
+| 400 g cube | 19.20 / 39.28 | 11.58 / 21.37 | 22.89 | 18 / 21 |
+| Open gripper | 12.34 / 21.76 | 5.69 / 13.21 | 14.95 | 21 / 21 |
+
+Across three object masses, two additional jaw settings and an open-gripper
+control, approach tracking differed by 0.955° RMS and hold tracking by at
+most 0.027° RMS. Mean per-jaw normal force differed by 0.23–1.65% across the
+loaded cases. The largest held lift difference was 3.95 mm with the 400 g
+object. The six state and force exports reproduced on a second run.
+
+The compact solver evaluates contacts at every microstep. For controls up
+to 20 ms with 2–8 substeps, it can reuse the articulated inertia and bias for
+up to eight controls. Changes in joint position or velocity trigger an earlier
+evaluation. Contact responses expire on changes to the factor, island,
+witness, or pose beyond the reuse bounds. Set
+`NUMI_MAC_FULL_RATE_DYNAMICS=1` to evaluate the articulated dynamics at
+every substep. The bundled Panda project's observations and outcomes matched
+byte for byte at batch sizes 1, 7, 37, and 370 on the M4 Pro and M6.
+Run `tests/numi_mac_panda_chunk_test.py APP PROJECT` to repeat that check.

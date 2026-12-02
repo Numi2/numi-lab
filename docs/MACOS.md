@@ -85,12 +85,23 @@ home pose and torque caps. The replay timeline shows the fraction of the
 torque limit reached by the most heavily loaded drive. The project retains
 original XML, meshes and the supplied model license in `source/authored`.
 
-On an M4 Pro and M6, build 14 ran six 200-control UR5e clips with identical
-joint, velocity, torque and contact traces across Macs. The free-motion
-reversal stayed within 0.00024° of MuJoCo 4.0.1. Settled wrist force in the
-floor press was 308.19 N in Numi and 308.04 N in MuJoCo. A held-out oblique
-press still differed by 16.52° at its worst joint and by 50.51 N RMS over the
-force trace. Sliding wrist contact remains experimental. The native importer reports the
+Build 15 ran nine 200-control stock UR5e trajectories on an M4 Pro and an M6.
+Every corresponding joint-state, observation, torque, contact and floor-force
+export matched byte for byte. In the oblique wrist press, the peak joint
+difference from MuJoCo 4.0.1 fell from 16.518° in build 14 to 0.00182°.
+Summing every normal reaction against the floor on both engines gave 42.985 N
+RMS error in build 14 and 0.00292 N in build 15. The formerly reported 50.51 N
+used the largest native contact against the sum of reference contacts.
+
+In a faster entry into sliding contact, build 15 differed by 0.00208° at the
+worst joint, 0.02461 N RMS in total floor force, and 0.456 N·m at the largest
+drive-torque transient. Coupled friction pyramids can use up to 640 solver
+sweeps. An entire stationary impulse sweep can terminate the iteration early.
+The optional `tests/numi_mac_ur5e_contact_oracle.py` checks the oblique press
+and three additional slides against pinned MuJoCo 4.0.1. These are
+engine-to-engine comparisons on the stock floor scene.
+
+The native importer reports the
 unsupported rolling contact on the stock Go2 and tendon and closed-link
 constraints on the stock Robotiq 2F-85.
 
