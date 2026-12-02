@@ -6770,10 +6770,12 @@ inline void mrWorldWave32SolvePacket(
         (pass.reserved0 != 0u
              ? dispatch.finalVelocityIterations
              : 0u);
-    // Coupled pyramids exchange impulses between contacts. Isolated points
-    // solve exactly in one block update, so they keep the ordinary budget.
-    if ((dispatch.flags & MR_METAL_WORLD_CONTACT_REFERENCE_GEOMETRY) != 0u &&
-        simd_any(work.constraintCount > 1u)) solverIterations = max(solverIterations, 96u);
+    // Stop a coupled friction pyramid after its impulse updates converge. A fast
+    // transition between stick and slip can require hundreds of sweeps.
+    const uint minimumIterations = solverIterations;
+    const bool coupledPyramid =
+        (dispatch.flags & MR_METAL_WORLD_CONTACT_REFERENCE_GEOMETRY) != 0u && simd_any(work.constraintCount > 1u);
+    if (coupledPyramid) solverIterations = max(solverIterations, 640u);
     // The response columns, contact geometry, inertia and row regularization
     // are fixed for this solve. Only velocities and impulses change.
     for (uint localTile = 0u;
@@ -6875,6 +6877,7 @@ inline void mrWorldWave32SolvePacket(
     for (uint iteration = 0u;
          iteration < solverIterations;
          ++iteration) {
+        bool settled = true;
         for (uint localTile = 0u;
              localTile < work.tileCount;
              ++localTile) {
@@ -6991,6 +6994,8 @@ inline void mrWorldWave32SolvePacket(
             impulseDeltas[
                 constraintBase + localConstraint
             ] = float4(delta, 0.0f);
+            if (coupledPyramid && any(delta != float3(0.0f)))
+                settled = false;
             laneMaximumDelta = max(
                 laneMaximumDelta,
                 max(
@@ -7197,6 +7202,11 @@ inline void mrWorldWave32SolvePacket(
             localFailure = MR_STEP_FACTORIZATION_FAILED;
         }
         threadgroup_barrier(mem_flags::mem_device);
+        if (coupledPyramid && iteration + 1u >= minimumIterations &&
+            (iteration & 7u) == 7u && simd_all(settled)) {
+            solverIterations = iteration + 1u;
+            break;
+        }
     }
 
     float laneNormalResidual = 0.0f;
@@ -8193,13 +8203,16 @@ kernel void mr_world_solve_contact_islands(
         (pass.reserved0 != 0u
              ? dispatch.finalVelocityIterations
              : 0u);
-    // Coupled pyramids exchange impulses between contacts. Isolated points
-    // solve exactly in one block update, so they keep the ordinary budget.
-    if ((dispatch.flags & MR_METAL_WORLD_CONTACT_REFERENCE_GEOMETRY) != 0u &&
-        status.requiredConstraints > 1u) solverIterations = max(solverIterations, 96u);
+    // Stop a coupled friction pyramid after its impulse updates converge. A fast
+    // transition between stick and slip can require hundreds of sweeps.
+    const uint minimumIterations = solverIterations;
+    const bool coupledPyramid =
+        (dispatch.flags & MR_METAL_WORLD_CONTACT_REFERENCE_GEOMETRY) != 0u && status.requiredConstraints > 1u;
+    if (coupledPyramid) solverIterations = max(solverIterations, 640u);
     for (uint iteration = 0u;
          iteration < solverIterations;
          ++iteration) {
+        bool settled = true;
         for (uint localConstraint = 0u;
              localConstraint < status.requiredConstraints;
              ++localConstraint) {
@@ -8362,6 +8375,8 @@ kernel void mr_world_solve_contact_islands(
                 statuses[environment] = status;
                 return;
             }
+            if (coupledPyramid && any(delta != float3(0.0f)))
+                settled = false;
             maximumImpulseDelta = max(
                 maximumImpulseDelta,
                 max(
@@ -8382,6 +8397,10 @@ kernel void mr_world_solve_contact_islands(
                 dispatch.nv,
                 dispatch.articulationIndex
             );
+        }
+        if (coupledPyramid && iteration + 1u >= minimumIterations && (iteration & 7u) == 7u && settled) {
+            solverIterations = iteration + 1u;
+            break;
         }
     }
 

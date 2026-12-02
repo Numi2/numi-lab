@@ -104,7 +104,7 @@ def main():
         ("oblique", oblique, 49, (.02, .2, .5)),
         ("reverse-slide", heldout_base + [-.68, -.11, .03, .12, -.54, .16], 58, (.02, .2, .5)),
         ("slow-slide", heldout_base + [.08, -.12, -.06, .12, .18, -.22], 79, (.02, .2, .5)),
-        ("fast-entry", heldout_base + [-.06, .13, -.17, .07, -.19, .12], 42, (.3, 3.0, 20.0)),
+        ("fast-entry", heldout_base + [-.06, .13, -.17, .07, -.19, .12], 42, (.01, .10, .8)),
     ]
     results = {}
     for name, target, ramp, limits in cases:
