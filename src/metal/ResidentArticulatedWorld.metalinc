@@ -8,6 +8,8 @@ constant uint kResidentFree = MR_RESIDENT_FREE_CAPACITY;
 constant uint kResidentContacts = MR_RESIDENT_CONTACT_CAPACITY;
 constant uint kResidentVelocity = MR_RESIDENT_VELOCITY_CAPACITY;
 constant uint kResidentWidth = 32u;
+// Maximum squared translation for a reused contact response, in square metres.
+constant float kResidentContactTravelSquared = 1.0e-6f;
 
 struct ResidentPose {
     float3 position;
@@ -212,17 +214,17 @@ void residentArticulationDynamics(constant MRResidentProgramGPU &program, thread
     ResidentMotion bias = {};
     if (!reuse) {
         uint cursor = articulated && parent != index ? parent : lane;
-    #pragma clang loop unroll(full)
-    for (uint level = 0; level < 4; ++level) {
-        const ResidentMotion ancestor = residentShuffle(twist, cursor);
-        const ResidentMotion ancestorBias = residentShuffle(bias, cursor);
-        const uint next = simd_shuffle(cursor, ushort(cursor));
-        if (cursor != lane) {
-            bias = residentAdd(residentAdd(bias, ancestorBias), residentCross(ancestor, twist));
-            twist = residentAdd(twist, ancestor);
+        #pragma clang loop unroll(full)
+        for (uint level = 0; level < 4; ++level) {
+            const ResidentMotion ancestor = residentShuffle(twist, cursor);
+            const ResidentMotion ancestorBias = residentShuffle(bias, cursor);
+            const uint next = simd_shuffle(cursor, ushort(cursor));
+            if (cursor != lane) {
+                bias = residentAdd(residentAdd(bias, ancestorBias), residentCross(ancestor, twist));
+                twist = residentAdd(twist, ancestor);
+            }
+            cursor = next == cursor ? lane : next;
         }
-        cursor = next == cursor ? lane : next;
-    }
     }
     if (bodyLane) {
         if (articulated && !reuse) {
@@ -536,12 +538,17 @@ void residentBoxManifold(thread ResidentBoxPatch &patch, WorldShape a, WorldShap
     const uint bestAxis = simd_shuffle(feature, ushort(best));
     const float nearB = dot(b.center, normal) - boxBasisProjectionRadius(B, b.halfExtents, normal);
     const float farA = dot(a.center, normal) + boxBasisProjectionRadius(A, a.halfExtents, normal);
-    bool fromA = lane < 8u;
-    float3 point = fromA ? boxVertex(a, lane & 7u) : boxVertex(b, lane & 7u);
-    float separationAtPoint = fromA ? nearB - dot(point, normal) : dot(point, normal) - farA;
-    bool accepted =
-        lane < 16u && separationAtPoint <= distance &&
-        (fromA ? pointInsideInflatedBox(point, b, distance) : pointInsideInflatedBox(point, a, distance));
+    const bool fromA = lane < 8u;
+    const float3 signs = select(float3(-1.0f), float3(1.0f),
+                                (uint3(lane) & uint3(1u, 2u, 4u)) != uint3(0u));
+    // The separating-axis test already computed both box bases.
+    const float3 point = fromA ? a.center + A * (signs * a.halfExtents)
+                               : b.center + B * (signs * b.halfExtents);
+    const float separationAtPoint = fromA ? nearB - dot(point, normal) : dot(point, normal) - farA;
+    const float3 local = fromA ? transpose(B) * (point - b.center)
+                               : transpose(A) * (point - a.center);
+    const bool accepted = lane < 16u && separationAtPoint <= distance &&
+                          all(abs(local) <= (fromA ? b.halfExtents : a.halfExtents) + distance);
     const uint vertices = simd_or(accepted ? 1u << lane : 0u);
     if (lane == owner)
         patch = {normal, nearB, farA, bestAxis, vertices, max(1u, min(8u, popcount(vertices)))};
@@ -753,7 +760,7 @@ void residentBuildContactOperator(
         const float3 delta = currentPoint - scratch.operatorPoint[lane];
         threadgroup ResidentContact &contact = scratch.contact[lane];
         const float3 directionDelta = contact.basis[0] - normal;
-        if (dot(delta, delta) < 2.5e-07f && dot(directionDelta, directionDelta) < 1.0e-6f) {
+        if (dot(delta, delta) < kResidentContactTravelSquared && dot(directionDelta, directionDelta) < 1.0e-6f) {
             const float dt = program.gravityAndTimestep.w;
             const float sep = hit.raw.normalAndSeparation.w - pair.response.z;
             const float recovery = (ancestorsA | ancestorsB) != 0u ? 2.0f : 9.0f;
@@ -1199,7 +1206,7 @@ uint residentSubstep(constant MRResidentProgramGPU &program, threadgroup Residen
             const float3 offset = pose.position - origin.position;
             const float4 turn =
                 pose.rotation - copysign(1.0f, dot(pose.rotation, origin.rotation)) * origin.rotation;
-            movedFreeBody = dot(offset, offset) > 2.5e-7f || dot(turn, turn) > 2.5e-7f;
+            movedFreeBody = dot(offset, offset) > kResidentContactTravelSquared || dot(turn, turn) > 2.5e-7f;
         }
         if (firstSubstep || simd_any(movedFreeBody)) {
             if (lane < kResidentContacts)

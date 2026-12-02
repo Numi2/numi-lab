@@ -9235,7 +9235,7 @@ void prepareCompactArticulation(
     const char *fullRate = std::getenv("NUMI_MAC_FULL_RATE_DYNAMICS");
     const bool boundedInterval =
         config.timestepSeconds <= 0.020001f && config.physicsSubsteps >= 2u && config.physicsSubsteps <= 8u;
-    program.schedule.w = boundedInterval && !(fullRate && std::strcmp(fullRate, "1") == 0) ? 4u : 1u;
+    program.schedule.w = boundedInterval && !(fullRate && std::strcmp(fullRate, "1") == 0) ? 8u : 1u;
     program.controls.y = std::min(
         {MR_RESIDENT_CONTACT_CAPACITY, layout.contactDispatch.rawContactCapacity,
          layout.contactDispatch.constraintCapacity}
