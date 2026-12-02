@@ -4423,7 +4423,7 @@ int mr_task_rollout_advance(
         metalrobo::MetalWorldResult published;
         metalrobo::MetalWorldDiagnostics diagnostics;
         if (handle->preferSerialArm && environmentCount == 1 && !handle->serialArm &&
-            initializeResidentState && !handle->stepConfig.publishCompactDriveEffort) {
+            initializeResidentState) {
             handle->serialArm = metalrobo::SerialArmTask::compile(handle->world, handle->stepConfig,
                                                                   handle->defaultSceneBodies);
         }

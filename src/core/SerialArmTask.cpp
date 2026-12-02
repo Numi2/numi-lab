@@ -8,30 +8,17 @@
 namespace metalrobo {
 using V3 = simd_double3;
 using M3 = simd_double3x3;
-static M3 operator*(M3 a, double s) {
-    return M3{a.columns[0] * s, a.columns[1] * s, a.columns[2] * s};
-}
-static M3 operator+(M3 a, M3 b) {
-    return simd_add(a, b);
-}
-static M3 operator-(M3 a, M3 b) {
-    return simd_sub(a, b);
-}
-static M3 outer(V3 a, V3 b) {
-    return M3{a * b.x, a * b.y, a * b.z};
-}
-static M3 unit() {
-    return matrix_identity_double3x3;
-}
-static M3 skew(V3 v) {
-    return M3{V3{0, v.z, -v.y}, V3{-v.z, 0, v.x}, V3{v.y, -v.x, 0}};
-}
-static M3 transport(V3 r, V3 h) {
-    return unit() * (2 * simd_dot(r, h)) - outer(r, h) - outer(h, r);
-}
-void SerialArmTask::dynamics(const double* q, const double* v, double mass[N][N], double* bias) const {
-    M3 orientation = unit(), composite[N];
-    V3 w{}, alpha{}, originAcceleration = gravityBias, position{};
+static M3 operator*(M3 a, double s) { return M3{a.columns[0] * s, a.columns[1] * s, a.columns[2] * s}; }
+static M3 operator+(M3 a, M3 b) { return simd_add(a, b); }
+static M3 operator-(M3 a, M3 b) { return simd_sub(a, b); }
+static M3 outer(V3 a, V3 b) { return M3{a * b.x, a * b.y, a * b.z}; }
+static M3 unit() { return matrix_identity_double3x3; }
+static M3 skew(V3 v) { return M3{V3{0, v.z, -v.y}, V3{-v.z, 0, v.x}, V3{v.y, -v.x, 0}}; }
+static M3 transport(V3 r, V3 h) { return unit() * (2 * simd_dot(r, h)) - outer(r, h) - outer(h, r); }
+void SerialArmTask::dynamics(const double* q, const double* v, double mass[N][N], double* bias,
+                             Kinematics* pose) const {
+    M3 orientation = baseOrientation, composite[N];
+    V3 w{}, alpha{}, originAcceleration = gravityBias, position = baseOrigin;
     V3 axis[N], origin[N], offset[N], force[N], moment[N], firstMoment[N];
     double subtreeMass[N];
     for (int i = 0; i < N; ++i) {
@@ -45,6 +32,11 @@ void SerialArmTask::dynamics(const double* q, const double* v, double mass[N][N]
         const double c = std::cos(q[i]), s = std::sin(q[i]);
         const M3 rotation = unit() * c + outer(l.axis, l.axis) * (1 - c) + skew(l.axis) * s;
         orientation = simd_mul(parentJoint, rotation);
+        if (pose) {
+            pose->axis[i] = axis[i];
+            pose->origin[i] = origin[i];
+            pose->orientation[i] = orientation;
+        }
         const V3 jointOmega = axis[i] * v[i];
         alpha += simd_cross(w, jointOmega);
         w += jointOmega;
@@ -62,6 +54,7 @@ void SerialArmTask::dynamics(const double* q, const double* v, double mass[N][N]
         const V3 angular = simd_mul(composite[i], axis[i]);
         for (int j = 0; j <= i; ++j)
             mass[i][j] = simd_dot(axis[j], angular + simd_cross(origin[i] - origin[j], linear));
+        mass[i][i] += armature[i];
         bias[i] = simd_dot(axis[i], moment[i]);
         if (i > 0) {
             const V3 r = offset[i], h = firstMoment[i] + 0.5 * subtreeMass[i] * r;
@@ -75,10 +68,8 @@ void SerialArmTask::dynamics(const double* q, const double* v, double mass[N][N]
 }
 
 // LDL^T substitution for a six-axis positive-definite inertia matrix.
-template <size_t Width>
-static std::array<double, Width> solve(double m[][Width], std::array<double, Width> rhs) {
-    constexpr int N = static_cast<int>(Width);
-    std::array<double, Width> diagonalInverse;
+SerialArmTask::JointVector SerialArmTask::solve(double m[][N], JointVector rhs) {
+    JointVector diagonalInverse;
     for (int i = 0; i < N; ++i) {
         for (int j = 0; j < i; ++j) {
             double a = m[i][j];
@@ -173,9 +164,7 @@ MRStepStatusCode SerialArmTask::substep(ArmState& state, const JointVector& torq
     return MR_STEP_SUCCESS;
 }
 
-static V3 xyz(mr_float4 v) {
-    return V3{v.x, v.y, v.z};
-}
+V3 SerialArmTask::xyz(mr_float4 v) { return V3{v.x, v.y, v.z}; }
 static M3 rotation(mr_float4 q) {
     return simd_matrix3x3(
         simd_normalize(simd_quaternion(double(q.x), double(q.y), double(q.z), double(q.w))));
@@ -190,7 +179,7 @@ std::optional<SerialArmTask> SerialArmTask::compile(const CompiledWorld& world,
         return {};
     const auto& h = task.header();
     if (m.articulations.size() != 1 || m.articulations.front().rootType != MR_ROOT_FIXED || world.nv() != N ||
-        world.nq() != N || m.dofs.size() != N || world.eligiblePairCount() != 0 || world.rodCount() != 0 ||
+        world.nq() != N || m.dofs.size() != N || world.rodCount() != 0 ||
         !m.constraintProgram.blocks.empty() || !m.actuatorProfiles.empty() ||
         config.deviceObservationProgram.valid() || config.multicopterProgram.valid() ||
         config.deviceMechanicsProgram.valid() || config.policyProgram.valid() ||
@@ -199,12 +188,12 @@ std::optional<SerialArmTask> SerialArmTask::compile(const CompiledWorld& world,
         !std::ranges::all_of(scene, [](const auto& b) { return b.flagsAndIndices[0] == MR_MOTION_STATIC; }) ||
         h.schedule.w != (MR_TASK_PROGRAM_FIXED_ROOT | MR_TASK_PROGRAM_CRITIC_INCLUDES_CLEAN_HISTORY) ||
         h.schedule.y != 0 || h.schedule.z != 1 || h.schedule.x == 0 || h.counts2.z != 0 || h.counts2.w != 0 ||
-        h.actuatorTerms.y != 0 || h.actuatorTerms.w != 0 || !task.rewardOperators().empty() ||
-        !task.terminationOperators().empty() || !task.randomizationOperators().empty() ||
-        !task.contactGroups().empty() || h.counts3.w != 0 || h.visualLayout.x != 0 || h.projectile.y != 0 ||
-        !task.impactEvents().empty() || !task.motionBodies().empty() || h.interaction.x != 0 ||
-        h.layout.y != 1 || h.articulation.w != 1 || h.dynamics.x != 0 ||
-        simd_length(xyz(h.commandLower)) != 0 || simd_length(xyz(h.commandUpper)) != 0 ||
+        h.actuatorTerms.y != 0 || (h.actuatorTerms.w != 0 && h.actuatorTerms.w != N) ||
+        !task.rewardOperators().empty() || !task.terminationOperators().empty() ||
+        !task.randomizationOperators().empty() || !task.contactGroups().empty() || h.counts3.w != 0 ||
+        h.visualLayout.x != 0 || h.projectile.y != 0 || !task.impactEvents().empty() ||
+        !task.motionBodies().empty() || h.interaction.x != 0 || h.layout.y != 1 || h.articulation.w != 1 ||
+        h.dynamics.x != 0 || simd_length(xyz(h.commandLower)) != 0 || simd_length(xyz(h.commandUpper)) != 0 ||
         task.actionBindings().size() != N || task.actorOperators().size() != N ||
         task.criticOperators().size() != N || config.timestepSeconds / config.physicsSubsteps > 0.01f)
         return {};
@@ -222,10 +211,15 @@ std::optional<SerialArmTask> SerialArmTask::compile(const CompiledWorld& world,
         return {};
     SerialArmTask arm;
     // The velocity observation operator indexes the compiled action table.
+    arm.positionDrive = task.actionBindings().front().actuator.x == MR_TASK_ACTUATOR_JOINT_POSITION;
+    if (!arm.positionDrive && world.eligiblePairCount() != 0)
+        return {};
     unsigned seen = 0;
     for (const auto& binding : task.actionBindings()) {
         const auto idx = binding.indices;
-        if (binding.actuator.x != MR_TASK_ACTUATOR_JOINT_EFFORT || idx.x >= N || idx.w >= N ||
+        if (binding.actuator.x !=
+                (arm.positionDrive ? MR_TASK_ACTUATOR_JOINT_POSITION : MR_TASK_ACTUATOR_JOINT_EFFORT) ||
+            idx.x >= N || idx.w >= N ||
             idx.x != static_cast<unsigned>(&binding - task.actionBindings().data()) || idx.w != idx.z ||
             idx.w != idx.y || binding.parameters.w != 0 || (seen & (1u << idx.w)))
             return {};
@@ -236,6 +230,7 @@ std::optional<SerialArmTask> SerialArmTask::compile(const CompiledWorld& world,
     unsigned parent = m.articulations.front().rootBody;
     V3 parentCom{};
     int index = 0;
+    std::vector<int> bodyLink(m.bodies.size(), -1);
     for (const auto& j : m.joints) {
         if (j.parentBody != parent)
             return {};
@@ -244,16 +239,24 @@ std::optional<SerialArmTask> SerialArmTask::compile(const CompiledWorld& world,
             j.childRotation.w != 1 || body.dampingAndSpeedLimits.x != 0 || body.dampingAndSpeedLimits.y != 0)
             return {};
         if (j.jointType == MR_JOINT_FIXED && index == 0) {
+            arm.baseOrigin += simd_mul(baseFrame, parentCom + xyz(j.parentAnchor));
             baseFrame = simd_mul(baseFrame, rotation(j.parentRotation));
         } else {
             if (j.jointType != MR_JOINT_REVOLUTE || index >= N || j.nv != 1 || j.vOffset != unsigned(index) ||
                 j.qOffset != unsigned(index))
                 return {};
             const auto& dof = m.dofs[index];
-            if (dof.flags != (MR_DOF_FLAG_ACTUATED | MR_DOF_FLAG_EFFORT_LIMIT | MR_DOF_FLAG_POSITION_LIMIT) ||
-                dof.drive.x != 0 || dof.drive.y != 0 || dof.drive.z != 0 || dof.drive.w != 0 ||
-                !(body.massAndInverseMass.x > 0))
+            const unsigned required =
+                MR_DOF_FLAG_ACTUATED | MR_DOF_FLAG_EFFORT_LIMIT | MR_DOF_FLAG_POSITION_LIMIT;
+            const unsigned drive = arm.positionDrive ? MR_DOF_FLAG_DRIVE | MR_DOF_FLAG_AFFINE_SERVO : 0;
+            if (dof.flags != (required | drive) || dof.drive.w != 0 || !(body.massAndInverseMass.x > 0) ||
+                (!arm.positionDrive && (dof.drive.x != 0 || dof.drive.y != 0 || dof.drive.z != 0)))
                 return {};
+            arm.stiffness[index] = dof.drive.x;
+            arm.damping[index] = dof.drive.y;
+            arm.armature[index] = dof.drive.z;
+            arm.effortLimit[index] = dof.limits.w;
+            bodyLink[j.childBody] = index;
             arm.links[index] = {
                 body.massAndInverseMass.x,
                 parentCom + xyz(j.parentAnchor),
@@ -272,9 +275,65 @@ std::optional<SerialArmTask> SerialArmTask::compile(const CompiledWorld& world,
     }
     if (index != N)
         return {};
-    arm.gravityBias = simd_mul(simd_transpose(baseFrame), -xyz(m.world.gravityAndTimestep));
-    arm.state = arm.initial;
+    if (arm.positionDrive) {
+        arm.baseOrientation = baseFrame;
+        arm.gravityBias = -xyz(m.world.gravityAndTimestep);
+        if (m.shapes.size() > maxShapes)
+            return {};
+        arm.shapeCount = m.shapes.size();
+        for (unsigned i = 0; i < arm.shapeCount; ++i) {
+            auto& g = arm.geometry[i];
+            g.shape = m.shapes[i];
+            g.link = bodyLink.at(g.shape.bodyIndex);
+            auto frame = rotation(g.shape.localRotation);
+            g.center = xyz(g.shape.localPosition);
+            if (g.link < 0) {
+                const auto indices = world.sceneBodyIndices();
+                const auto found = std::ranges::find(indices, g.shape.bodyIndex);
+                if (found == indices.end() || g.shape.shapeType != MR_SHAPE_PLANE)
+                    return {};
+                const auto& body = scene[found - indices.begin()];
+                auto orientation = rotation(body.orientation);
+                g.center = xyz(body.position) + simd_mul(orientation, g.center);
+                frame = simd_mul(orientation, frame);
+            } else {
+                if (g.shape.shapeType != MR_SHAPE_CAPSULE && g.shape.shapeType != MR_SHAPE_CYLINDER)
+                    return {};
+                g.center += arm.links[g.link].com;
+            }
+            g.axis = frame.columns[1];
+            g.radial = frame.columns[0];
+        }
+        for (const auto& pair : world.eligiblePairs()) {
+            unsigned a = pair.colliderA, b = pair.colliderB;
+            if (arm.geometry[b].link < 0)
+                std::swap(a, b);
+            if (arm.geometry[a].shape.shapeType == MR_SHAPE_CYLINDER &&
+                arm.geometry[b].shape.shapeType == MR_SHAPE_CYLINDER) return {};
+            const auto& ma = m.materials[arm.geometry[a].shape.materialIndex];
+            const auto& mb = m.materials[arm.geometry[b].shape.materialIndex];
+            const double mu = std::max(ma.friction.x, mb.friction.x);
+            if (!(ma.geometry.w > 0 && mb.geometry.w > 0 && mu > 0) || ma.geometry.x != 0 ||
+                mb.geometry.x != 0 || ma.geometry.z + mb.geometry.z < 0 || arm.geometry[b].link < 0)
+                return {};
+            arm.pairs.push_back(
+                {a, b, mu, ma.geometry.z + mb.geometry.z, 0.5 * (ma.geometry.w + mb.geometry.w)});
+        }
+    } else {
+        arm.baseOrigin = {};
+        arm.gravityBias = simd_mul(simd_transpose(baseFrame), -xyz(m.world.gravityAndTimestep));
+    }
+    arm.neutral = arm.initial.q;
     arm.weights = arm.referenceInverseWeights();
+    if (h.actuatorTerms.w == N) {
+        if (!arm.positionDrive)
+            return {};
+        float q[N];
+        std::memcpy(q, task.arena().data() + h.actuatorTerms.z, sizeof(q));
+        for (const auto& a : task.actionBindings())
+            arm.initial.q[a.indices.z] = q[a.indices.x];
+    }
+    arm.state = arm.initial;
     for (double w : arm.weights)
         if (!std::isfinite(w) || !(w > 0))
             return {};
@@ -295,9 +354,12 @@ MetalWorldDiagnostics SerialArmTask::advance(const MetalWorldBatch& batch, const
     out.transitions.resize(batch.controlStepCount);
     out.statuses.resize(batch.controlStepCount);
     out.contactStatuses.resize(batch.controlStepCount);
+    unsigned long long previousActive = 0;
+    Sample sample;
     for (size_t control = 0; control < batch.controlStepCount; ++control) {
         if (pendingReset || batch.resetMasks[control]) {
             state = initial;
+            previousActive = 0;
             episodeStep = 0;
             pendingReset = false;
         }
@@ -307,7 +369,9 @@ MetalWorldDiagnostics SerialArmTask::advance(const MetalWorldBatch& batch, const
             const float raw = batch.actions[control * N + a.indices.x];
             if (!std::isfinite(raw))
                 status = MR_STEP_NONFINITE_INPUT;
-            torque[a.indices.w] = std::clamp(a.parameters.x * raw, a.parameters.y, a.parameters.z);
+            torque[a.indices.w] =
+                std::clamp((positionDrive ? float(neutral[a.indices.z]) : 0.f) + a.parameters.x * raw,
+                           a.parameters.y, a.parameters.z);
         }
         for (int i = 0; i < N; ++i) {
             const auto read = [&](const MRTaskObservationOperatorGPU& op) {
@@ -321,10 +385,24 @@ MetalWorldDiagnostics SerialArmTask::advance(const MetalWorldBatch& batch, const
         }
         auto trial = state;
         for (unsigned step = 0; status == MR_STEP_SUCCESS && step < config.physicsSubsteps; ++step)
-            status = substep(trial, torque, dt);
+            if (positionDrive) {
+                const bool last = step + 1 == config.physicsSubsteps;
+                status = contactStep(trial, torque, dt, last ? &sample : nullptr, previousActive);
+            } else {
+                status = substep(trial, torque, dt);
+            }
         const bool valid = status == MR_STEP_SUCCESS;
         if (valid) {
             state = trial;
+            out.contactStatuses[control].activeContacts = sample.contacts.size();
+            if (control + 1 == batch.controlStepCount) {
+                if (config.captureContactEvidence)
+                    out.contactEvidence.contacts = sample.contacts;
+                if (config.publishCompactDriveEffort) {
+                    const auto& measured = positionDrive ? sample.effort : torque;
+                    out.finalCompactDriveEffort.assign(measured.begin(), measured.end());
+                }
+            }
             ++result.successfulStepCount;
         } else {
             ++result.failedStepCount;

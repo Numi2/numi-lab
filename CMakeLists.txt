@@ -702,6 +702,7 @@ add_library(
     src/metal/MetalTactile.mm
     src/metal/MetalPointWorld.mm
     src/metal/MetalMeasuredSurfaceMechanics.mm
+    src/core/SerialArmContact.cpp
     src/core/SerialArmTask.cpp
     src/c_api.cpp
 )

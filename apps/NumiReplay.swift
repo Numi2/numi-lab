@@ -76,8 +76,9 @@ enum NumiReplay {
         let (actions, width) = try authoredClip(for: choice)
         let settings = try projectSettings(for: choice)
         let panda = settings.profile == "panda_tabletop"
+        let floor = settings.source_format == "mjcf" && settings.profile == nil && settings.positionServos
         return try save(choice, actions: actions, width: width, label: label, checkpoint: checkpoint,
-                        seed: 0, contactBody: panda ? "pick_object" : nil, drive: panda || settings.positionServos)
+                        seed: 0, contactBody: panda ? "pick_object" : (floor ? "locomotion_ground" : nil), drive: panda || settings.positionServos)
     }
 
     static func branch(
