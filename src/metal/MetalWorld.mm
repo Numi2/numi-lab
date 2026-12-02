@@ -423,6 +423,7 @@ struct MetalWorldContextState {
     __strong id<MTLComputePipelineState> wave32DistributedDeltaPipeline = nil;
     __strong id<MTLComputePipelineState> wave32DistributedReducePipeline = nil;
     __strong id<MTLComputePipelineState> wave32ReducePipeline = nil;
+    __strong id<MTLComputePipelineState> referenceServoPipeline = nil;
     __strong id<MTLComputePipelineState> contactIntegratePipeline = nil;
     __strong id<MTLComputePipelineState> contactLatchPipeline = nil;
     __strong id<MTLComputePipelineState> contactCommitPipeline = nil;
@@ -3474,6 +3475,16 @@ MetalWorldDiagnostics validateAndBuildLayout(
     MRABADispatchGPU& aba = layout.abaDispatch;
     aba.articulationIndex = world.articulationIndex();
     aba.environmentCount = dispatch.environmentCount;
+    const bool splitServoIntegration = nativeTask && world.articulationCount() == 1u &&
+        world.model().articulations.front().rootType == MR_ROOT_FIXED &&
+        dispatch.nv > 0u && dispatch.nv <= 12u &&
+        config.actuationMode == MetalWorldActuationMode::implicitPositionDrive &&
+        std::all_of(world.model().joints.begin(), world.model().joints.end(), [](const auto& joint) {
+            return joint.jointType == MR_JOINT_FIXED || joint.jointType == MR_JOINT_REVOLUTE ||
+                   joint.jointType == MR_JOINT_PRISMATIC || joint.jointType == MR_JOINT_CONTINUOUS;
+        }) &&
+        std::all_of(world.model().dofs.begin(), world.model().dofs.end(),
+            [](const auto& dof) { return (dof.flags & MR_DOF_FLAG_AFFINE_SERVO) != 0u; });
     aba.flags =
         (config.applyBodyDamping
              ? static_cast<mr_u32>(
@@ -3490,6 +3501,7 @@ MetalWorldDiagnostics validateAndBuildLayout(
         (hasBodyWrenches
              ? static_cast<mr_u32>(MR_ABA_HAS_BODY_WRENCHES)
              : 0u);
+    if (splitServoIntegration) aba.flags &= ~MR_ABA_IMPLICIT_DRIVES;
     aba.qStride = dispatch.qStride;
     aba.vStride = dispatch.vStride;
     aba.effortStride = dispatch.effortEnvironmentStride;
@@ -3687,6 +3699,7 @@ MetalWorldDiagnostics validateAndBuildLayout(
     }
     const bool referenceServos = std::any_of(world.model().dofs.begin(), world.model().dofs.end(),
         [](const MRDofPropertiesGPU& dof) { return (dof.flags & MR_DOF_FLAG_AFFINE_SERVO) != 0u; });
+    if (referenceServos) contact.flags |= MR_METAL_WORLD_CONTACT_REFERENCE_GEOMETRY;
     if (referenceServos && ((contact.flags & MR_METAL_WORLD_CONTACT_STREAMED_RESPONSES) == 0u ||
                             config.ccdMode == MetalWorldCCDMode::hybrid)) {
         return reject(std::move(diagnostics), MetalWorldHostStatus::unsupportedTopology,
@@ -3702,6 +3715,10 @@ MetalWorldDiagnostics validateAndBuildLayout(
             MetalWorldActuationMode::implicitPositionDrive
         ? MR_INVERSE_MASS_IMPLICIT_DRIVES
         : 0u;
+    if (splitServoIntegration) {
+        inverse.flags &= ~MR_INVERSE_MASS_IMPLICIT_DRIVES;
+        contact.flags |= MR_METAL_WORLD_CONTACT_SPLIT_SERVO_INTEGRATION;
+    }
     inverse.qStride = contact.qStride;
     inverse.rhsEnvironmentStride =
         inverse.rhsCount * contact.nv;
@@ -4948,6 +4965,7 @@ MetalWorldDiagnostics initializeContext(
     __strong id<MTLComputePipelineState> wave32DistributedDelta = nil;
     __strong id<MTLComputePipelineState> wave32DistributedReduce = nil;
     __strong id<MTLComputePipelineState> wave32Reduce = nil;
+    __strong id<MTLComputePipelineState> referenceServo = nil;
     __strong id<MTLComputePipelineState> contactIntegrate = nil;
     __strong id<MTLComputePipelineState> contactLatch = nil;
     __strong id<MTLComputePipelineState> contactCommit = nil;
@@ -5173,6 +5191,7 @@ MetalWorldDiagnostics initializeContext(
     );
     wave32Reduce =
         createPipeline(@"mr_world_reduce_wave32_status");
+    referenceServo = createPipeline(@"mr_world_integrate_reference_servos");
     contactIntegrate =
         createPipeline(@"mr_world_integrate_contact_state");
     contactLatch =
@@ -5323,6 +5342,7 @@ MetalWorldDiagnostics initializeContext(
         wave32DistributedDelta == nil ||
         wave32DistributedReduce == nil ||
         wave32Reduce == nil ||
+        referenceServo == nil ||
         contactIntegrate == nil ||
         contactLatch == nil ||
         contactCommit == nil ||
@@ -5651,6 +5671,7 @@ MetalWorldDiagnostics initializeContext(
     context.wave32DistributedReducePipeline =
         wave32DistributedReduce;
     context.wave32ReducePipeline = wave32Reduce;
+    context.referenceServoPipeline = referenceServo;
     context.contactIntegratePipeline = contactIntegrate;
     context.contactLatchPipeline = contactLatch;
     context.contactCommitPipeline = contactCommit;
@@ -13153,6 +13174,7 @@ bool encodeContactSubstep(
     const CompiledWorld& world,
     const MRMetalWorldPassGPU& pass,
     const bool finalPhysicsSubstep,
+    const bool splitServoIntegration,
     const std::size_t sourceQ,
     const std::size_t destinationQ,
     const std::size_t destinationV,
@@ -13591,6 +13613,16 @@ bool encodeContactSubstep(
                 environmentCount
             )
         ) ||
+        (splitServoIntegration && !encodeContactThreadKernel(
+            context, commandBuffer, context.referenceServoPipeline, @"MetalWorld implicit servo integration",
+            {
+                {0u, kContactDispatch}, {1u, kArticulations}, {2u, kJoints}, {3u, kBodies},
+                {4u, kDofs}, {5u, kBodyPoses}, {6u, kTaskBodyParameters}, {7u, kTaskControllerParameters},
+                {8u, sourceQ == kStateQA ? kStateVA : kStateVB}, {9u, kWorkingEffort},
+                {10u, kCandidateV}, {11u, kContactStatuses},
+            },
+            nullptr, 0u, environmentCount
+        )) ||
         !encodeContactThreadKernel(
             context,
             commandBuffer,
@@ -17800,6 +17832,7 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                               pass,
                               physicsSubstep + 1u ==
                                   config.physicsSubsteps,
+                              (diagnostics.layout.contactDispatch.flags & MR_METAL_WORLD_CONTACT_SPLIT_SERVO_INTEGRATION) != 0u,
                               sourceQ,
                               destinationQ,
                               destinationV,

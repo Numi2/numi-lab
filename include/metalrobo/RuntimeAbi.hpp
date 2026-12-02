@@ -70,7 +70,8 @@ constexpr std::uint64_t runtimeAbiFingerprint() noexcept {
             MR_METAL_WORLD_CONTACT_HAS_FUTURE_KINEMATICS |
             MR_METAL_WORLD_CONTACT_QUALITY |
             MR_METAL_WORLD_CONTACT_BODY_PARAMETERS |
-            MR_METAL_WORLD_CONTACT_STREAMED_RESPONSES
+            MR_METAL_WORLD_CONTACT_STREAMED_RESPONSES |
+            MR_METAL_WORLD_CONTACT_SPLIT_SERVO_INTEGRATION | MR_METAL_WORLD_CONTACT_REFERENCE_GEOMETRY
     );
     hash = detail::appendRuntimeAbiWord(
         hash,

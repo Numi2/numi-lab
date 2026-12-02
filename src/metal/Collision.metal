@@ -4393,13 +4393,14 @@ ContactBatch generateContacts(
     const uint colliderB,
     const uint pairClass,
     const thread WorldShape& shapeA,
-    const thread WorldShape& shapeB
+    const thread WorldShape& shapeB,
+    bool reference = false
 ) {
     ContactBatch result{};
     const float contactDistance =
         shapeA.contactOffset + shapeB.contactOffset;
     const float acceptedContactDistance =
-        contactDistance + pairQueryPadding(shapeA, shapeB);
+        contactDistance + (reference ? 0.0f : pairQueryPadding(shapeA, shapeB));
     if (pairClass == kPairSphereSphere) {
         const float3 delta = shapeB.center - shapeA.center;
         const float centerDistance = length(delta);
@@ -4657,6 +4658,25 @@ ContactBatch generateContacts(
         const float radialSquared =
             max(0.0f, radialX * radialX + radialZ * radialZ);
 
+        if (reference) {
+            // The far rim and the other two vertices of the near-end triangle
+            // can penetrate before the end cap is parallel to the plane.
+            const float3 cap = (axialProjection > 0.0f ? -axis : axis) * finiteShape.halfLength;
+            const float3 radius = finiteShape.radius * (radialSquared > 1.0e-20f
+                ? -radialProjection * rsqrt(radialSquared) : finiteShape.cylinderBasisX);
+            const float3 side = 0.866025404f * cross(radius, axialProjection > 0.0f ? -axis : axis);
+            const float3 offsets[4] = {cap + radius, -cap + radius,
+                                       cap - 0.5f*radius + side, cap - 0.5f*radius - side};
+            for (uint i = 0; i < 4u; ++i) {
+                const float3 witness = finiteShape.center + offsets[i];
+                const float separation = dot(plane.planeNormal, witness-plane.center);
+                if (separation <= acceptedContactDistance) {
+                    appendFinitePlaneContact(result, colliderA, plane, witness, separation,
+                        featureKey(MR_SHAPE_CYLINDER, (axialProjection > 0.0f ? 0u : 4u) + i));
+                }
+            }
+            return result;
+        }
         if (radialSquared <=
             kCylinderAlignmentTolerance *
                 kCylinderAlignmentTolerance) {
@@ -4864,6 +4884,21 @@ void applyReferenceContact(thread MRConstraintIRRowGPU& row, MRMaterialGPU mater
     row.compliance = timestep * timestep * resistance;
     row.dissipation = 0.0f;
     row.targetVelocity = -timestep * stiffness * min(separation, 0.0f);
+}
+
+// A pyramidal cone has discrete edges. Derive their directions from the
+// world normal on each step, independently of either collider's rotation.
+float3 referenceContactTangent(float3 normal, MRShapeGPU a, MRShapeGPU b, float4 rotationA, float4 rotationB) {
+    if ((a.shapeType == MR_SHAPE_CAPSULE && b.shapeType == MR_SHAPE_PLANE) ||
+        (b.shapeType == MR_SHAPE_CAPSULE && a.shapeType == MR_SHAPE_PLANE)) {
+        const float4 rotation = a.shapeType == MR_SHAPE_CAPSULE
+            ? quaternionMultiply(rotationA, a.localRotation) : quaternionMultiply(rotationB, b.localRotation);
+        const float3 axis = quaternionRotate(rotation, float3(0, 1, 0));
+        const float3 tangent = axis - normal * dot(axis, normal);
+        if (dot(tangent, tangent) > 1.0e-12f) return normalize(tangent);
+    }
+    const float3 axis = abs(normal.y) < 0.5f ? float3(0, 1, 0) : float3(0, 0, 1);
+    return normalize(axis - normal * dot(axis, normal));
 }
 
 bool finiteContact(const thread MRRawContactGPU& contact) {
@@ -5331,6 +5366,7 @@ inline bool buildPersistentWorldManifold(
     device const MRShapeGPU* shapes,
     device const MRBodyStateGPU* environmentBodies,
     const bool hasOld,
+    const bool retainMissing,
     device const MRManifoldHeaderGPU* oldHeaderPointer,
     device const MRManifoldPointGPU* oldPointPointer,
     const float4 thresholds,
@@ -5441,7 +5477,7 @@ inline bool buildPersistentWorldManifold(
                     const float3 tangent =
                         delta - normalWorld * separation;
                     const float drift = length(tangent);
-                    if (separation > thresholds.x ||
+                    if (!retainMissing || separation > thresholds.x ||
                         drift > thresholds.y) {
                         continue;
                     }
@@ -5623,7 +5659,8 @@ inline bool finiteContactDispatch(
         MR_METAL_WORLD_CONTACT_HAS_FUTURE_KINEMATICS |
         MR_METAL_WORLD_CONTACT_QUALITY |
         MR_METAL_WORLD_CONTACT_BODY_PARAMETERS |
-        MR_METAL_WORLD_CONTACT_STREAMED_RESPONSES;
+        MR_METAL_WORLD_CONTACT_STREAMED_RESPONSES | MR_METAL_WORLD_CONTACT_REFERENCE_GEOMETRY |
+        MR_METAL_WORLD_CONTACT_SPLIT_SERVO_INTEGRATION;
     return
         dispatch.abiVersion ==
             MR_METAL_WORLD_CONTACT_ABI_VERSION &&
@@ -8386,7 +8423,8 @@ kernel void mr_world_narrowphase_pair_queue(
             pair.colliderB,
             pair.pairClass,
             shapeA,
-            shapeB
+            shapeB,
+            (dispatch.flags & MR_METAL_WORLD_CONTACT_REFERENCE_GEOMETRY) != 0u
         );
         const uint stagingBase =
             work.reserved * MR_METAL_WORLD_RAW_CONTACTS_PER_PAIR;
@@ -9258,6 +9296,7 @@ kernel void mr_world_collide_compile(
                 shapes,
                 environmentBodies,
                 hasOld,
+            (dispatch.flags & MR_METAL_WORLD_CONTACT_REFERENCE_GEOMETRY) == 0u,
                 oldHeaderPointer,
                 oldPointPointer,
                 dispatch.manifoldThresholds,
@@ -9313,18 +9352,16 @@ kernel void mr_world_collide_compile(
                 manifoldHeader.normalAndAge.xyz
             )
         );
-        float3 tangentWorld = quaternionRotate(
+        float3 manifoldTangent = quaternionRotate(
             rotationA,
             manifoldHeader.tangentAndMetric.xyz
         );
-        tangentWorld -=
-            normalWorld * dot(tangentWorld, normalWorld);
-        tangentWorld =
-            dot(tangentWorld, tangentWorld) > 1.0e-12f
-            ? normalize(tangentWorld)
+        manifoldTangent -=
+            normalWorld * dot(manifoldTangent, normalWorld);
+        manifoldTangent =
+            dot(manifoldTangent, manifoldTangent) > 1.0e-12f
+            ? normalize(manifoldTangent)
             : stableTangent(normalWorld);
-        const float3 bitangentWorld =
-            cross(normalWorld, tangentWorld);
 
         for (uint pointIndex = 0u;
              pointIndex < manifoldHeader.pairAndCount[3];
@@ -9406,6 +9443,12 @@ kernel void mr_world_collide_compile(
             contact.pointAndSeparation =
                 float4(pointWorld, effectiveSeparation);
             contact.normal = float4(normalWorld, 0.0f);
+            const bool reference = materialA.geometry.w > 0.0f && materialB.geometry.w > 0.0f;
+            const float4 impulseAnchorA = reference ? localAnchorFromWorld(bodyA, rotationA, pointWorld) : manifoldPoint.localAnchorA;
+            const float4 impulseAnchorB = reference ? localAnchorFromWorld(bodyB, rotationB, pointWorld) : manifoldPoint.localAnchorB;
+            const float3 tangentWorld = reference
+                ? referenceContactTangent(normalWorld, sourceA, sourceB, rotationA, rotationB) : manifoldTangent;
+            const float3 bitangentWorld = cross(normalWorld, tangentWorld);
             contact.tangent = float4(tangentWorld, 0.0f);
             contact.friction = float4(
                 geometricMean(
@@ -9481,14 +9524,14 @@ kernel void mr_world_collide_compile(
             endpointA.role = MR_CONSTRAINT_IR_ENDPOINT_A;
             endpointA.jacobianKind =
                 MR_CONSTRAINT_IR_JACOBIAN_BODY_LOCAL_POINT;
-            endpointA.anchor = manifoldPoint.localAnchorA;
+            endpointA.anchor = impulseAnchorA;
             MRConstraintIREndpointGPU endpointB = endpointA;
             endpointB.objectIndex = sourceB.bodyIndex;
             endpointB.articulationIndex =
                 bodyB.flagsAndIndices[1];
             endpointB.linkIndex = bodyB.flagsAndIndices[2];
             endpointB.role = MR_CONSTRAINT_IR_ENDPOINT_B;
-            endpointB.anchor = manifoldPoint.localAnchorB;
+            endpointB.anchor = impulseAnchorB;
             endpoints[endpointBase + 2u * currentConstraint] =
                 endpointA;
             endpoints[
@@ -9569,13 +9612,13 @@ kernel void mr_world_collide_compile(
                 dispatch.articulationIndex) {
                 queryA.bodyIndex = sourceA.bodyIndex;
                 queryA.flags = 0u;
-                queryA.localPoint = manifoldPoint.localAnchorA;
+                queryA.localPoint = impulseAnchorA;
             }
             if (bodyB.flagsAndIndices[1] ==
                 dispatch.articulationIndex) {
                 queryB.bodyIndex = sourceB.bodyIndex;
                 queryB.flags = 0u;
-                queryB.localPoint = manifoldPoint.localAnchorB;
+                queryB.localPoint = impulseAnchorB;
             }
             pointQueries[
                 queryBase + 2u * currentConstraint
@@ -9889,6 +9932,7 @@ kernel void mr_world_finalize_pair_manifold(
             shapes,
             bodies + bodyBase,
             hasOld,
+            (dispatch.flags & MR_METAL_WORLD_CONTACT_REFERENCE_GEOMETRY) == 0u,
             oldManifoldHeaders + manifoldBase + oldIndex,
             oldManifoldPoints +
                 (
@@ -10447,18 +10491,16 @@ kernel void mr_world_scatter_manifold_ir(
             manifoldHeader.normalAndAge.xyz
         )
     );
-    float3 tangentWorld = quaternionRotate(
+    float3 manifoldTangent = quaternionRotate(
         rotationA,
         manifoldHeader.tangentAndMetric.xyz
     );
-    tangentWorld -=
-        normalWorld * dot(tangentWorld, normalWorld);
-    tangentWorld =
-        dot(tangentWorld, tangentWorld) > 1.0e-12f
-        ? normalize(tangentWorld)
+    manifoldTangent -=
+        normalWorld * dot(manifoldTangent, normalWorld);
+    manifoldTangent =
+        dot(manifoldTangent, manifoldTangent) > 1.0e-12f
+        ? normalize(manifoldTangent)
         : stableTangent(normalWorld);
-    const float3 bitangentWorld =
-        cross(normalWorld, tangentWorld);
 
     uint materialIndexA = sourceA.materialIndex;
     uint materialIndexB = sourceB.materialIndex;
@@ -10542,6 +10584,12 @@ kernel void mr_world_scatter_manifold_ir(
     contact.pointAndSeparation =
         float4(pointWorld, effectiveSeparation);
     contact.normal = float4(normalWorld, 0.0f);
+    const bool reference = materialA.geometry.w > 0.0f && materialB.geometry.w > 0.0f;
+    const float4 impulseAnchorA = reference ? localAnchorFromWorld(bodyA, rotationA, pointWorld) : manifoldPoint.localAnchorA;
+    const float4 impulseAnchorB = reference ? localAnchorFromWorld(bodyB, rotationB, pointWorld) : manifoldPoint.localAnchorB;
+    const float3 tangentWorld = reference
+        ? referenceContactTangent(normalWorld, sourceA, sourceB, rotationA, rotationB) : manifoldTangent;
+    const float3 bitangentWorld = cross(normalWorld, tangentWorld);
     contact.tangent = float4(tangentWorld, 0.0f);
     contact.friction = float4(
         geometricMean(
@@ -10620,13 +10668,13 @@ kernel void mr_world_scatter_manifold_ir(
     endpointA.role = MR_CONSTRAINT_IR_ENDPOINT_A;
     endpointA.jacobianKind =
         MR_CONSTRAINT_IR_JACOBIAN_BODY_LOCAL_POINT;
-    endpointA.anchor = manifoldPoint.localAnchorA;
+    endpointA.anchor = impulseAnchorA;
     MRConstraintIREndpointGPU endpointB = endpointA;
     endpointB.objectIndex = sourceB.bodyIndex;
     endpointB.articulationIndex = bodyB.flagsAndIndices[1];
     endpointB.linkIndex = bodyB.flagsAndIndices[2];
     endpointB.role = MR_CONSTRAINT_IR_ENDPOINT_B;
-    endpointB.anchor = manifoldPoint.localAnchorB;
+    endpointB.anchor = impulseAnchorB;
     endpoints[endpointAIndex] = endpointA;
     endpoints[endpointBIndex] = endpointB;
 
@@ -10718,7 +10766,7 @@ kernel void mr_world_scatter_manifold_ir(
         ownerA < dispatch.articulationCount) {
         MRArticulatedPointImpulseGPU queryA = {};
         queryA.bodyIndex = sourceA.bodyIndex;
-        queryA.localPoint = manifoldPoint.localAnchorA;
+        queryA.localPoint = impulseAnchorA;
         const uint ownerQueryA =
             (ownerA * dispatch.environmentCount + environment) *
                 dispatch.pointQueryStride +
@@ -10729,7 +10777,7 @@ kernel void mr_world_scatter_manifold_ir(
         ownerB < dispatch.articulationCount) {
         MRArticulatedPointImpulseGPU queryB = {};
         queryB.bodyIndex = sourceB.bodyIndex;
-        queryB.localPoint = manifoldPoint.localAnchorB;
+        queryB.localPoint = impulseAnchorB;
         const uint ownerQueryB =
             (ownerB * dispatch.environmentCount + environment) *
                 dispatch.pointQueryStride +

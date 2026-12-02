@@ -6765,11 +6765,15 @@ inline void mrWorldWave32SolvePacket(
     }
     threadgroup_barrier(mem_flags::mem_device);
 
-    const uint solverIterations =
+    uint solverIterations =
         dispatch.velocityIterations +
         (pass.reserved0 != 0u
              ? dispatch.finalVelocityIterations
              : 0u);
+    // Coupled pyramids exchange impulses between contacts. Isolated points
+    // solve exactly in one block update, so they keep the ordinary budget.
+    if ((dispatch.flags & MR_METAL_WORLD_CONTACT_REFERENCE_GEOMETRY) != 0u &&
+        simd_any(work.constraintCount > 1u)) solverIterations = max(solverIterations, 96u);
     // The response columns, contact geometry, inertia and row regularization
     // are fixed for this solve. Only velocities and impulses change.
     for (uint localTile = 0u;
@@ -8184,11 +8188,15 @@ kernel void mr_world_solve_contact_islands(
     }
 
     float maximumImpulseDelta = 0.0f;
-    const uint solverIterations =
+    uint solverIterations =
         dispatch.velocityIterations +
         (pass.reserved0 != 0u
              ? dispatch.finalVelocityIterations
              : 0u);
+    // Coupled pyramids exchange impulses between contacts. Isolated points
+    // solve exactly in one block update, so they keep the ordinary budget.
+    if ((dispatch.flags & MR_METAL_WORLD_CONTACT_REFERENCE_GEOMETRY) != 0u &&
+        status.requiredConstraints > 1u) solverIterations = max(solverIterations, 96u);
     for (uint iteration = 0u;
          iteration < solverIterations;
          ++iteration) {
@@ -9032,7 +9040,94 @@ kernel void mr_world_solve_rod_contact_constraints(
     statuses[environment] = status;
 }
 
-// Integrates only after constrained velocities are available.
+// Convert the physical constraint impulse to the implicit velocity increment:
+// (M + hD) dv = M (v_constraint - v_input). D vanishes on a saturated servo.
+bool integrateReferenceServos(device const MRBodyPropertiesGPU* bodies,
+    device const MRJointDescriptorGPU* joints, device const MRDofPropertiesGPU* dofs,
+    device const MRArticulatedBodyPoseGPU* poses, device const float4* bodyParameters,
+    device const float* inputV, device float* solvedV, device const float* effort,
+    MRArticulationGPU art, float timeDamping) {
+    constexpr uint capacity = 12u;
+    float mass[capacity][capacity] = {};
+    float rhs[capacity], increment[capacity];
+    for (uint i = 0; i < art.nv; ++i) mass[i][i] = dofs[art.vOffset+i].drive.z;
+    for (uint b = art.firstBody; b < art.firstBody + art.bodyCount; ++b) {
+        const Mat3 toLocal = transpose(rotationMatrix(poses[b].orientation));
+        float3 linear[capacity] = {}, angular[capacity] = {};
+        for (uint link = b; link != art.rootBody; link = bodies[link].parentBody) {
+            const MRJointDescriptorGPU j = joints[bodies[link].inboundJoint];
+            if (j.nv != 1u) continue;
+            const uint i = j.vOffset - art.vOffset;
+            const MRArticulatedBodyPoseGPU parent = poses[j.parentBody];
+            const Mat3 R = rotationMatrix(parent.orientation);
+            const float3 axis = multiply(R, multiply(rotationMatrix(j.parentRotation), j.axis0.xyz));
+            if (j.jointType == MR_JOINT_PRISMATIC) linear[i] = axis;
+            else {
+                angular[i] = multiply(toLocal, axis);
+                linear[i] = cross(axis, poses[b].position.xyz-parent.position.xyz-multiply(R,j.parentAnchor.xyz));
+            }
+        }
+        const MRBodyPropertiesGPU body = bodies[b];
+        const Mat3 inertia = {body.inertiaRow0.xyz, body.inertiaRow1.xyz, body.inertiaRow2.xyz};
+        for (uint j = 0; j < art.nv; ++j) {
+            const float3 moment = multiply(inertia, angular[j]);
+            for (uint i = j; i < art.nv; ++i) {
+                mass[i][j] += max(bodyParameters[b].x, 1.0e-4f) *
+                    (body.massAndInverseMass.x * dot(linear[i], linear[j]) + dot(angular[i],moment));
+            }
+        }
+    }
+    // Solve for the damping correction so the increment is exactly unchanged when D = 0.
+    for (uint i = 0; i < art.nv; ++i) {
+        const uint index = art.vOffset+i;
+        const MRDofPropertiesGPU dof = dofs[index];
+        const float d = abs(effort[index]) < dof.limits.w ? timeDamping*dof.drive.y : 0.0f;
+        rhs[i] = d * (solvedV[index]-inputV[index]);
+        mass[i][i] += d;
+        for (uint j = 0; j <= i; ++j) {
+            float value = mass[i][j];
+            for (uint k = 0; k < j; ++k) value -= mass[i][k] * mass[j][k];
+            if (i == j && !(value > 0.0f)) return false;
+            mass[i][j] = i == j ? sqrt(value) : value / mass[j][j];
+        }
+        for (uint j = 0; j < i; ++j) rhs[i] -= mass[i][j]*rhs[j];
+        rhs[i] /= mass[i][i];
+    }
+    for (int i = int(art.nv)-1; i >= 0; --i) {
+        float value = rhs[i];
+        for (uint j = uint(i)+1; j < art.nv; ++j) value -= mass[j][i]*increment[j];
+        increment[i] = value / mass[i][i];
+        if (!isfinite(increment[i])) return false;
+    }
+    for (uint i = 0; i < art.nv; ++i) solvedV[art.vOffset+i] -= increment[i];
+    return true;
+}
+
+kernel void mr_world_integrate_reference_servos(
+    device const MRMetalWorldContactDispatchGPU& dispatch [[buffer(0)]],
+    device const MRArticulationGPU* articulations [[buffer(1)]],
+    device const MRJointDescriptorGPU* joints [[buffer(2)]],
+    device const MRBodyPropertiesGPU* bodies [[buffer(3)]],
+    device const MRDofPropertiesGPU* dofs [[buffer(4)]],
+    device const MRArticulatedBodyPoseGPU* poses [[buffer(5)]],
+    device const float4* bodyParameters [[buffer(6)]],
+    device const float4* controllers [[buffer(7)]],
+    device const float* inputV [[buffer(8)]],
+    device const float* efforts [[buffer(9)]],
+    device float* solvedV [[buffer(10)]],
+    device MRMetalWorldContactStatusGPU* statuses [[buffer(11)]],
+    uint environment [[thread_position_in_grid]]
+) {
+    if (environment >= dispatch.environmentCount || statuses[environment].code != MR_STEP_SUCCESS) return;
+    const uint bodyBase = environment * dispatch.bodyCount;
+    const uint vBase = environment * dispatch.vStride;
+    const float timeDamping = dispatch.timestepAndBias.x * max(controllers[environment].y, 0.0f);
+    if (!integrateReferenceServos(bodies, joints, dofs, poses + bodyBase, bodyParameters + bodyBase,
+            inputV + vBase, solvedV + vBase, efforts + environment * dispatch.nv, articulations[0], timeDamping)) {
+        statuses[environment].code = MR_STEP_FACTORIZATION_FAILED;
+    }
+}
+
 kernel void mr_world_integrate_contact_state(
     device const MRMetalWorldContactDispatchGPU& dispatch [[buffer(0)]],
     device const MRArticulationGPU* articulations [[buffer(1)]],

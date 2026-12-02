@@ -763,6 +763,8 @@ enum MRMetalWorldContactFlags : mr_u32 {
     MR_METAL_WORLD_CONTACT_QUALITY = 1u << 7u,
     MR_METAL_WORLD_CONTACT_BODY_PARAMETERS = 1u << 8u,
     MR_METAL_WORLD_CONTACT_STREAMED_RESPONSES = 1u << 9u,
+    MR_METAL_WORLD_CONTACT_SPLIT_SERVO_INTEGRATION = 1u << 10u,
+    MR_METAL_WORLD_CONTACT_REFERENCE_GEOMETRY = 1u << 11u,
 };
 
 // One stable, cooker-produced pair. The pair stream is canonical collider
