@@ -38,7 +38,10 @@ private struct NetworkDraft: Equatable {
     }
     func project() throws -> NetworkProject {
         func number(_ value: String, _ label: String) throws -> Double {
-            guard let parsed = Double(value), parsed.isFinite else { throw NetworkError("Enter a finite number for \(label).") }
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            let separator = Locale.current.decimalSeparator ?? "."
+            let normalized = trimmed.replacingOccurrences(of: separator, with: ".")
+            guard let parsed = Double(normalized), parsed.isFinite else { throw NetworkError("Enter a finite number for \(label).") }
             return parsed
         }
         guard let count = Int(steps) else { throw NetworkError("Enter a whole number of steps.") }
@@ -65,6 +68,8 @@ private final class NetworkSession: ObservableObject {
     @Published var sample = 0
     @Published var channel = 0
     private var revision = 0
+    private var currentRun = 0
+    private var initialRun: Task<Void, Never>?
     var dirty: Bool { draft != saved }
     init(_ model: NetworkProject) {
         let draft = NetworkDraft(model)
@@ -72,14 +77,22 @@ private final class NetworkSession: ObservableObject {
         saved = draft
         channel = draft.nodes.firstIndex { !$0.fixed } ?? 0
     }
+    func runInitialSettings() {
+        initialRun?.cancel()
+        initialRun = Task { await run() }
+    }
+    func finishInitialRun() async { await initialRun?.value }
     func run() async {
+        guard !Task.isCancelled else { return }
+        currentRun += 1
+        let token = currentRun
         let started = revision
         busy = true
-        defer { busy = false }
+        defer { if token == currentRun { busy = false } }
         do {
             let model = try draft.project()
             let values = try await Task.detached(priority: .userInitiated) { try model.simulate() }.value
-            guard revision == started else { return }
+            guard !Task.isCancelled, token == currentRun, revision == started else { return }
             trace = values
             channel = min(channel,model.nodes.count-1)
             sample = model.steps
@@ -104,6 +117,7 @@ private final class NetworkSession: ObservableObject {
         draft = next
         saved = next
         channel = next.nodes.firstIndex { !$0.fixed } ?? 0
+        runInitialSettings()
     }
     @discardableResult func save() -> Bool {
         do {
@@ -279,7 +293,7 @@ private struct NetworkWorkbench: View {
                             PointMark(x: .value("Time",trace.time(sample)), y: .value(quantity.quantity, trace.rows[sample][channel]))
                         }.chartXAxisLabel("Time (s)").chartYAxisLabel("\(quantity.quantity) (\(quantity.unit))")
                         Slider(value: Binding(get: { Double(sample) }, set: { session.sample = Int($0.rounded()) }),
-                               in: 0...Double(trace.project.steps), step: 1).accessibilityLabel("Inspect sample")
+                               in: 0...Double(trace.project.steps)).accessibilityLabel("Inspect sample")
                         Text("\(trace.time(sample).formatted()) s     \(trace.rows[sample][channel].formatted(.number.precision(.significantDigits(1...8)))) \(quantity.unit)")
                             .font(.body.monospacedDigit())
                     } else {
@@ -331,16 +345,19 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
     }
     var onClose: (() -> Void)?
     var isKey: Bool { window.isKeyWindow }
-    func present() { window.makeKeyAndOrderFront(nil) }
+    func present() {
+        window.makeKeyAndOrderFront(nil)
+        session.runInitialSettings()
+    }
     func show(_ model: NetworkProject) {
-        present()
+        window.makeKeyAndOrderFront(nil)
         if session.confirmDiscard() { session.replace(model) }
     }
     func close() { window.performClose(nil) }
     func mayQuit() -> Bool { session.confirmDiscard() }
     func check(_ expected: NetworkProject, _ completion: @escaping (Bool) -> Void) {
         Task {
-            await session.run()
+            await session.finishInitialRun()
             window.contentView?.layoutSubtreeIfNeeded()
             window.contentView?.displayIfNeeded()
             guard let trace = session.trace, window.isVisible, trace.project.domain == expected.domain else { completion(false); return }

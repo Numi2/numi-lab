@@ -35,7 +35,7 @@ from the robot selector.
 
 ### Thermal, electrical and coupled experiments
 
-In the toolbar choose **New Experiment** and select **Heat Transfer**, **RC Circuit**, or **Circuit with Heating**. You can also find them in **File**. Choose **Run**, select a node in the plot and drag the sample slider to inspect its value and time. Editing a parameter clears the previous result. Return to the flight or robotics window and press **Resume** to continue it.
+In the toolbar choose **New Experiment** and select **Heat Transfer**, **RC Circuit**, or **Circuit with Heating**. You can also find them in **File**. The starting experiment runs when it opens. Select a node in the plot and drag the sample slider to inspect its value and time. Editing a parameter clears the previous result. Choose **Run** to compute the changed experiment. Return to the flight or robotics window and press **Resume** to continue it.
 
 Use **Add Node** and **Add Connection** to build your own topology. For heat transfer, set temperature in °C, capacity in J/K, constant heat input in W and resistance in K/W. For circuits, set node voltage in V, capacitance to ground in F, injected current in A and resistance in Ω. Check **Fixed** for an ideal boundary. Enter zero capacity for an algebraic junction whose value is solved from its connections. In a coupled experiment, choose **Resistor heat to** to send the electrical loss into a thermal node. Several resistors can heat the same node.
 
