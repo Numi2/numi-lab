@@ -257,6 +257,10 @@ set(METALROBO_POINTWORLD_AIR
 )
 set(METALROBO_METALLIB "${METALROBO_SHADER_DIR}/MetalRobo.metallib")
 
+# Stable floating-point evaluation for portable general articulated replays.
+if(METALROBO_METAL_SDK STREQUAL "macosx")
+    set(NUMI_REPLAY_METAL_FLAGS -fmetal-math-mode=safe -fmetal-math-fp32-functions=precise -ffp-contract=off)
+endif()
 add_custom_command(
     OUTPUT "${METALROBO_METALLIB}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${METALROBO_SHADER_DIR}"
@@ -300,6 +304,7 @@ add_custom_command(
             -o "${METALROBO_MEASURED_SURFACE_AIR}"
     COMMAND xcrun -sdk "${METALROBO_METAL_SDK}" metal
             -std=metal4.0
+            ${NUMI_REPLAY_METAL_FLAGS}
             -O3
             -fno-fast-math
             -I "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -313,12 +318,14 @@ add_custom_command(
             -o "${METALROBO_BROADPHASE_AIR}"
     COMMAND xcrun -sdk "${METALROBO_METAL_SDK}" metal
             -std=metal4.0
+            ${NUMI_REPLAY_METAL_FLAGS}
             -O3
             -I "${CMAKE_CURRENT_SOURCE_DIR}/include"
             -c "${METALROBO_ARTICULATED_OPERATOR_SOURCE}"
             -o "${METALROBO_ARTICULATED_OPERATOR_AIR}"
     COMMAND xcrun -sdk "${METALROBO_METAL_SDK}" metal
             -std=metal4.0
+            ${NUMI_REPLAY_METAL_FLAGS}
             -O3
             -I "${CMAKE_CURRENT_SOURCE_DIR}/include"
             -DMR_ARTICULATED_OPERATOR_KERNEL_NAME=mr_parameterized_articulated_operator
@@ -327,12 +334,14 @@ add_custom_command(
             -o "${METALROBO_PARAMETERIZED_ARTICULATED_OPERATOR_AIR}"
     COMMAND xcrun -sdk "${METALROBO_METAL_SDK}" metal
             -std=metal4.0
+            ${NUMI_REPLAY_METAL_FLAGS}
             -O3
             -I "${CMAKE_CURRENT_SOURCE_DIR}/include"
             -c "${METALROBO_ARTICULATED_ABA_SOURCE}"
             -o "${METALROBO_ARTICULATED_ABA_AIR}"
     COMMAND xcrun -sdk "${METALROBO_METAL_SDK}" metal
             -std=metal4.0
+            ${NUMI_REPLAY_METAL_FLAGS}
             -O3
             -I "${CMAKE_CURRENT_SOURCE_DIR}/include"
             -DMR_ABA_KERNEL_NAME=mr_parameterized_articulated_aba_step
@@ -341,6 +350,7 @@ add_custom_command(
             -o "${METALROBO_PARAMETERIZED_ARTICULATED_ABA_AIR}"
     COMMAND xcrun -sdk "${METALROBO_METAL_SDK}" metal
             -std=metal4.0
+            ${NUMI_REPLAY_METAL_FLAGS}
             -O3
             -I "${CMAKE_CURRENT_SOURCE_DIR}/include"
             -DMR_ABA_KERNEL_NAME=mr_articulated_aba_step_small
@@ -351,6 +361,7 @@ add_custom_command(
             -o "${METALROBO_ARTICULATED_ABA_SMALL_AIR}"
     COMMAND xcrun -sdk "${METALROBO_METAL_SDK}" metal
             -std=metal4.0
+            ${NUMI_REPLAY_METAL_FLAGS}
             -O3
             -I "${CMAKE_CURRENT_SOURCE_DIR}/include"
             -DMR_ABA_KERNEL_NAME=mr_multi_articulated_aba_step
@@ -380,12 +391,14 @@ add_custom_command(
             -o "${METALROBO_MULTI_ARTICULATED_CONTACT_AIR}"
     COMMAND xcrun -sdk "${METALROBO_METAL_SDK}" metal
             -std=metal4.0
+            ${NUMI_REPLAY_METAL_FLAGS}
             -O3
             -I "${CMAKE_CURRENT_SOURCE_DIR}/include"
             -c "${METALROBO_ARTICULATED_INVERSE_MASS_SOURCE}"
             -o "${METALROBO_ARTICULATED_INVERSE_MASS_AIR}"
     COMMAND xcrun -sdk "${METALROBO_METAL_SDK}" metal
             -std=metal4.0
+            ${NUMI_REPLAY_METAL_FLAGS}
             -O3
             -I "${CMAKE_CURRENT_SOURCE_DIR}/include"
             -DMR_INVERSE_MASS_KERNEL_NAME=mr_multi_articulated_inverse_mass
@@ -394,6 +407,7 @@ add_custom_command(
             -o "${METALROBO_MULTI_ARTICULATED_INVERSE_MASS_AIR}"
     COMMAND xcrun -sdk "${METALROBO_METAL_SDK}" metal
             -std=metal4.0
+            ${NUMI_REPLAY_METAL_FLAGS}
             -O3
             -I "${CMAKE_CURRENT_SOURCE_DIR}/include"
             -DMR_INVERSE_MASS_KERNEL_NAME=mr_parameterized_multi_articulated_inverse_mass
@@ -404,6 +418,7 @@ add_custom_command(
             -o "${METALROBO_PARAMETERIZED_MULTI_ARTICULATED_INVERSE_MASS_AIR}"
     COMMAND xcrun -sdk "${METALROBO_METAL_SDK}" metal
             -std=metal4.0
+            ${NUMI_REPLAY_METAL_FLAGS}
             -O3
             -I "${CMAKE_CURRENT_SOURCE_DIR}/include"
             -DMR_INVERSE_MASS_KERNEL_NAME=mr_world_streaming_articulated_inverse_mass
@@ -415,12 +430,14 @@ add_custom_command(
             -o "${METALROBO_STREAMING_ARTICULATED_INVERSE_MASS_AIR}"
     COMMAND xcrun -sdk "${METALROBO_METAL_SDK}" metal
             -std=metal4.0
+            ${NUMI_REPLAY_METAL_FLAGS}
             -O3
             -I "${CMAKE_CURRENT_SOURCE_DIR}/include"
             -c "${METALROBO_WORLD_SOURCE}"
             -o "${METALROBO_WORLD_AIR}"
     COMMAND xcrun -sdk "${METALROBO_METAL_SDK}" metal
             -std=metal4.0
+            ${NUMI_REPLAY_METAL_FLAGS}
             -O3
             -I "${CMAKE_CURRENT_SOURCE_DIR}/include"
             -c "${METALROBO_WORLD_CONTACT_SOURCE}"
@@ -433,6 +450,7 @@ add_custom_command(
             -o "${METALROBO_WORLD_COMPILER_AIR}"
     COMMAND xcrun -sdk "${METALROBO_METAL_SDK}" metal
             -std=metal4.0
+            ${NUMI_REPLAY_METAL_FLAGS}
             -O3
             -I "${CMAKE_CURRENT_SOURCE_DIR}/include"
             -c "${METALROBO_LOCOMOTION_TASK_SOURCE}"
@@ -993,6 +1011,11 @@ target_link_libraries(
     metalrobo_run_program_check
     PRIVATE metalrobo
 )
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND METALROBO_METAL_SDK STREQUAL "macosx" AND
+   (CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64" OR CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
+    include(cmake/NumiMJCFCompiler.cmake)
+    target_compile_definitions(metalrobo_numi_window_catalog_compile PRIVATE NUMI_COMPILED_MJCF=1)
+endif()
 set_target_properties(
     metalrobo_run_program_check
     PROPERTIES

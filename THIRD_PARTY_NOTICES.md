@@ -6,6 +6,13 @@ do not imply endorsement by Franka Robotics, Unitree Robotics, the Isaac Lab
 Project, the ORBIT-Surgical Project, JHU, Intuitive Surgical, Medtronic, or
 their contributors.
 
+## MuJoCo MJCF compiler
+
+The arm64 Mac catalog helper links MuJoCo 4.0.1, distributed under Apache
+License 2.0. Its license and third-party notices accompany the application in
+`Contents/Resources/MuJoCo-licenses`. Imported robot models retain their
+respective licenses. [MuJoCo source](https://github.com/google-deepmind/mujoco)
+
 ## PX4 X500 Mac preview
 
 `assets/window/px4-x500*.glb` use the X500 airframe, motor, and propeller

@@ -163,7 +163,7 @@ constexpr mr_u32 kKnownDofFlags =
     MR_DOF_FLAG_POSITION_LIMIT |
     MR_DOF_FLAG_VELOCITY_LIMIT |
     MR_DOF_FLAG_EFFORT_LIMIT |
-    MR_DOF_FLAG_DRIVE;
+    MR_DOF_FLAG_DRIVE | MR_DOF_FLAG_AFFINE_SERVO;
 
 bool zero(const mr_float4 value) {
     return value.x == 0.0f && value.y == 0.0f &&
@@ -220,7 +220,8 @@ bool validDofParameters(
         (dof.flags & MR_DOF_FLAG_EFFORT_LIMIT) != 0u;
     const bool driven =
         (dof.flags & MR_DOF_FLAG_DRIVE) != 0u;
-    if ((!actuated && (effortLimited || driven)) ||
+    if (((dof.flags & MR_DOF_FLAG_AFFINE_SERVO) != 0u && (!driven || !effortLimited)) ||
+        (!actuated && (effortLimited || driven)) ||
         (driven && !actuated) ||
         (!driven && (dof.drive.x != 0.0f ||
                      dof.drive.y != 0.0f)) ||
@@ -838,7 +839,7 @@ bool EngineModel::valid(std::string* reason) const {
             material.response.y < 0.0f || material.response.z < 0.0f ||
             material.response.w < 0.0f ||
             material.geometry.x < 0.0f ||
-            material.geometry.y < 0.0f) {
+            material.geometry.y < 0.0f || material.geometry.z < 0.0f || material.geometry.w < 0.0f) {
             return fail(reason, "material parameters are invalid");
         }
     }

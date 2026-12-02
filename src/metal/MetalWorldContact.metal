@@ -3607,8 +3607,86 @@ kernel void mr_world_seed_authored_constraint_ir(
     statuses[environment] = status;
 }
 
-// Evaluates the canonical IR at the current microstep after point Jacobians
-// and free velocities are available.
+// Four-ray nonnegative contact block. Enumerate supports of zero to four rays
+// and keep the lowest feasible quadratic. Each nonempty principal system is SPD.
+__attribute__((noinline))
+float3 solvePyramidPoint(MRWave32PreconditionerGPU inverse, float3 previous, float3 rhs, float regularization,
+                         float mu) {
+    float inverseMetric[3][3], metric[3][3];
+    for (uint j = 0; j < 3u; ++j) {
+        inverseMetric[0][j] = inverse.row0[j];
+        inverseMetric[1][j] = inverse.row1[j];
+        inverseMetric[2][j] = inverse.row2[j];
+    }
+    if (!invert3x3(inverseMetric, metric))
+        return previous;
+    const float3 basis[4] = {float3(1, mu, 0), float3(1, -mu, 0), float3(1, 0, mu), float3(1, 0, -mu)};
+    float3 unconstrainedTarget = rhs;
+    for (uint j = 0; j < 3u; ++j)
+        for (uint k = 0; k < 3u; ++k)
+            unconstrainedTarget[j] += metric[j][k] * previous[k];
+    for (uint j = 0; j < 3u; ++j)
+        metric[j][j] -= regularization;
+    float edgeMetric[4][4], edgeTarget[4];
+    for (uint j = 0; j < 4u; ++j) {
+        edgeTarget[j] = dot(basis[j], unconstrainedTarget);
+        for (uint k = 0; k < 4u; ++k) {
+            float h = (j == k ? 2.0f * mu * mu * (1.0f + mu * mu) * regularization : 0.0f);
+            for (uint t = 0; t < 3u; ++t)
+                for (uint u = 0; u < 3u; ++u)
+                    h += basis[j][t] * metric[t][u] * basis[k][u];
+            edgeMetric[j][k] = h;
+        }
+    }
+    float3 best = 0;
+    float bestGain = 0;
+    for (uint mask = 1; mask < 16; ++mask) {
+        uint indices[4];
+        uint size = 0;
+        for (uint j = 0; j < 4; ++j)
+            if (mask & (1u << j))
+                indices[size++] = j;
+        float lower[4][4];
+        float solution[4];
+        bool feasible = true;
+        for (uint j = 0; j < size; ++j) {
+            float v = edgeTarget[indices[j]];
+            for (uint k = 0; k <= j; ++k) {
+                float h = edgeMetric[indices[j]][indices[k]];
+                for (uint l = 0; l < k; ++l)
+                    h -= lower[j][l] * lower[k][l];
+                if (j == k) {
+                    if (h <= 1e-10f)
+                        feasible = false;
+                    lower[j][j] = sqrt(max(h, 1e-10f));
+                } else {
+                    lower[j][k] = h / lower[k][k];
+                    v -= lower[j][k] * solution[k];
+                }
+            }
+            solution[j] = v / lower[j][j];
+        }
+        float gain = 0;
+        float3 impulse = 0;
+        for (int j = int(size) - 1; j >= 0; --j) {
+            float v = solution[j];
+            for (uint k = uint(j) + 1; k < size; ++k)
+                v -= lower[k][j] * solution[k];
+            solution[j] = v / lower[j][j];
+            if (solution[j] < 0)
+                feasible = false;
+            gain += solution[j] * edgeTarget[indices[j]];
+            impulse += basis[indices[j]] * solution[j];
+        }
+        if (feasible && gain > bestGain) {
+            bestGain = gain;
+            best = impulse;
+        }
+    }
+    return best;
+}
+
+// Evaluate the rows at the current microstep after point Jacobians and free velocities are available.
 kernel void mr_world_evaluate_constraint_ir(
     device const MRMetalWorldContactDispatchGPU& dispatch [[buffer(0)]],
     device const MRContactConstraintGPU* contacts [[buffer(1)]],
@@ -3626,6 +3704,7 @@ kernel void mr_world_evaluate_constraint_ir(
     device MRMetalWorldContactStatusGPU* statuses [[buffer(13)]],
     device const MRConstraintIREndpointGPU* endpoints [[buffer(14)]],
     device const MRRodNodeStateGPU* candidateRodNodes [[buffer(15)]],
+    device const float* initialV [[buffer(16)]],
     const uint environment [[thread_position_in_grid]]
 ) {
     if (environment >= dispatch.environmentCount) {
@@ -3906,6 +3985,11 @@ kernel void mr_world_evaluate_constraint_ir(
         evaluatedCone.maximumNormalImpulse =
             sourceCone.maximumNormalImpulse;
 
+        float3 initialRelative = float3(0.0f);
+        if (!generalized && (rows[rowBase + block.rowOffset].flags & MR_CONSTRAINT_IR_ROW_REFERENCE_PYRAMID) != 0u) {
+            initialRelative = relativePointVelocity(localConstraint, contact, candidateBodies + bodyBase,
+                dispatch.articulationIndex, pointJacobians, pointJacobianBase, dispatch.nv, initialV + velocityBase);
+        }
         float restitutionVelocity = 0.0f;
         for (uint localRow = 0u;
              localRow < 3u;
@@ -3976,6 +4060,10 @@ kernel void mr_world_evaluate_constraint_ir(
             evaluated.direction = source.direction;
             evaluated.targetVelocity =
                 source.targetVelocity + stabilization;
+            if (!generalized && (source.flags & MR_CONSTRAINT_IR_ROW_REFERENCE_PYRAMID) != 0u) {
+                evaluated.targetVelocity += (1.0f - timestep*2.0f/(0.95f*source.timeConstant)) *
+                                            dot(initialRelative, source.direction.xyz);
+            }
             const bool exactImpactNormal =
                 localRow == 0u &&
                 dispatch.ccdMode == MR_WORLD_CCD_HYBRID &&
@@ -4001,6 +4089,7 @@ kernel void mr_world_evaluate_constraint_ir(
                 source.targetVelocity;
             evaluated.relativeVelocity =
                 relativeRows[localRow];
+            evaluated.flags = source.flags & MR_CONSTRAINT_IR_ROW_REFERENCE_PYRAMID;
             evaluated.preSolveVelocity =
                 relativeRows[localRow];
             if (!finite4(evaluated.direction) ||
@@ -6845,6 +6934,10 @@ inline void mrWorldWave32SolvePacket(
                     constraintBase + localConstraint
                 ]
             );
+            if ((localRows[0].flags & MR_CONSTRAINT_IR_ROW_REFERENCE_PYRAMID) != 0u) {
+                proposed = solvePyramidPoint(preconditioner, previous, rhs, localRows[0].regularization,
+                    evaluatedCones[constraintBase + localConstraint].effectiveFrictionU);
+            }
             const float relaxation = preconditioner.row0.w;
             const float3 delta =
                 relaxation * (proposed - previous);
@@ -8241,6 +8334,14 @@ kernel void mr_world_solve_contact_islands(
                     constraintBase + localConstraint
                 ]
             );
+            if ((localRows[0].flags & MR_CONSTRAINT_IR_ROW_REFERENCE_PYRAMID) != 0u) {
+                MRWave32PreconditionerGPU edgeInverse = {};
+                edgeInverse.row0.xyz = float3(inverse[0][0],inverse[0][1],inverse[0][2]);
+                edgeInverse.row1.xyz = float3(inverse[1][0],inverse[1][1],inverse[1][2]);
+                edgeInverse.row2.xyz = float3(inverse[2][0],inverse[2][1],inverse[2][2]);
+                candidate = solvePyramidPoint(edgeInverse, previous, float3(rhs[0],rhs[1],rhs[2]), localRows[0].regularization,
+                    evaluatedCones[constraintBase + localConstraint].effectiveFrictionU);
+            }
             const float3 delta = candidate - previous;
             if (!finite3(candidate) || !finite3(delta)) {
                 status.code = MR_STEP_NONFINITE_RESULT;

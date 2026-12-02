@@ -49,6 +49,7 @@ struct Arguments {
     std::string projectName;
     std::optional<float> gravity;
     float friction = 0.8f;
+    bool frictionSpecified = false;
     float effort = 0.1f;
     std::optional<float> pandaCubeMass;
     std::optional<float> pandaCubeFriction;
@@ -93,7 +94,7 @@ Arguments arguments(const int argc, const char* const* argv) {
                     throw std::invalid_argument("Invalid value for " + std::string{option});
                 }
                 if (option == "--gravity") result.gravity = number;
-                else if (option == "--friction") result.friction = number;
+                else if (option == "--friction") { result.friction = number; result.frictionSpecified = true; }
                 else if (option == "--effort") result.effort = number;
                 else if (mass) result.pandaCubeMass = number;
                 else result.pandaCubeFriction = number;
@@ -1191,7 +1192,7 @@ void saveProjectXML(const std::filesystem::path& path, const XmlDocument& docume
 void localizeProjectMeshes(
     xmlNode* node, const std::filesystem::path& source,
     const std::filesystem::path& destination,
-    std::map<std::filesystem::path, std::filesystem::path>& copied
+    std::map<std::filesystem::path, std::filesystem::path>& copied, bool resolvedMaterials
 ) {
     for (; node != nullptr; node = node->next) {
         if (node->type == XML_ELEMENT_NODE &&
@@ -1210,22 +1211,36 @@ void localizeProjectMeshes(
                 !std::filesystem::is_regular_file(mesh)) {
                 throw std::runtime_error("Expected a local OBJ, STL, or GLB mesh: " + name);
             }
-            if (type == ".obj") {
-                std::ifstream input{mesh};
-                for (std::string line; std::getline(input, line); ) {
+            auto [entry, insert] = copied.try_emplace(mesh,
+                std::filesystem::path{"meshes"} / ((resolvedMaterials ? "visual-" : "") +
+                    std::to_string(copied.size()) + type));
+            if (insert && type == ".obj") {
+                std::ifstream stream(mesh);
+                std::ofstream out;
+                if (resolvedMaterials) out.open(destination / entry->second);
+                for (std::string line; std::getline(stream, line);) {
                     std::istringstream tokens{line};
                     std::string first;
-                    if ((tokens >> first) && first == "mtllib") {
+                    tokens >> first;
+                    if (first == "mtllib" && !resolvedMaterials) {
                         throw std::runtime_error("Use embedded GLB materials or URDF colors: " + name);
                     }
+                    // MJCF materials come from the compiled geom. OBJ material libraries
+                    // are outside that contract and can refer to unbundled files.
+                    if (resolvedMaterials && (first == "mtllib" || first == "usemtl")) continue;
+                    if (resolvedMaterials) out << line << '\n';
                 }
+                if (resolvedMaterials) out.close();
+                if (!stream.eof() || (resolvedMaterials && !out)) {
+                    throw std::runtime_error("Could not localize mesh: " + name);
+                }
+                if (!resolvedMaterials) std::filesystem::copy_file(mesh, destination / entry->second);
+            } else if (insert) {
+                std::filesystem::copy_file(mesh, destination / entry->second);
             }
-            auto [entry, insert] = copied.try_emplace(mesh,
-                std::filesystem::path{"meshes"} / (std::to_string(copied.size()) + type));
-            if (insert) std::filesystem::copy_file(mesh, destination / entry->second);
             xmlSetProp(node, BAD_CAST "filename", BAD_CAST entry->second.c_str());
         }
-        localizeProjectMeshes(node->children, source, destination, copied);
+        localizeProjectMeshes(node->children, source, destination, copied, resolvedMaterials);
     }
 }
 
@@ -1378,7 +1393,22 @@ void writeRobotProject(const Arguments& options) {
     const auto projectURDF = sourceDirectory / "model.urdf";
     std::map<std::filesystem::path, std::filesystem::path> copied;
     localizeProjectMeshes(xmlDocGetRootElement(document.get()), source.parent_path(),
-        sourceDirectory, copied);
+        sourceDirectory, copied, mjcf.mechanics.has_value());
+    if (mjcf.mechanics) {
+        copied.clear();
+        // Preserve original include/mesh paths next to the independently portable cooked input.
+        std::set<std::filesystem::path> authored(mjcf.authoredXML.begin(), mjcf.authoredXML.end());
+        for (const auto& mesh : mjcf.meshes) authored.insert(mesh.path);
+        const auto license = source.parent_path() / "LICENSE";
+        if (std::filesystem::is_regular_file(license) && !std::filesystem::is_symlink(license)) {
+            authored.insert(license);
+        }
+        for (const auto& file : authored) {
+            const auto destination = sourceDirectory / "authored" / file.lexically_relative(source.parent_path());
+            std::filesystem::create_directories(destination.parent_path());
+            std::filesystem::copy_file(file, destination);
+        }
+    }
     saveProjectXML(projectURDF, document);
     if (isMJCF) {
         if (!mjcf.expandedIncludes && mjcf.meshes.empty()) {
@@ -1413,24 +1443,39 @@ void writeRobotProject(const Arguments& options) {
     if (mjcf.floatingPose) cook.rootMode = metalrobo::RobotDescriptionRootMode::floating;
     cook.friction.x = options.friction;
     cook.friction.y = options.friction * 0.75f;
-    requireProjectPack(metalrobo::cookRobotDescriptionFiles(projectURDF, srdf, mechanics, cook));
+    const bool servo = mjcf.mechanics.has_value();
+    float projectFriction = options.friction;
+    if (servo) {
+        mechanics = std::move(*mjcf.mechanics);
+        mechanics.world.gravityAndTimestep.z = -gravity;
+        if (options.frictionSpecified) {
+            for (auto& material : mechanics.materials) {
+                material.friction.x = material.friction.y = options.friction;
+            }
+        } else {
+            projectFriction = mechanics.materials.front().friction.x;
+        }
+    } else {
+        requireProjectPack(metalrobo::cookRobotDescriptionFiles(projectURDF, srdf, mechanics, cook));
+    }
 
     metalrobo::TaskPack task;
-    task.id = "robot_effort_v1";
+    task.id = servo ? "robot_position_v1" : "robot_effort_v1";
     metalrobo::RobotActuatorPack actuators;
     actuators.id = "robot_actuators_v1";
     metalrobo::SensorProgramPack sensors;
     sensors.id = "robot_joint_state_v1";
-    const auto addActionChannel = [&](const MRDofPropertiesGPU& dof) {
+    const auto addActionChannel = [&](const MRDofPropertiesGPU& dof, const numi::MJCFMotor* motor = nullptr) {
         const std::string& joint = mechanics.dofNames.at(dof.vIndex);
         if ((dof.flags & MR_DOF_FLAG_EFFORT_LIMIT) == 0u) {
             throw std::runtime_error("Add a positive effort limit to joint " + joint);
         }
         actuators.actuators.push_back({
-            .id = "effort_" + std::to_string(task.actions.size()),
-            .kind = metalrobo::RobotActuatorKind::jointEffort,
-            .target = joint, .scale = dof.limits.w,
+            .id = (servo ? "position_" : "effort_") + std::to_string(task.actions.size()),
+            .kind = servo ? metalrobo::RobotActuatorKind::jointPosition : metalrobo::RobotActuatorKind::jointEffort,
+            .target = joint, .scale = servo ? float(motor->commandLimit) : dof.limits.w,
         });
+        if (servo) task.initialActionPositions.push_back(float(motor->initialPosition));
         task.actions.push_back({actuators.actuators.back().id});
         sensors.observation.actorFrame.push_back({
             .source = metalrobo::TaskObservationSource::jointVelocity, .target = joint,
@@ -1442,7 +1487,7 @@ void writeRobotProject(const Arguments& options) {
             if (dof == mechanics.dofNames.end()) {
                 throw std::runtime_error("Cooked model is missing motor joint " + motor.joint);
             }
-            addActionChannel(mechanics.dofs.at(dof - mechanics.dofNames.begin()));
+            addActionChannel(mechanics.dofs.at(dof - mechanics.dofNames.begin()), &motor);
         }
     } else {
         for (const auto& dof : mechanics.dofs) {
@@ -1519,9 +1564,17 @@ void writeRobotProject(const Arguments& options) {
     floor.collision = MR_WORLD_COLLISION_PRIMITIVES;
     floor.bodyIndices = {static_cast<std::uint32_t>(mechanics.bodies.size())};
     floor.shapeIndices = {static_cast<std::uint32_t>(mechanics.shapes.size())};
-    floor.materialIndices = {0u};
+    if (servo && mjcf.ground) {
+        floor.materialIndices = {static_cast<unsigned>(mechanics.materials.size())};
+        if (options.frictionSpecified) mjcf.floorMaterial.friction.x = mjcf.floorMaterial.friction.y = options.friction;
+        mechanics.materials.push_back(mjcf.floorMaterial);
+        mechanics.world.materialCount = static_cast<unsigned>(mechanics.materials.size());
+    } else {
+        floor.materialIndices = {0u};
+    }
     std::vector<MRBodyStateGPU> sceneBodies;
     metalrobo::appendLocomotionSurface(mechanics, sceneBodies, metalrobo::LocomotionSurface::ground);
+    mechanics.shapes.back().materialIndex = floor.materialIndices.front();
     mechanics.shapes.back().collisionGroup = floorGroup;
     if (isMJCF && !mjcf.ground) {
         for (auto& shape : mechanics.shapes) shape.collisionMask &= ~floorGroup;
@@ -1549,9 +1602,15 @@ void writeRobotProject(const Arguments& options) {
 
     std::ofstream clip{output / "robot.actions.f32", std::ios::binary};
     std::vector<float> action(task.actions.size(), 0.0f);
+    if (servo) {
+        for (std::size_t i = 0; i < action.size(); ++i) {
+            action[i] = float(mjcf.motors[i].initialCommand / mjcf.motors[i].commandLimit);
+        }
+    }
+    const float first = action.front();
     for (unsigned tick = 0; tick < 200; ++tick) {
-        action.front() = options.effort * std::sin(
-            2 * std::numbers::pi_v<float> * static_cast<float>(tick) / 200.0f);
+        action.front() = std::clamp(first + options.effort * std::sin(
+            2 * std::numbers::pi_v<float> * static_cast<float>(tick) / 200.0f), -1.f, 1.f);
         clip.write(reinterpret_cast<const char*>(action.data()), action.size() * sizeof(float));
     }
     clip.close();
@@ -1560,16 +1619,27 @@ void writeRobotProject(const Arguments& options) {
     settings << std::setprecision(std::numeric_limits<float>::max_digits10)
              << "{\n  \"format\": \"numi.robot-project.v1\",\n  \"name\": "
              << jsonString(name) << ",\n  \"gravity\": "
-             << gravity << ",\n  \"friction\": " << options.friction
+             << gravity << ",\n  \"friction\": " << projectFriction
              << ",\n  \"effort\": " << options.effort << ",\n  \"action_count\": " << task.actions.size();
     if (isMJCF) settings << ",\n  \"source_format\": \"mjcf\"";
+    if (servo) {
+        settings << ",\n  \"authored_entry\": " << jsonString(source.filename().string())
+                 << ",\n  \"uses_authored_friction\": " << (options.frictionSpecified ? "false" : "true");
+    }
     settings << ",\n  \"action_channels\": [";
     for (std::size_t index = 0; index < actuators.actuators.size(); ++index) {
         const auto& actuator = actuators.actuators[index];
         settings << (index == 0u ? "\n    " : ",\n    ")
                  << "{\"id\": " << jsonString(actuator.id)
                  << ", \"joint\": " << jsonString(actuator.target)
-                 << ", \"maximum_effort\": " << actuator.scale;
+                 << ", \"maximum_effort\": " << (servo ? mjcf.motors[index].effortLimit : actuator.scale);
+        if (servo) {
+            const auto coordinate = std::ranges::find(mechanics.dofNames, actuator.target) - mechanics.dofNames.begin();
+            const auto& joint = mechanics.joints.at(mechanics.dofs.at(coordinate).jointIndex);
+            settings << ", \"command_unit\": " << jsonString(joint.jointType == MR_JOINT_PRISMATIC ? "m" : "rad")
+                     << ", \"command_scale\": " << actuator.scale
+                     << ", \"drive_coordinate\": " << coordinate;
+        }
         if (isMJCF && !mjcf.motors[index].name.empty()) {
             settings << ", \"source_motor\": " << jsonString(mjcf.motors[index].name);
         }
@@ -1607,7 +1677,7 @@ void writeRobotProject(const Arguments& options) {
             {"--physics-substeps", std::to_string(mjcf.physicsSubsteps)});
     }
     scene(output, options.projectID, options.projectID, name, "ground", "Ground",
-        "effort", "Joint Effort", options.projectID + "-ground-visual-observation.json", launchArguments);
+        servo ? "position" : "effort", servo ? "Joint Position" : "Joint Effort", options.projectID + "-ground-visual-observation.json", launchArguments);
 }
 
 void writePandaTabletop(const Arguments& options) {

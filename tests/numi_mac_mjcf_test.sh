@@ -100,3 +100,20 @@ reject asymmetric 'symmetric, enforced motor ctrlrange'
 reject unknown-joint 'unknown joint'
 reject duplicate-motor 'Motor names must be nonempty and unique'
 printf '%s\n' 'Numi Mac MJCF passed translation, relocation, settings, and rejection checks.'
+servo="$work/Servo.numiproject"
+"$compiler" --mjcf "$repo/tests/fixtures/workbench_mjcf_servo.xml" --output "$servo"
+"$compiler" --mjcf "$servo/source/model.xml" --output "$work/Rebuilt Servo.numiproject"
+cmp "$servo/robot.worldpack" "$work/Rebuilt Servo.numiproject/robot.worldpack"
+python3 - "$servo" <<'PY'
+import array
+import json
+from pathlib import Path
+import sys
+project = Path(sys.argv[1])
+channel, = json.loads((project / "project.json").read_text())["action_channels"]
+assert (channel["command_unit"], channel["command_scale"], channel["maximum_effort"]) == ("rad", 2, 20)
+assert channel["drive_coordinate"] == 0
+control = array.array("f")
+control.frombytes((project / "robot.actions.f32").read_bytes())
+assert len(control) == 200 and abs(control[0] - .2) < 1e-6
+PY

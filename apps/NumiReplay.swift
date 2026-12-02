@@ -77,7 +77,7 @@ enum NumiReplay {
         let settings = try projectSettings(for: choice)
         let panda = settings.profile == "panda_tabletop"
         return try save(choice, actions: actions, width: width, label: label, checkpoint: checkpoint,
-                        seed: 0, contactBody: panda ? "pick_object" : nil, drive: panda)
+                        seed: 0, contactBody: panda ? "pick_object" : nil, drive: panda || settings.positionServos)
     }
 
     static func branch(
@@ -391,8 +391,11 @@ enum NumiReplay {
         let actions = try data("actions.f32", in: folder)
         let states = textRows(try data("state.tsv", in: folder))
         let drive = try driveWidth > 0 ? data("drive.f32", in: folder) : Data()
-        let limits = (settings.action_channels ?? []).compactMap(\.maximum_effort)
-        let showDrive = driveWidth > 0 && limits.count == driveWidth && limits.allSatisfy { $0 > 0 }
+        let channels = settings.action_channels ?? []
+        let limits = channels.compactMap(\.maximum_effort)
+        let coordinates = channels.indices.map { channels[$0].drive_coordinate ?? $0 }
+        let showDrive = driveWidth > 0 && limits.count == driveWidth && limits.allSatisfy { $0 > 0 } &&
+            Set(coordinates) == Set(0..<driveWidth)
         let panda = settings.profile == "panda_tabletop"
         guard let first = states.first, first.hasPrefix("# step"), states.count > controls,
               actions.count >= controls * width * 4, outcomeData.count >= controls * outcomes.count * 4,
@@ -437,7 +440,7 @@ enum NumiReplay {
             }
             if showDrive {
                 let fractions = limits.enumerated().map { column, limit in
-                    abs(Double(Float(bitPattern: word(drive, index * driveWidth + column))) / limit)
+                    abs(Double(Float(bitPattern: word(drive, index * driveWidth + coordinates[column]))) / limit)
                 }
                 row += [String(fractions.max() ?? 0), String(fractions.filter { $0 >= 1 - 1e-6 }.count)]
             }

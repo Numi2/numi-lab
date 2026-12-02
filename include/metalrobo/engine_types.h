@@ -275,6 +275,8 @@ enum MRDofFlags : mr_u32 {
     MR_DOF_FLAG_VELOCITY_LIMIT = 1u << 3u,
     MR_DOF_FLAG_EFFORT_LIMIT = 1u << 4u,
     MR_DOF_FLAG_DRIVE = 1u << 5u,
+    // A force-limited affine servo with only its unclipped velocity derivative implicit.
+    MR_DOF_FLAG_AFFINE_SERVO = 1u << 6u,
 };
 
 enum MRActuatorProfileFlags : mr_u32 {
@@ -1361,7 +1363,7 @@ typedef struct MR_ALIGN16 MRMaterialGPU {
     mr_float4 friction;
     // restitution, restitution velocity threshold, compliance, dissipation.
     mr_float4 response;
-    // contact skin width, adhesion impulse cap, reserved, reserved.
+    // Contact skin, adhesion cap, reference inverse translation weight, soft contact time constant (zero disables).
     mr_float4 geometry;
 } MRMaterialGPU;
 

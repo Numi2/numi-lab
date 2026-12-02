@@ -221,7 +221,7 @@ kernel void mr_metal_world_prepare(
                         (
                             target -
                             stateQ[qBase + dof.qIndex] -
-                            timestep * value
+                            ((dof.flags & MR_DOF_FLAG_AFFINE_SERVO) ? 0.0f : timestep * value)
                         ) -
                     controller.y * dof.drive.y * value;
                 const float dryFriction = dof.drive.w;
@@ -325,7 +325,7 @@ kernel void mr_metal_world_refresh_drives(
             command =
                 controller.x * dof.drive.x *
                     (target - stateQ[qBase + dof.qIndex] -
-                     timestep * velocity) -
+                     ((dof.flags & MR_DOF_FLAG_AFFINE_SERVO) ? 0.0f : timestep * velocity)) -
                 controller.y * dof.drive.y * velocity;
             const float dryFriction = dof.drive.w;
             if (dryFriction > 0.0f) {

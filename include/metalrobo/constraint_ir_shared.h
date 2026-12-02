@@ -37,6 +37,7 @@ enum MRConstraintIRRowFlags : mr_u32 {
     MR_CONSTRAINT_IR_ROW_CONTACT_NORMAL = 1u << 2u,
     MR_CONSTRAINT_IR_ROW_CONTACT_TANGENT = 1u << 3u,
     MR_CONSTRAINT_IR_ROW_CONTACT_TORSION = 1u << 4u,
+    MR_CONSTRAINT_IR_ROW_REFERENCE_PYRAMID = 1u << 5u,
 };
 
 enum MRConstraintIREndpointRole : mr_u32 {
@@ -200,7 +201,7 @@ typedef struct MR_ALIGN16 MREvaluatedConstraintIRRowGPU {
     float relativeVelocity MR_IR_DEFAULT(0.0f);
 
     float preSolveVelocity MR_IR_DEFAULT(0.0f);
-    float reserved0 MR_IR_DEFAULT(0.0f);
+    mr_u32 flags MR_IR_DEFAULT(0u);
     float reserved1 MR_IR_DEFAULT(0.0f);
     float reserved2 MR_IR_DEFAULT(0.0f);
 } MREvaluatedConstraintIRRowGPU;

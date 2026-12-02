@@ -56,12 +56,16 @@ inline float effectiveArmature(
     device const MRDofPropertiesGPU& dof,
     device const MRWorldGPU& world,
     const uint flags,
-    const float4 controller
+    const float4 controller,
+    const float appliedEffort = 0.0f
 ) {
     float value = dof.drive.z;
     if ((flags & MR_INVERSE_MASS_IMPLICIT_DRIVES) != 0u &&
         (dof.flags & MR_DOF_FLAG_DRIVE) != 0u) {
         const float timestep = world.gravityAndTimestep.w;
+        if ((dof.flags & MR_DOF_FLAG_AFFINE_SERVO) != 0u) {
+            return value + (abs(appliedEffort) < dof.limits.w ? timestep * max(controller.y, 0.0f) * dof.drive.y : 0.0f);
+        }
         value +=
             timestep * max(controller.y, 0.0f) * dof.drive.y +
             timestep * timestep * max(controller.x, 0.0f) *
@@ -1689,6 +1693,7 @@ kernel void MR_PARALLEL_INVERSE_MASS_KERNEL_NAME(
     device const MRContactConstraintGPU* contacts [[buffer(24)]],
     device const MREvaluatedConstraintIRRowGPU* evaluatedRows
         [[buffer(25)]],
+    device const float* workingEffort [[buffer(26)]],
 #endif
     uint2 packet [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_threadgroup]]
@@ -2459,6 +2464,9 @@ kernel void MR_PARALLEL_INVERSE_MASS_KERNEL_NAME(
                         worlds[0],
                         dispatch.flags,
                         controllerParameters[environment]
+#if MR_PARALLEL_INVERSE_MASS_STREAMING_RHS
+                        , workingEffort[environment * worlds[0].nv + articulation.vOffset + localV]
+#endif
                     )
 #else
                     dofs[articulation.vOffset + localV].drive.z

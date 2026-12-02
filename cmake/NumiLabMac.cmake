@@ -1,6 +1,6 @@
 set(numi_mac_resources "${CMAKE_CURRENT_BINARY_DIR}/generated/numi-mac")
 set(numi_mac_contents "Numi Lab.app/Contents")
-set(NUMI_MAC_BUILD_NUMBER "13" CACHE STRING "Numi Lab Mac app build number")
+set(NUMI_MAC_BUILD_NUMBER "14" CACHE STRING "Numi Lab Mac app build number")
 configure_file(packaging/macos/Info.plist.in "${numi_mac_resources}/Info.plist" @ONLY)
 
 option(NUMI_MAC_AOT_PIPELINES "Include precompiled Metal pipelines in Numi Lab.app" ON)
@@ -121,6 +121,12 @@ install(TARGETS metalrobo_numi_window_catalog_compile
 install(TARGETS metalrobo
     LIBRARY DESTINATION "${numi_mac_contents}/Frameworks"
     COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
+if(numi_mj_dir)
+    install(FILES "${numi_mj_dir}/lib/libmujoco.4.0.1.dylib"
+        DESTINATION "${numi_mac_contents}/Frameworks" COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
+    install(DIRECTORY "${numi_mj_dir}/mujoco_core-4.0.1.dist-info/licenses/"
+        DESTINATION "${numi_mac_contents}/Resources/MuJoCo-licenses" COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
+endif()
 install(FILES "${numi_mac_resources}/Info.plist"
     DESTINATION "${numi_mac_contents}"
     COMPONENT NumiLabMac EXCLUDE_FROM_ALL)

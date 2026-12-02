@@ -1,6 +1,10 @@
 #include "numi_mjcf_import.hpp"
 
 #include <libxml/parser.h>
+#ifdef NUMI_COMPILED_MJCF
+#include <mujoco/mujoco.h>
+#include <fstream>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -516,6 +520,10 @@ struct Converter {
     }
 };
 
+#ifdef NUMI_COMPILED_MJCF
+#include "numi_compiled_mjcf.inc"
+#endif
+
 } // namespace
 
 MJCFImport importMJCF(const std::filesystem::path& path) {
@@ -529,6 +537,14 @@ MJCFImport importMJCF(const std::filesystem::path& path) {
     const auto folder = path.parent_path();
     expandIncludes(root, folder, sources);
     result.expandedIncludes = sources.size() > 1;
+    result.authoredXML.assign(sources.begin(), sources.end());
+#ifdef NUMI_COMPILED_MJCF
+    if (single(root, "keyframe") || single(root, "contact") || single(root, "tendon") ||
+        (single(root, "actuator") && hasServo(single(root, "actuator")))) {
+        compileNativeMJCF(result, path);
+        return result;
+    }
+#endif
     attributes(root, {"model"});
     children(root, {"compiler", "option", "worldbody", "actuator", "asset", "default", "equality"});
     Classes classes;

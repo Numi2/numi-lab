@@ -4845,6 +4845,27 @@ ContactBatch generateContacts(
 } // namespace
 #else
 
+// Discretize the authored reference acceleration at the input velocity. The
+// evaluated row adds its velocity term once the contact Jacobian is available.
+void applyReferenceContact(thread MRConstraintIRRowGPU& row, MRMaterialGPU materialA,
+                           MRMaterialGPU materialB, float separation, uint localRow, float timestep) {
+    if (materialA.geometry.w <= 0.0f || materialB.geometry.w <= 0.0f) return;
+    const float referenceTime = max(0.5f * (materialA.geometry.w + materialB.geometry.w), 2.0f * timestep);
+    const float penetration = clamp(-separation / 0.001f, 0.0f, 1.0f);
+    const float remainder = 1.0f - penetration;
+    const float sigmoid = penetration < 0.5f ? 2.0f * penetration * penetration
+                                             : 1.0f - 2.0f * remainder * remainder;
+    const float impedance = 0.9f + 0.05f * sigmoid;
+    const float resistance = (1.0f - impedance) / impedance * (materialA.geometry.z + materialB.geometry.z);
+    const float tau = 0.95f * referenceTime;
+    const float stiffness = localRow == 0u ? impedance / (tau * tau) : 0.0f;
+    row.flags = (row.flags & ~MR_CONSTRAINT_IR_ROW_POSITION_STABILIZED) | MR_CONSTRAINT_IR_ROW_REFERENCE_PYRAMID;
+    row.timeConstant = referenceTime;
+    row.compliance = timestep * timestep * resistance;
+    row.dissipation = 0.0f;
+    row.targetVelocity = -timestep * stiffness * min(separation, 0.0f);
+}
+
 bool finiteContact(const thread MRRawContactGPU& contact) {
     const float normalLength =
         length(contact.normalAndSeparation.xyz);
@@ -9404,6 +9425,9 @@ kernel void mr_world_collide_compile(
                     materialB.friction.w
                 )
             );
+            if (materialA.geometry.w > 0.0f && materialB.geometry.w > 0.0f) {
+                contact.friction.xy = max(materialA.friction.xy, materialB.friction.xy);
+            }
             contact.response = float4(
                 max(materialA.response.x, materialB.response.x),
                 max(materialA.response.y, materialB.response.y),
@@ -9521,6 +9545,7 @@ kernel void mr_world_collide_compile(
                         MR_CONSTRAINT_IR_ROW_CONTACT_NORMAL
                     )
                     : MR_CONSTRAINT_IR_ROW_CONTACT_TANGENT;
+                applyReferenceContact(row, materialA, materialB, effectiveSeparation, localRow, dispatch.timestepAndBias.x);
                 rows[
                     rowBase + 3u * currentConstraint + localRow
                 ] = row;
@@ -10536,6 +10561,9 @@ kernel void mr_world_scatter_manifold_ir(
             materialB.friction.w
         ) * frictionScale
     );
+    if (materialA.geometry.w > 0.0f && materialB.geometry.w > 0.0f) {
+        contact.friction.xy = max(materialA.friction.xy, materialB.friction.xy) * frictionScale;
+    }
     contact.response = float4(
         clamp(
             max(materialA.response.x, materialB.response.x) *
@@ -10668,6 +10696,7 @@ kernel void mr_world_scatter_manifold_ir(
                 MR_CONSTRAINT_IR_ROW_CONTACT_NORMAL
             )
             : MR_CONSTRAINT_IR_ROW_CONTACT_TANGENT;
+        applyReferenceContact(row, materialA, materialB, effectiveSeparation, localRow, dispatch.timestepAndBias.x);
         rows[rowBase + localRow] = row;
     }
 

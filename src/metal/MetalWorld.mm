@@ -3685,6 +3685,13 @@ MetalWorldDiagnostics validateAndBuildLayout(
         contact.flags |=
             MR_METAL_WORLD_CONTACT_STREAMED_RESPONSES;
     }
+    const bool referenceServos = std::any_of(world.model().dofs.begin(), world.model().dofs.end(),
+        [](const MRDofPropertiesGPU& dof) { return (dof.flags & MR_DOF_FLAG_AFFINE_SERVO) != 0u; });
+    if (referenceServos && ((contact.flags & MR_METAL_WORLD_CONTACT_STREAMED_RESPONSES) == 0u ||
+                            config.ccdMode == MetalWorldCCDMode::hybrid)) {
+        return reject(std::move(diagnostics), MetalWorldHostStatus::unsupportedTopology,
+                      "Reference servos require streamed implicit articulated contacts and discrete collision steps.");
+    }
     MRInverseMassDispatchGPU& inverse =
         layout.inverseMassDispatch;
     inverse.articulationIndex = contact.articulationIndex;
@@ -9032,7 +9039,7 @@ bool encodeStreamedArticulatedResponses(
     }
     encoder.label = @"MetalWorld streamed articulated responses";
     [encoder setComputePipelineState:context.streamedInversePipeline];
-    const std::array<std::size_t, 26u> buffers{{
+    const std::array<std::size_t, 27u> buffers{{
         kWorld,
         kArticulations,
         kJoints,
@@ -9059,6 +9066,7 @@ bool encodeStreamedArticulatedResponses(
         kCandidateBodies,
         kContacts,
         kEvaluatedRows,
+        kWorkingEffort,
     }};
     for (NSUInteger argument = 0u;
          argument < buffers.size();
@@ -11988,6 +11996,7 @@ bool encodeContactCollisionAndSolve(
                 {13u, kContactStatuses},
                 {14u, kIREndpoints},
                 {15u, candidateRodNodes},
+                {16u, factorQ == kStateQA ? kStateVA : kStateVB},
             },
             nullptr,
             0u,
@@ -13435,6 +13444,7 @@ bool encodeContactSubstep(
                 {13u, kContactStatuses},
                 {14u, kIREndpoints},
                 {15u, candidateRodNodes},
+                {16u, sourceQ == kStateQA ? kStateVA : kStateVB},
             },
             nullptr,
             0u,
@@ -18120,7 +18130,7 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                     readbackIndices.push_back(sourceRodEdges);
                 }
             }
-            const bool publishCompactDriveEffort = compactArticulation && config.publishCompactDriveEffort;
+            const bool publishCompactDriveEffort = config.publishCompactDriveEffort;
             if (publishCompactDriveEffort) {
                 readbackIndices.push_back(kWorkingEffort);
             }

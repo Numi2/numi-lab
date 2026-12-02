@@ -116,6 +116,7 @@ MRResidentProgramGPU compileResidentArticulation(
         auto& dst = result.dofs[i];
         require(src.qIndex == i && src.vIndex == i, "unsupported coordinate ordering");
         dst.topology = {model.joints[src.jointIndex].childBody, 0, src.flags, 0};
+        require((src.flags & MR_DOF_FLAG_AFFINE_SERVO) == 0u, "affine servo requires velocity-implicit integration");
         dst.drive = src.drive;
         dst.limits = src.limits;
         dst.initial = {model.defaultQ[i], model.defaultV[i], 0, 0};

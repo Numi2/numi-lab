@@ -40,6 +40,7 @@ xattr -cr "$app"
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
 name="Numi-Lab-$version-macOS-arm64"
 if [ -n "$identity" ]; then
+    codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/Frameworks/libmujoco.4.0.1.dylib"
     codesign --force --options runtime --timestamp --sign "$identity" "$library"
     codesign --force --options runtime --timestamp --sign "$identity" "$catalog_compiler"
     codesign --force --options runtime --timestamp --sign "$identity" "$app"

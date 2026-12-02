@@ -412,9 +412,14 @@ struct NumiRobotProject: Decodable, Sendable {
     struct ActionChannel: Decodable, Sendable {
         let joint: String
         let maximum_effort: Double?
+        let command_unit: String?
+        let drive_coordinate: Int?
     }
+    var positionServos: Bool { action_channels?.first?.command_unit != nil }
     var action_count: Int?
     var action_channels: [ActionChannel]?
+    var authored_entry: String?
+    var uses_authored_friction: Bool?
     var gravity = 9.81
     var friction = 0.8
     var effort = 0.1
@@ -672,10 +677,8 @@ private func importRobotProject(
             arguments += ["--panda-cube-friction", String(friction)]
         }
     } else if let settings {
-        arguments += [
-            "--gravity", String(settings.gravity), "--friction", String(settings.friction),
-            "--effort", String(settings.effort),
-        ]
+        arguments += ["--gravity", String(settings.gravity), "--effort", String(settings.effort)]
+        if settings.uses_authored_friction != true { arguments += ["--friction", String(settings.friction)] }
     }
     if let srdf { arguments += ["--srdf", srdf.path] }
     if let name { arguments += ["--project-name", name] }
@@ -1199,6 +1202,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     private var activePolicyContract: NumiWindowPolicyContract?
     private var sceneChoices: [NumiWindowSceneChoice]
     private var importingModel = false
+    private var pendingDocuments: [URL] = []
     private let initialSceneID: String?
     private var cameraYaw: Float = 0
     private var cameraPitch: Float = 0
@@ -1385,6 +1389,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         loadingIndicator?.stopAnimation(nil)
         if configurationChanged || !packaged { statusSummary = nil }
         finishReconfiguration()
+        openPendingDocuments()
         if configurationChanged || !packaged { updateChrome(force: true) }
     }
 
@@ -1603,8 +1608,15 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls where url.pathExtension.lowercased() == "numinet" {
-            importRobotOrProject(at: url)
+        let supported: Set<String> = ["numinet", "cir", "numiproject", "urdf", "xml"]
+        pendingDocuments.append(contentsOf: urls.filter { supported.contains($0.pathExtension.lowercased()) })
+        openPendingDocuments()
+    }
+
+    private func openPendingDocuments() {
+        guard hasPresentedFrame, !closed else { return }
+        while !pendingDocuments.isEmpty, !importingModel, !reconfiguring, !trainingActive {
+            importRobotOrProject(at: pendingDocuments.removeFirst())
         }
     }
 
@@ -1654,7 +1666,15 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             ])
         }
         let mjcf = settings.source_format == "mjcf"
-        let source = folder.appending(path: mjcf ? "source/model.xml" : "source/model.urdf")
+        let source: URL
+        if mjcf, let entry = settings.authored_entry {
+            guard !entry.isEmpty, entry != ".", entry != "..", !entry.contains("/") else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            source = folder.appending(path: "source/authored").appending(path: entry)
+        } else {
+            source = folder.appending(path: mjcf ? "source/model.xml" : "source/model.urdf")
+        }
         let parent = folder.resolvingSymlinksInPath().standardizedFileURL.path + "/"
         guard source.resolvingSymlinksInPath().path.hasPrefix(parent),
               try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
@@ -1707,7 +1727,9 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             }
             let alert = NSAlert()
             alert.messageText = "Save an Experiment Copy"
-            alert.informativeText = "Effort sets the first actuated joint’s sine-wave amplitude as a fraction of its effort limit."
+            alert.informativeText = settings.positionServos
+                ? "Amplitude sets the first joint’s position oscillation as a fraction of its command range. Floor impact and sliding forces are experimental."
+                : "Effort sets the first actuated joint’s sine-wave amplitude as a fraction of its effort limit."
             alert.addButton(withTitle: "Save Copy and Run")
             alert.addButton(withTitle: "Cancel")
             let name = NSTextField(string: choice.robotName + " Copy")
@@ -1718,7 +1740,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                 [NSTextField(labelWithString: "Name"), name],
                 [NSTextField(labelWithString: "Gravity (m/s²)"), gravity],
                 [NSTextField(labelWithString: "Static friction"), friction],
-                [NSTextField(labelWithString: "Normalized effort"), effort],
+                [NSTextField(labelWithString: settings.positionServos ? "Position amplitude" : "Normalized effort"), effort],
             ])
             name.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
             form.rowSpacing = 7
@@ -1737,6 +1759,8 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                 do {
                     try self.prepareRobotProject(from: folder,
                         settings: NumiRobotProject(source_format: settings.source_format,
+                            authored_entry: settings.authored_entry,
+                            uses_authored_friction: settings.uses_authored_friction == true && f == settings.friction,
                             gravity: g, friction: f, effort: e), name: title)
                 } catch {
                     self.presentProjectError(error)
@@ -1811,6 +1835,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             defer {
                 importingModel = false
                 if !reconfiguring { setConfigurationControlsEnabled(true) }
+                openPendingDocuments()
             }
             do {
                 let scene = try await Task.detached(priority: .userInitiated) {
@@ -2048,6 +2073,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     ) {
         guard !closed else { return }
         trainingActive = active
+        defer { if !active { openPendingDocuments() } }
         if let artifactsURL {
             trainingArtifactsURL = artifactsURL
         }

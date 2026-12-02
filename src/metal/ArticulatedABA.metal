@@ -289,9 +289,14 @@ inline float effectiveArmature(
     const uint dispatchFlags,
     const float timestep,
     const float gainScale,
-    const float dampingScale
+    const float dampingScale,
+    const float appliedEffort = 0.0f
 ) {
     float value = dof.drive.z;
+    if ((dispatchFlags & MR_ABA_IMPLICIT_DRIVES) && (dof.flags & MR_DOF_FLAG_AFFINE_SERVO)) {
+        // Clamping makes the velocity derivative zero on either force plateau.
+        return value + (abs(appliedEffort) < dof.limits.w ? timestep * dampingScale * dof.drive.y : 0.0f);
+    }
     if ((dispatchFlags & MR_ABA_IMPLICIT_DRIVES) != 0u &&
         (dof.flags & MR_DOF_FLAG_DRIVE) != 0u) {
         value +=
@@ -1176,7 +1181,7 @@ kernel void MR_ABA_KERNEL_NAME(
                         dispatch.flags,
                         world.gravityAndTimestep.w,
                         gainScale,
-                        driveDampingScale
+                        driveDampingScale, environmentEffort[localV]
                     );
                 float maximumInertia = 0.0f;
                 for (uint entry = 0u; entry < kABASymmetricInertiaEntries; ++entry) {

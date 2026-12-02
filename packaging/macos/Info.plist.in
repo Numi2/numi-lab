@@ -34,6 +34,23 @@
     <key>CFBundleTypeRole</key><string>Editor</string>
     <key>LSHandlerRank</key><string>Owner</string>
     <key>LSItemContentTypes</key><array><string>com.numilab.network</string></array>
+  </dict><dict>
+    <key>CFBundleTypeName</key><string>Numi Robot Project</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>com.numilab.robot-project</string></array>
+  </dict><dict>
+    <key>CFBundleTypeName</key><string>Robot Model</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>LSItemContentTypes</key><array><string>public.xml</string><string>com.numilab.urdf</string></array>
+  </dict></array>
+  <key>UTImportedTypeDeclarations</key>
+  <array><dict>
+    <key>UTTypeIdentifier</key><string>com.numilab.urdf</string>
+    <key>UTTypeDescription</key><string>Unified Robot Description</string>
+    <key>UTTypeConformsTo</key><array><string>public.xml</string></array>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><string>urdf</string></dict>
   </dict></array>
   <key>UTExportedTypeDeclarations</key>
   <array>

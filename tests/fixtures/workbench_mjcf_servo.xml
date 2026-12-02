@@ -1,0 +1,14 @@
+<mujoco model="Force-limited servo">
+  <compiler angle="radian"/>
+  <option timestep=".002" integrator="implicitfast"/>
+  <worldbody>
+    <body name="link" pos="0 0 1">
+      <joint name="hinge" axis="0 1 0" range="-2 2" armature=".1"/>
+      <geom type="capsule" fromto="0 0 0 .5 0 0" size=".03" mass="1"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="servo" joint="hinge" kp="200" kv="10" ctrlrange="-2 2" forcerange="-20 20"/>
+  </actuator>
+  <keyframe><key name="home" qpos=".3" ctrl=".4"/></keyframe>
+</mujoco>

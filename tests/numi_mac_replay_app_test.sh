@@ -58,3 +58,41 @@ if "$rollout" --verify-replay "$project" "$branch" >"$work/mismatch.log" 2>&1; t
 fi
 grep -q 'Replay differs at control 5 in state.tsv' "$work/mismatch.log"
 printf '%s\n' "Numi Mac replay recorded, verified, saved a branch, and reported a changed control."
+
+# A saturated vertical servo must transmit its capped load to a static floor.
+cat > "$work/press.xml" <<'XML'
+<mujoco model="Vertical press">
+  <compiler angle="radian"/>
+  <option timestep=".002" integrator="implicitfast"/>
+  <worldbody>
+    <geom type="plane" size="1 1 .02"/>
+    <body name="slider" pos="0 0 .2">
+      <joint name="slide" type="slide" axis="0 0 1" range="-1 1"/>
+      <geom type="sphere" size=".05" mass="1"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="press" joint="slide" kp="500" kv="18" ctrlrange="-1 1" forcerange="-30 30"/>
+  </actuator>
+  <keyframe><key name="start" qpos="0" ctrl="-.5"/></keyframe>
+</mujoco>
+XML
+press="$work/Press.numiproject"
+"$compiler" --mjcf "$work/press.xml" --effort 0 --output "$press" --metallib "$app/Contents/Resources/MetalRobo.metallib"
+"$rollout" --headless --scene-file "$press/robot-project.numi-window.json" --steps 90 --chunk 1 \
+    --drive-effort-trace "$work/drive.f32" --contact-trace "$work/force.tsv" > "$work/status.json"
+python3 - "$work" <<'PY'
+import array
+import json
+from pathlib import Path
+import statistics
+import sys
+root = Path(sys.argv[1])
+assert json.loads((root / "status.json").read_text())["failed_environment_steps"] == 0
+effort = array.array("f")
+effort.frombytes((root / "drive.f32").read_bytes())
+assert len(effort) == 90 and all(abs(x + 30) < .001 for x in effort[-30:])
+rows = (root / "force.tsv").read_text().splitlines()[1:]
+normal = [float(row.split("\t")[2]) for row in rows[-30:]]
+assert abs(statistics.mean(normal) - (30 + 9.81)) < .5, normal
+PY

@@ -2236,7 +2236,7 @@ public final class MetalRoboTaskRolloutContext: @unchecked Sendable {
     public func finalCompactDriveEffort() throws -> [Float] {
         let count = layout.environmentCount * layout.velocityCount
         guard let values = mr_task_rollout_final_compact_drive(handle) else {
-            throw MetalRoboTaskRolloutError.native("Drive effort readback requires compact articulated physics.")
+            throw MetalRoboTaskRolloutError.native("The requested drive effort was unavailable after this step.")
         }
         return Array(UnsafeBufferPointer(start: values, count: count))
     }

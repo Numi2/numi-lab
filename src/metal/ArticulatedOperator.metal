@@ -251,7 +251,7 @@ inline bool validDofParameters(
         MR_DOF_FLAG_POSITION_LIMIT |
         MR_DOF_FLAG_VELOCITY_LIMIT |
         MR_DOF_FLAG_EFFORT_LIMIT |
-        MR_DOF_FLAG_DRIVE;
+        MR_DOF_FLAG_DRIVE | MR_DOF_FLAG_AFFINE_SERVO;
     if (!finite4(dof.limits) ||
         !finite4(dof.drive) ||
         dof.reserved0 != 0u ||
@@ -1570,7 +1570,8 @@ kernel void MR_ARTICULATED_OPERATOR_KERNEL_NAME(
                 float armature = properties.drive.z;
                 if ((dispatch.flags &
                      MR_ARTICULATED_OPERATOR_IMPLICIT_DRIVES) != 0u &&
-                    (properties.flags & MR_DOF_FLAG_DRIVE) != 0u) {
+                    (properties.flags & MR_DOF_FLAG_DRIVE) != 0u &&
+                    (properties.flags & MR_DOF_FLAG_AFFINE_SERVO) == 0u) {
                     const float timestep =
                         world.gravityAndTimestep.w;
         #if MR_ARTICULATED_OPERATOR_BODY_PARAMETERS

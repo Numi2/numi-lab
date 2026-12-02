@@ -1749,7 +1749,7 @@ std::uint64_t fingerprintConstraintStreams(
         hashFloat(hash, row.sourceTargetVelocity);
         hashFloat(hash, row.relativeVelocity);
         hashFloat(hash, row.preSolveVelocity);
-        hashFloat(hash, row.reserved0);
+        hashWord(hash, row.flags);
         hashFloat(hash, row.reserved1);
         hashFloat(hash, row.reserved2);
     }
@@ -2006,14 +2006,13 @@ ConstraintIRDiagnostics validateConstraintIREvaluationViewImpl(
                 !finite(row.sourceTargetVelocity) ||
                 !finite(row.relativeVelocity) ||
                 !finite(row.preSolveVelocity) ||
-                !finite(row.reserved0) ||
                 !finite(row.reserved1) ||
                 !finite(row.reserved2) ||
                 !finite(warm) ||
                 row.direction.w != 0.0F ||
                 row.regularization < 0.0F ||
                 row.impulseLower > row.impulseUpper ||
-                row.reserved0 != 0.0F ||
+                (row.flags & ~MR_CONSTRAINT_IR_ROW_REFERENCE_PYRAMID) != 0u ||
                 row.reserved1 != 0.0F ||
                 row.reserved2 != 0.0F ||
                 warm <
