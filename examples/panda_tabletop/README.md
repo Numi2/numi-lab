@@ -132,3 +132,25 @@ traces reproduced exactly. Loaded mean jaw forces agreed within 1.64% and
 lift within 4 mm against the matched MuJoCo scenes. These results establish
 simulation agreement for the measured workflows. A hardware comparison
 requires calibrated force and slip measurements from the same grasp setup.
+
+
+### Mac build 14 benchmark
+
+Numi Lab 0.5.7 build 14 and native MuJoCo 4.0.1 ran the same 370 controls and
+1,480 physics substeps on an Apple M6 with macOS 27.0. Fifteen paired
+trials randomized engine order after the same primer and 350 ms idle interval.
+First rollout begins after model loading. Warm timing uses the third rollout
+of the same process. Full state and force traces were measured separately.
+[Build source](https://github.com/Numi2/numi-lab/commit/15448177b2b7e572656e9e0851fe8d25cb8786f1)
+
+| Case | First Numi / MuJoCo median, ms | Warm Numi / MuJoCo median, ms |
+|---|---:|---:|
+| 100 g cube | 27.28 / 37.95 | 18.11 / 20.94 |
+| 400 g cube | 27.11 / 38.54 | 18.13 / 21.22 |
+| Open gripper | 18.94 / 21.07 | 9.86 / 13.12 |
+
+Across three masses, two additional jaw settings and the open-gripper control,
+the arm-angle difference during hold was 0.027° RMS. Mean per-jaw normal force
+differed by 0.23–1.64% across loaded cases. State and contact-force exports
+repeated byte for byte in all six cases. The loaded first rollouts still
+exceed the 21 ms target.

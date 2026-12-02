@@ -78,15 +78,19 @@ Z = 0 uses Numi's ground contact. The viewer still shows its stage grid for
 models without a colliding ground.
 
 The Apple silicon app also opens the stock MuJoCo Menagerie UR5e arm and its
-tabletop scene in Finder or **File → Open Model or Project**. This path uses
+floor scene in Finder or **File → Open Model or Project**. This path uses
 MuJoCo 4.0.1 to resolve the MJCF during import. Numi executes the compiled
 world on Metal. Position servo commands preserve their authored ranges, units,
 home pose and torque caps. The replay timeline shows the fraction of the
 torque limit reached by the most heavily loaded drive. The project retains
 original XML, meshes and the supplied model license in `source/authored`.
 
-Free-motion tracking and floor reactions have been compared on the UR5e.
-Sliding wrist contact remains experimental. The native importer reports the
+On an M4 Pro and M6, build 14 ran six 200-control UR5e clips with identical
+joint, velocity, torque and contact traces across Macs. The free-motion
+reversal stayed within 0.00024° of MuJoCo 4.0.1. Settled wrist force in the
+floor press was 308.19 N in Numi and 308.04 N in MuJoCo. A held-out oblique
+press still differed by 16.52° at its worst joint and by 50.51 N RMS over the
+force trace. Sliding wrist contact remains experimental. The native importer reports the
 unsupported rolling contact on the stock Go2 and tendon and closed-link
 constraints on the stock Robotiq 2F-85.
 
