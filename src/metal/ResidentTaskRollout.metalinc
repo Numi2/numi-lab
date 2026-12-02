@@ -166,6 +166,9 @@ kernel void mr_resident_task_record_physics(
     if (activeDof && bindings[action].parameters.w > 0.0f) {
         response = clamp(1.0f - exp(-r.dispatch->timing.x / bindings[action].parameters.w), 0.0f, 1.0f);
     }
+    uint phase = initialize != 0u ? 0u : persistent.counts.y;
+    if (phase != 0u && wave == 0u)
+        loadResidentInertia(persistent, scratch, lane);
     uint count = initialize != 0u ? 0u : persistent.counts.x;
     uint warm = 0u;
     if (wave == 0u) {
@@ -193,6 +196,7 @@ kernel void mr_resident_task_record_physics(
     for (uint control = 0u; control < controls; ++control) {
         const bool reset = pendingReset || r.resetMasks[control * r.world->resetMaskStepStride] != 0u;
         if (reset) {
+            phase = 0u;
             episodeStep = 0u;
             ++episode;
             resetIndex = control + 1u;
@@ -223,12 +227,12 @@ kernel void mr_resident_task_record_physics(
         uint code = MR_STEP_SUCCESS;
         uint substep = 0u;
         for (; substep < program.schedule.y; ++substep) {
-            code = residentSubstep(
-                program, scratch, upperHits, stripeCounts, factorStatus, islandStatus,
-                count, warm, hit, lane, wave
-            );
+            code = residentSubstep(program, scratch, upperHits, stripeCounts, factorStatus, islandStatus, count,
+                                   warm, hit, lane, wave, substep == 0u,
+                                   program.schedule.w > 1u && (substep != 0u || phase != 0u));
             if (code != MR_STEP_SUCCESS) break;
         }
+        phase = (phase + 1u) % max(program.schedule.w, 1u);
         pendingReset = ++episodeStep >= episodeLimit || code != MR_STEP_SUCCESS;
         if (wave != 0u) continue;
 
@@ -283,7 +287,8 @@ kernel void mr_resident_task_record_physics(
                 r.contacts[lane] = residentConstraint(program, scratch, hit, lane);
             }
         }
-        if (last && lane == 0u) persistent.counts = uint4(count, 0u, 0u, 0u);
+        if (last)
+            storeResidentInertia(persistent, scratch, phase, count, program.sizes.y, lane);
     }
 }
 

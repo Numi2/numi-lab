@@ -9230,6 +9230,12 @@ void prepareCompactArticulation(
         config.timestepSeconds / static_cast<float>(config.physicsSubsteps);
     program.schedule.y = config.physicsSubsteps;
     program.schedule.z = 1u;
+    // Keep the model at its full evaluation rate when explicitly requested or when a
+    // control interval exceeds the tested time envelope.
+    const char *fullRate = std::getenv("NUMI_MAC_FULL_RATE_DYNAMICS");
+    const bool boundedInterval =
+        config.timestepSeconds <= 0.020001f && config.physicsSubsteps >= 2u && config.physicsSubsteps <= 8u;
+    program.schedule.w = boundedInterval && !(fullRate && std::strcmp(fullRate, "1") == 0) ? 4u : 1u;
     program.controls.y = std::min(
         {MR_RESIDENT_CONTACT_CAPACITY, layout.contactDispatch.rawContactCapacity,
          layout.contactDispatch.constraintCapacity}

@@ -12,6 +12,7 @@ if(NOT pipelines)
     message(FATAL_ERROR "No MetalWorld pipelines found in ${METAL_WORLD_SOURCE}")
 endif()
 list(JOIN pipelines ",\n" entries)
-file(WRITE "${PIPELINE_SCRIPT}"
+string(CONCAT script
     "{\n  \"libraries\": {\"paths\": [{\"label\": \"MetalRobo\", \"path\": \"./MetalRobo.metallib\"}]},\n"
     "  \"pipelines\": {\"compute_pipelines\": [\n${entries}\n  ]}\n}\n")
+file(CONFIGURE OUTPUT "${PIPELINE_SCRIPT}" CONTENT "${script}" @ONLY)

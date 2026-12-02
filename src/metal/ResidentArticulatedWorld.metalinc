@@ -65,6 +65,13 @@ struct ResidentScratch {
     float driveEffort[kResidentDofs];
     float preSubstepVelocity[kResidentDofs];
     float inverse[kResidentDofs][kResidentDofs];
+    float savedFactor[kResidentDofs][kResidentDofs];
+    float savedBias[kResidentDofs], savedQ[kResidentDofs], savedV[kResidentDofs];
+    uint inverseCurrent;
+    // Reference pose for bounding free-body motion while reusing a point response.
+    ResidentPose contactFreePose[kResidentFree];
+    uint operatorComponent[kResidentContacts];
+    float3 operatorPoint[kResidentContacts];
     ResidentHit hits[kResidentContacts];
     // A resting support patch is reusable only while its free body's pose
     // stays exactly unchanged and its plane is immovable.
@@ -168,12 +175,8 @@ ResidentPose residentBodyPose(
     return pose;
 }
 
-void residentArticulationDynamics(
-    constant MRResidentProgramGPU& program,
-    threadgroup ResidentScratch& scratch,
-    ResidentPose pose,
-    uint lane
-) {
+void residentArticulationDynamics(constant MRResidentProgramGPU &program, threadgroup ResidentScratch &scratch,
+                                  ResidentPose pose, uint lane, bool reuse) {
     const bool bodyLane = lane < program.sizes.x;
     const uint index = min(lane, kResidentBodies - 1u);
     constant MRResidentBodyGPU& body = program.bodies[index];
@@ -207,7 +210,8 @@ void residentArticulationDynamics(
     // adjacent path segments adds their twists and their cross term.
     ResidentMotion twist = contribution;
     ResidentMotion bias = {};
-    uint cursor = articulated && parent != index ? parent : lane;
+    if (!reuse) {
+        uint cursor = articulated && parent != index ? parent : lane;
     #pragma clang loop unroll(full)
     for (uint level = 0; level < 4; ++level) {
         const ResidentMotion ancestor = residentShuffle(twist, cursor);
@@ -219,9 +223,9 @@ void residentArticulationDynamics(
         }
         cursor = next == cursor ? lane : next;
     }
-
+    }
     if (bodyLane) {
-        if (articulated) {
+        if (articulated && !reuse) {
             const float mass = body.massAndDamping.x;
             const float3x3 inertia = residentWorldInertia(residentRotation(pose.rotation), body.inertia);
             const float3 centerSpeed = twist.linear + cross(twist.angular, pose.position);
@@ -329,6 +333,9 @@ void residentMassRow(
             row[lane] += dt * (dof.drive.y + dt * dof.drive.x);
         }
         const float bias = dot(screw.angular, wrench.angular) + dot(screw.linear, wrench.linear);
+        scratch.savedBias[lane] = bias;
+        scratch.savedQ[lane] = scratch.q[lane];
+        scratch.savedV[lane] = scratch.velocity[lane];
         const float velocity = scratch.velocity[lane];
         const float effort = residentImplicitEffort(dof, scratch.targets[lane], scratch.q[lane], velocity, dt);
         scratch.rhs[lane] = dt * (effort - bias);
@@ -477,6 +484,95 @@ WorldShape residentShape(
     return out;
 }
 
+// A SIMD group evaluates the fifteen separating axes and sixteen vertices of one box pair.
+struct ResidentBoxPatch {
+    float3 normal;
+    float nearB, farA;
+    uint axis, vertices, count;
+};
+
+void residentBoxManifold(thread ResidentBoxPatch &patch, WorldShape a, WorldShape b, uint owner, uint lane) {
+    a.center = simd_shuffle(a.center, ushort(owner));
+    b.center = simd_shuffle(b.center, ushort(owner));
+    a.halfExtents = simd_shuffle(a.halfExtents, ushort(owner));
+    b.halfExtents = simd_shuffle(b.halfExtents, ushort(owner));
+    a.rotation = simd_shuffle(a.rotation, ushort(owner));
+    b.rotation = simd_shuffle(b.rotation, ushort(owner));
+    const uint shapeA = simd_shuffle(a.index, ushort(owner)), shapeB = simd_shuffle(b.index, ushort(owner));
+    const float distance = simd_shuffle(a.contactOffset + b.contactOffset, ushort(owner));
+    const float3x3 A = residentRotation(a.rotation), B = residentRotation(b.rotation);
+    float3 axis = lane < 3u   ? A[lane % 3u]
+                  : lane < 6u ? B[lane % 3u]
+                              : cross(A[min((lane - 6u) / 3u, 2u)], B[lane % 3u]);
+    float axisLengthSquared = dot(axis, axis);
+    bool active = lane < 6u || (lane < 15u && axisLengthSquared > 1e-12f);
+    const uint feature = simd_prefix_exclusive_sum(uint(active));
+    if (lane >= 6u && active)
+        axis *= rsqrt(axisLengthSquared);
+    const float projection = dot(b.center - a.center, axis);
+    const float separation = active ? abs(projection) - boxBasisProjectionRadius(A, a.halfExtents, axis) -
+                                          boxBasisProjectionRadius(B, b.halfExtents, axis)
+                                    : -INFINITY;
+    const float largest = simd_max(separation);
+    if (largest > distance)
+        return;
+    const float tolerance = 1e-7f * (1.0f + abs(largest));
+    const uint candidateAxes = simd_or(active && separation >= largest - tolerance * 2.0f ? 1u << lane : 0u);
+    uint best = ctz(candidateAxes);
+    float bestSeparation = simd_shuffle(separation, ushort(best));
+    for (uint bits = candidateAxes & (candidateAxes - 1u); bits; bits &= bits - 1u) {
+        uint candidate = ctz(bits);
+        float separationAtPoint = simd_shuffle(separation, ushort(candidate));
+        if (separationAtPoint >
+            bestSeparation + 1e-7f * (1.0f + max(abs(separationAtPoint), abs(bestSeparation)))) {
+            best = candidate;
+            bestSeparation = separationAtPoint;
+        }
+    }
+    float3 normal = simd_shuffle(axis, ushort(best));
+    const float proj = simd_shuffle(projection, ushort(best));
+    if (proj < 0 || (proj == 0 && dot(normal, coincidentNormal(shapeA, shapeB)) < 0))
+        normal = -normal;
+    const uint bestAxis = simd_shuffle(feature, ushort(best));
+    const float nearB = dot(b.center, normal) - boxBasisProjectionRadius(B, b.halfExtents, normal);
+    const float farA = dot(a.center, normal) + boxBasisProjectionRadius(A, a.halfExtents, normal);
+    bool fromA = lane < 8u;
+    float3 point = fromA ? boxVertex(a, lane & 7u) : boxVertex(b, lane & 7u);
+    float separationAtPoint = fromA ? nearB - dot(point, normal) : dot(point, normal) - farA;
+    bool accepted =
+        lane < 16u && separationAtPoint <= distance &&
+        (fromA ? pointInsideInflatedBox(point, b, distance) : pointInsideInflatedBox(point, a, distance));
+    const uint vertices = simd_or(accepted ? 1u << lane : 0u);
+    if (lane == owner)
+        patch = {normal, nearB, farA, bestAxis, vertices, max(1u, min(8u, popcount(vertices)))};
+}
+
+MRRawContactGPU residentBoxWitness(WorldShape a, WorldShape b, ResidentBoxPatch patch, uint corner) {
+    float3 pointA, pointB;
+    float separationAtPoint;
+    uint featureA, featureB;
+    if (corner >= 16u) {
+        pointA = boxSupport(a, patch.normal);
+        pointB = boxSupport(b, -patch.normal);
+        separationAtPoint = dot(pointB - pointA, patch.normal);
+        featureA = featureB = 256u + patch.axis;
+    } else if (corner < 8u) {
+        pointA = boxVertex(a, corner);
+        separationAtPoint = patch.nearB - dot(pointA, patch.normal);
+        pointB = pointA + patch.normal * separationAtPoint;
+        featureA = corner;
+        featureB = 128u + patch.axis;
+    } else {
+        pointB = boxVertex(b, corner - 8u);
+        separationAtPoint = dot(pointB, patch.normal) - patch.farA;
+        pointA = pointB - patch.normal * separationAtPoint;
+        featureA = 128u + patch.axis;
+        featureB = corner - 8u;
+    }
+    return makeContact(patch.normal, separationAtPoint, pointA, pointB, featureKey(MR_SHAPE_BOX, featureA),
+                       featureKey(MR_SHAPE_BOX, featureB));
+}
+
 __attribute__((noinline))
 uint residentFindStripe(
     constant MRResidentProgramGPU& program,
@@ -484,6 +580,9 @@ uint residentFindStripe(
     threadgroup ResidentHit* hits,
     uint index
 ) {
+    WorldShape boxA = {}, boxB = {};
+    bool boxPair = false;
+    ResidentBoxPatch patch = {};
     ContactBatch batch;
     batch.count = 0;
     const uint remembered = index == scratch.restingPair[0] ? 0u :
@@ -494,35 +593,48 @@ uint residentFindStripe(
         for (uint i = 0u; i < 4u; ++i) batch.contacts[i] = scratch.restingHits[remembered][i];
     } else if (index < program.sizes.z) {
         constant MRResidentPairGPU& pair = program.pairs[index];
-        constant MRShapeGPU& aSource = program.shapes[pair.geometry.x];
-        constant MRShapeGPU& bSource = program.shapes[pair.geometry.y];
-        const ResidentPose poseA = scratch.pose[aSource.bodyIndex];
-        const ResidentPose poseB = scratch.pose[bSource.bodyIndex];
-        const float3 centerA = poseA.position +
-            quaternionRotate(poseA.rotation, aSource.localPosition.xyz);
-        const float3 centerB = poseB.position +
-            quaternionRotate(poseB.rotation, bSource.localPosition.xyz);
-        const float range = aSource.contactRestAndBoundingRadius.z +
-            bSource.contactRestAndBoundingRadius.z +
-            aSource.contactRestAndBoundingRadius.x +
-            bSource.contactRestAndBoundingRadius.x +
-            (max(maximumAbsoluteComponent(centerA), maximumAbsoluteComponent(centerB)) + 1.0f) *
-                (4.0f * MR_COLLISION_QUERY_RELATIVE_PAD);
-        if (aSource.shapeType == MR_SHAPE_PLANE || bSource.shapeType == MR_SHAPE_PLANE ||
+        constant MRShapeGPU &sourceA = program.shapes[pair.geometry.x];
+        constant MRShapeGPU &sourceB = program.shapes[pair.geometry.y];
+        const ResidentPose poseA = scratch.pose[sourceA.bodyIndex];
+        const ResidentPose poseB = scratch.pose[sourceB.bodyIndex];
+        const float3 centerA = poseA.position + quaternionRotate(poseA.rotation, sourceA.localPosition.xyz);
+        const float3 centerB = poseB.position + quaternionRotate(poseB.rotation, sourceB.localPosition.xyz);
+        const float range = sourceA.contactRestAndBoundingRadius.z + sourceB.contactRestAndBoundingRadius.z +
+                            sourceA.contactRestAndBoundingRadius.x + sourceB.contactRestAndBoundingRadius.x +
+                            (max(maximumAbsoluteComponent(centerA), maximumAbsoluteComponent(centerB)) + 1.0f) *
+                                (4.0f * MR_COLLISION_QUERY_RELATIVE_PAD);
+        if (sourceA.shapeType == MR_SHAPE_PLANE || sourceB.shapeType == MR_SHAPE_PLANE ||
             all(abs(centerA - centerB) <= range)) {
             const WorldShape a = residentShape(program, pair.geometry.x, poseA, centerA);
             const WorldShape b = residentShape(program, pair.geometry.y, poseB, centerB);
             if (a.type == MR_SHAPE_PLANE || b.type == MR_SHAPE_PLANE ||
                 (all(a.lower <= b.upper) && all(b.lower <= a.upper))) {
-                batch = generateContacts(a.index, b.index, pair.geometry.z, a, b);
+                if (pair.geometry.z == kPairBoxBox) {
+                    boxPair = true;
+                    boxA = a;
+                    boxB = b;
+                } else
+                    batch = generateContacts(a.index, b.index, pair.geometry.z, a, b);
             }
         }
     }
-    const uint offset = simd_prefix_exclusive_sum(batch.count);
-    const uint count = simd_sum(batch.count);
+    const uint lane = index % 32u;
+    for (uint mask = simd_or(boxPair ? 1u << lane : 0u); mask; mask &= mask - 1u) {
+        residentBoxManifold(patch, boxA, boxB, ctz(mask), lane);
+    }
+    const uint size = boxPair ? patch.count : batch.count;
+    const uint offset = simd_prefix_exclusive_sum(size), count = simd_sum(size);
     if (count <= kResidentContacts) {
-        for (uint i = 0; i < batch.count; ++i) {
-            hits[offset + i] = {batch.contacts[i], index};
+        if (boxPair) {
+            uint vertices = patch.vertices;
+            for (uint i = 0; i < size; ++i) {
+                const uint corner = vertices ? ctz(vertices) : 16u;
+                vertices &= vertices - 1u;
+                hits[offset + i] = {residentBoxWitness(boxA, boxB, patch, corner), index};
+            }
+        } else {
+            for (uint i = 0; i < size; ++i)
+                hits[offset + i] = {batch.contacts[i], index};
         }
     }
     return count;
@@ -631,6 +743,33 @@ void residentBuildContactOperator(
     const float3 normal = hit.raw.normalAndSeparation.xyz;
     const float3x3 basis = residentBasis(normal);
     const float3x3 toBasis = transpose(basis);
+    // The narrowphase still runs at every substep. Reuse a response only for the same
+    // feature and island, near its original point and orientation, with the same factor.
+    const float3 currentPoint = 0.5f * (pointA + pointB);
+    const uint4 currentKey =
+        uint4(hit.pair, hit.raw.featureAndFlags[0], hit.raw.featureAndFlags[1], hit.raw.featureAndFlags[2]);
+    if (lane < previousCount && scratch.operatorComponent[lane] == component &&
+        all(scratch.warm[warmRead][lane].key == currentKey)) {
+        const float3 delta = currentPoint - scratch.operatorPoint[lane];
+        threadgroup ResidentContact &contact = scratch.contact[lane];
+        const float3 directionDelta = contact.basis[0] - normal;
+        if (dot(delta, delta) < 2.5e-07f && dot(directionDelta, directionDelta) < 1.0e-6f) {
+            const float dt = program.gravityAndTimestep.w;
+            const float sep = hit.raw.normalAndSeparation.w - pair.response.z;
+            const float recovery = (ancestorsA | ancestorsB) != 0u ? 2.0f : 9.0f;
+            contact.bias =
+                -max(sep, 0.0f) / dt +
+                min(-min(sep + program.stabilization.x, 0.0f) / (recovery * dt), program.stabilization.y);
+            contact.point = currentPoint;
+            float3 impulse = transpose(contact.basis) * scratch.warm[warmRead][lane].impulse;
+            impulse.x = max(impulse.x, 0.0f);
+            impulse.yz *= min(1.0f, contact.friction * impulse.x / max(length(impulse.yz), 1.0e-12f));
+            scratch.lambda[lane] = impulse;
+            return;
+        }
+    }
+    scratch.operatorComponent[lane] = component;
+    scratch.operatorPoint[lane] = currentPoint;
     float3 jacobian[kResidentDofs];
     float3 diagonal = 0.0f;
     float tangentCoupling = 0.0f;
@@ -903,6 +1042,7 @@ bool residentRestingBoxSupport(
 
     if (lane >= base && lane < base + 6u) scratch.velocity[lane] = 0.0f;
     if (ownsContact) {
+        scratch.operatorComponent[lane] = 0u;
         const float3x3 basis = residentBasis(normal);
         const float3 impulse = -sign * (0.25f * body.massAndDamping.x) * velocity;
         const float3 lambda = transpose(basis) * impulse;
@@ -992,19 +1132,43 @@ void residentStoreFrame(
     }
 }
 
-uint residentSubstep(
-    constant MRResidentProgramGPU& program,
-    threadgroup ResidentScratch& scratch,
-    threadgroup ResidentHit* upperHits,
-    threadgroup uint* stripeCounts,
-    threadgroup uint& stepStatus,
-    threadgroup uint* islandStatus,
-    thread uint& count,
-    thread uint& warm,
-    thread ResidentHit& hit,
-    uint lane,
-    uint wave
-) {
+void loadResidentInertia(device const MRResidentWarmStateGPU &state, threadgroup ResidentScratch &scratch,
+                         uint lane) {
+    if (lane == 0u)
+        scratch.inverseCurrent = state.counts.z;
+    if (lane >= kResidentDofs)
+        return;
+    scratch.savedQ[lane] = state.inertiaQ[lane];
+    scratch.savedV[lane] = state.inertiaV[lane];
+    scratch.savedBias[lane] = state.bias[lane];
+    for (uint j = 0; j < kResidentDofs; ++j) {
+        scratch.savedFactor[lane][j] = state.factor[lane][j];
+        if (state.counts.z)
+            scratch.inverse[lane][j] = state.inverse[lane][j];
+    }
+}
+
+void storeResidentInertia(device MRResidentWarmStateGPU &state, threadgroup const ResidentScratch &scratch,
+                          uint phase, uint count, uint dofs, uint lane) {
+    if (lane == 0u)
+        state.counts = uint4(count, phase, scratch.inverseCurrent, 0u);
+    if (!phase || lane >= kResidentDofs)
+        return;
+    state.inertiaQ[lane] = lane < dofs ? scratch.savedQ[lane] : 0.0f;
+    state.inertiaV[lane] = lane < dofs ? scratch.savedV[lane] : 0.0f;
+    state.bias[lane] = lane < dofs ? scratch.savedBias[lane] : 0.0f;
+    for (uint j = 0; j < kResidentDofs; ++j) {
+        state.factor[lane][j] = scratch.savedFactor[lane][j];
+        if (scratch.inverseCurrent)
+            state.inverse[lane][j] = scratch.inverse[lane][j];
+    }
+}
+
+uint residentSubstep(constant MRResidentProgramGPU &program, threadgroup ResidentScratch &scratch,
+                     threadgroup ResidentHit *upperHits, threadgroup uint *stripeCounts,
+                     threadgroup uint &stepStatus, threadgroup uint *islandStatus, thread uint &count,
+                     thread uint &warm, thread ResidentHit &hit, uint lane, uint wave, bool firstSubstep,
+                     bool canReuseFactor) {
     // Collision needs the poses only. Release its waves before wave zero
     // builds twists, inertial terms and the shared articulation factor.
     ResidentPose pose;
@@ -1016,10 +1180,60 @@ uint residentSubstep(
     float factor[kResidentDofs];
     float freeVelocity = 0.0f;
     if (wave == 0u) {
-        residentArticulationDynamics(program, scratch, pose, lane);
+        bool withinBound = true;
+        if (lane < program.sizes.y) {
+            const uint joint = program.dofs[lane].topology.x;
+            const bool slide = program.joints[joint].topology.z == MR_JOINT_PRISMATIC;
+            const float positionLimit = slide ? 0.002f : 0.02f;
+            const float velocityLimit = slide ? 0.05f : 0.25f;
+            if (canReuseFactor) {
+                withinBound = abs(scratch.q[lane] - scratch.savedQ[lane]) <= positionLimit &&
+                              abs(scratch.velocity[lane] - scratch.savedV[lane]) <= velocityLimit;
+            }
+        }
+        const bool reuse = canReuseFactor && simd_all(withinBound);
+        bool movedFreeBody = false;
+        if (!firstSubstep && lane < program.sizes.w) {
+            const ResidentPose pose = scratch.freePose[lane];
+            const ResidentPose origin = scratch.contactFreePose[lane];
+            const float3 offset = pose.position - origin.position;
+            const float4 turn =
+                pose.rotation - copysign(1.0f, dot(pose.rotation, origin.rotation)) * origin.rotation;
+            movedFreeBody = dot(offset, offset) > 2.5e-7f || dot(turn, turn) > 2.5e-7f;
+        }
+        if (firstSubstep || simd_any(movedFreeBody)) {
+            if (lane < kResidentContacts)
+                scratch.operatorComponent[lane] = 0u;
+            if (lane < program.sizes.w)
+                scratch.contactFreePose[lane] = scratch.freePose[lane];
+        }
+        residentArticulationDynamics(program, scratch, pose, lane, reuse);
         simdgroup_barrier(mem_flags::mem_threadgroup);
-        residentMassRow(program, scratch, lane, factor);
-        const bool valid = residentFactor(factor, lane);
+        bool valid = true;
+        if (!reuse) {
+            residentMassRow(program, scratch, lane, factor);
+            valid = residentFactor(factor, lane);
+            if (lane < kResidentDofs)
+                for (uint i = 0; i < kResidentDofs; ++i)
+                    scratch.savedFactor[lane][i] = factor[i];
+            if (lane == 0u) {
+                scratch.inverseCurrent = 0u;
+            }
+            if (lane < kResidentContacts)
+                scratch.operatorComponent[lane] = 0u;
+        } else {
+            if (lane < kResidentDofs)
+                for (uint i = 0; i < kResidentDofs; ++i)
+                    factor[i] = scratch.savedFactor[lane][i];
+            if (lane < program.sizes.y) {
+                const float dt = program.gravityAndTimestep.w, v = scratch.velocity[lane];
+                const float effort =
+                    residentImplicitEffort(program.dofs[lane], scratch.targets[lane], scratch.q[lane], v, dt);
+                scratch.rhs[lane] = dt * (effort - scratch.savedBias[lane]);
+                scratch.driveEffort[lane] = effort;
+                scratch.preSubstepVelocity[lane] = v;
+            }
+        }
         freeVelocity = residentInitialVelocity(program, scratch, lane);
         simdgroup_barrier(mem_flags::mem_threadgroup);
         if (lane >= kResidentDofs && lane < kResidentVelocity) {
@@ -1045,7 +1259,18 @@ uint residentSubstep(
     if (wave == 0u) {
         const bool touchesArm = simd_any((contactNodes & 1u) != 0u);
         if (touchesArm) {
-            residentInertiaAction(scratch, factor, freeVelocity, lane);
+            if (scratch.inverseCurrent) {
+                if (lane < kResidentDofs) {
+                    float dv = 0.0f;
+                    for (uint i = 0; i < kResidentDofs; ++i)
+                        dv = fma(scratch.inverse[lane][i], scratch.rhs[i], dv);
+                    scratch.velocity[lane] = freeVelocity + dv;
+                }
+            } else {
+                residentInertiaAction(scratch, factor, freeVelocity, lane);
+                if (lane == 0u)
+                    scratch.inverseCurrent = 1u;
+            }
         } else {
             residentApplyFreeImpulse(scratch, factor, freeVelocity, lane);
         }
@@ -1124,9 +1349,9 @@ kernel void mr_resident_articulated_rollout(
         for (uint substep = 0; substep < program.schedule.y; ++substep) {
             ResidentHit hit;
             const uint status = residentSubstep(
-                program, scratch, upperHits, stripeCounts, stepStatus, islandStatus,
-                count, warm, hit, lane, wave
-            );
+                program, scratch, upperHits, stripeCounts, stepStatus, islandStatus, count, warm, hit, lane,
+                wave, substep == 0u,
+                program.schedule.w > 1u && (substep != 0u || tick % max(program.schedule.w, 1u) != 0u));
             if (status != MR_STEP_SUCCESS) {
                 if (wave == 0u && lane == 0u) frames[tick].result = uint4(status, count, substep, tick);
                 return;
@@ -1183,6 +1408,9 @@ void residentControl(
     uint lane,
     uint wave
 ) {
+    const uint phase = reset ? 0u : persistent.counts.y;
+    if (phase != 0u && wave == 0u)
+        loadResidentInertia(persistent, scratch, lane);
     uint count = reset ? 0u : persistent.counts.x;
     uint warm = 0u;
     if (wave == 0u) {
@@ -1212,10 +1440,9 @@ void residentControl(
     threadgroup_barrier(mem_flags::mem_threadgroup);
     ResidentHit hit;
     for (uint substep = 0; substep < program.schedule.y; ++substep) {
-        const uint code = residentSubstep(
-            program, scratch, upperHits, stripeCounts, factorStatus, islandStatus,
-            count, warm, hit, lane, wave
-        );
+        const uint code = residentSubstep(program, scratch, upperHits, stripeCounts, factorStatus, islandStatus,
+                                          count, warm, hit, lane, wave, substep == 0u,
+                                          program.schedule.w > 1u && (substep != 0u || phase != 0u));
         if (code != MR_STEP_SUCCESS) {
             if (wave == 0u && lane == 0u) {
                 if (reset) persistent.counts = uint4(0u);
@@ -1232,11 +1459,12 @@ void residentControl(
         }
     }
     if (wave != 0u) return;
+    storeResidentInertia(persistent, scratch, (phase + 1u) % max(program.schedule.w, 1u), count,
+                         program.sizes.y, lane);
     const uint pairIndex = lane < count ? hit.pair : MR_INVALID_INDEX;
     const uint pairsLower = simd_or(pairIndex < 32u ? (1u << pairIndex) : 0u);
     const uint pairsUpper = simd_or(pairIndex >= 32u && pairIndex < 64u ? (1u << (pairIndex - 32u)) : 0u);
     if (lane == 0u) {
-        persistent.counts = uint4(count, 0u, 0u, 0u);
         status.successfulSubsteps = program.schedule.y;
         contactStatus.physicsSubstep = program.schedule.y - 1u;
         contactStatus.requiredPairs = program.sizes.z;

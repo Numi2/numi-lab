@@ -60,7 +60,7 @@ typedef struct MR_ALIGN16 MRResidentPairGPU {
 typedef struct MR_ALIGN16 MRResidentProgramGPU {
     // Body count, DoF count, pair count, number of free bodies.
     mr_uint4 sizes;
-    // Control count, substeps, cone sweeps, reserved.
+    // Control count, substeps, cone sweeps, maximum controls between full inertia evaluations.
     mr_uint4 schedule;
     // xyz gravity, w substep seconds.
     mr_float4 gravityAndTimestep;
@@ -112,6 +112,12 @@ typedef struct MR_ALIGN16 MRResidentWarmPointGPU {
 typedef struct MR_ALIGN16 MRResidentWarmStateGPU {
     mr_uint4 counts;
     MRResidentWarmPointGPU points[MR_RESIDENT_CONTACT_CAPACITY];
+    // The same continuation accompanies a single control or a batched Metal submission.
+    float inertiaQ[MR_RESIDENT_DOF_CAPACITY];
+    float inertiaV[MR_RESIDENT_DOF_CAPACITY];
+    float bias[MR_RESIDENT_DOF_CAPACITY];
+    float factor[MR_RESIDENT_DOF_CAPACITY][MR_RESIDENT_DOF_CAPACITY];
+    float inverse[MR_RESIDENT_DOF_CAPACITY][MR_RESIDENT_DOF_CAPACITY];
 } MRResidentWarmStateGPU;
 
 #define MR_RESIDENT_TASK_OBSERVATION_CAPACITY 64u
