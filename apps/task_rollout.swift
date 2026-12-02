@@ -3812,6 +3812,7 @@ private enum TaskRolloutMain {
             .map { URL(fileURLWithPath: $0) } : nil
         let bundleDefault = resources != nil && (rawArguments.count == 1 || bundleCheck)
         do {
+            if try NumiReplay.runCommand(Array(rawArguments.dropFirst())) { return }
             if bundleDefault, let resources {
                 let standard = ProcessInfo.processInfo.environment["NUMI_MAC_RENDER_720P"] == "1"
                 rawArguments = [rawArguments[0], "--window-default",

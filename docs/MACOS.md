@@ -85,11 +85,32 @@ the supported revision and the headless comparison commands.
 
 ## Replay a failure
 
-Open a project that contains a recorded run and choose **Simulation →
-Replay Recorded Failure**. The timeline shows the event marker. Drag the
-slider to inspect any accepted control, then choose **Replay** to run from
-the recorded reset and pause at that control. **Preview Branch** changes
-one actuator command after the selected control. Resume to see its effect.
+Open a robot project and choose **Simulation → Record Authored Run**. Give
+the recording a name and mark a control. The app runs the project's authored
+action clip once from reset and stores the accepted trace in the project.
+Panda recordings include cube contact forces and last-substep drive terms.
+
+Choose **Simulation → Open or Verify Replay** to inspect a stored run.
+Drag the timeline slider to an accepted control and choose **Replay** to
+reconstruct and pause there. **Verify** reruns the clip and reports the
+first differing trace and control, or the count and first control of
+portable Panda reward rounding. **Branch** applies a single constant
+actuator command after the selected control. Choose **Save Branch** to
+verify the prefix and store the result, or **Preview Only** to try it in
+the viewer. **File → Export Robot Project** shares the model and its
+recorded runs and branches in one package.
+
+The same commands are available from the app executable:
+
+```sh
+numi="/Applications/Numi Lab.app/Contents/MacOS/metalrobo_task_rollout"
+"$numi" --record-replay "My Robot.numiproject" "Baseline"
+"$numi" --verify-replay "My Robot.numiproject" RUN_ID
+"$numi" --branch-replay "My Robot.numiproject" RUN_ID 15 1 0.2
+```
+
+The first command prints the run ID. Branch actuator numbers are one-based.
+Use `--strict` with `--verify-replay` to require identical raw rewards.
 
 Python's `metalrobo.replay` module records, verifies, and saves branches inside
 the same project. A recorded run binds the action clip and physics packs to

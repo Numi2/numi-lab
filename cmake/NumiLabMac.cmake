@@ -1,6 +1,6 @@
 set(numi_mac_resources "${CMAKE_CURRENT_BINARY_DIR}/generated/numi-mac")
 set(numi_mac_contents "Numi Lab.app/Contents")
-set(NUMI_MAC_BUILD_NUMBER "9" CACHE STRING "Numi Lab Mac app build number")
+set(NUMI_MAC_BUILD_NUMBER "10" CACHE STRING "Numi Lab Mac app build number")
 configure_file(packaging/macos/Info.plist.in "${numi_mac_resources}/Info.plist" @ONLY)
 
 option(NUMI_MAC_AOT_PIPELINES "Include precompiled Metal pipelines in Numi Lab.app" ON)
@@ -26,10 +26,10 @@ if(NUMI_MAC_AOT_PIPELINES)
     add_custom_target(numi_lab_macos_pipeline_inputs DEPENDS
         metalrobo_numi_mac_bake_pipelines "${METALROBO_METALLIB}" "${numi_mac_pipeline_script}")
 
-    # Precompile the base GPU architecture in each generation. The retained IR
+    # Precompile base GPU slices and the M4 Pro slice. The retained IR
     # covers GPU models that need a different slice or an updated OS compiler.
     set(NUMI_MAC_GPU_ARCHITECTURES
-        "applegpu_g13g;applegpu_g14g;applegpu_g15g;applegpu_g16g;applegpu_g17g"
+        "applegpu_g13g;applegpu_g14g;applegpu_g15g;applegpu_g16g;applegpu_g16s;applegpu_g17g"
         CACHE STRING "GPU architectures to precompile for the Numi Lab Mac app")
     string(SHA256 numi_mac_gpu_hash "${NUMI_MAC_GPU_ARCHITECTURES}")
     string(SUBSTRING "${numi_mac_gpu_hash}" 0 12 numi_mac_gpu_key)

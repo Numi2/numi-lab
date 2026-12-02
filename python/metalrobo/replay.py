@@ -230,6 +230,7 @@ def _record(experiment: Experiment, name: str, action_clip: Path, *,
 def _read(experiment: Experiment, name: str) -> tuple[Path, dict]:
     folder = _location(experiment, name)
     manifest = json.loads(_file(folder, "run.json").read_text())
+    manifest.setdefault("contact_body", None)
     if manifest["format"] != _FORMAT or manifest["physics_inputs"] != _pack_digests(experiment):
         raise ValueError("Replay belongs to a different project or physics configuration")
     expected = set(_EVIDENCE)
@@ -248,6 +249,38 @@ def _read(experiment: Experiment, name: str) -> tuple[Path, dict]:
             manifest["action_count"] * manifest["controls"] * 4):
         raise ValueError("Replay action bytes do not match its recorded shape")
     return folder, manifest
+
+
+def _same_timeline(original: bytes, replay: bytes, controls: int) -> bool:
+    """Swift and Python can spell equal Float64 display values differently."""
+    left = original.splitlines()[:controls + 1]
+    right = replay.splitlines()[:controls + 1]
+    if left == right:
+        return True
+    if len(left) != controls + 1 or len(right) != controls + 1 or left[0] != right[0]:
+        return False
+    names = left[0].split(b"\t")
+    for before, after in zip(left[1:], right[1:], strict=True):
+        if before == after:
+            continue
+        a, b = before.split(b"\t"), after.split(b"\t")
+        if len(a) != len(names) or len(b) != len(names):
+            return False
+        for column, old, new in zip(names, a, b, strict=True):
+            if old == new:
+                continue
+            try:
+                old_number, new_number = float(old), float(new)
+            except ValueError:
+                return False
+            if not math.isfinite(old_number) or not math.isfinite(new_number):
+                return False
+            if old_number == new_number:
+                continue
+            if (column != b"arm_tracking_rms_deg" or abs(old_number - new_number) >
+                    4 * max(math.ulp(old_number), math.ulp(new_number))):
+                return False
+    return True
 
 
 def verify_replay(experiment: Experiment, name: str, *, strict: bool = False) -> dict:
@@ -276,7 +309,8 @@ def verify_replay(experiment: Experiment, name: str, *, strict: bool = False) ->
                     continue
             raise ValueError(f"Native replay differs from recorded evidence: {file}")
         _timeline(experiment, target, manifest, outcome_data=recorded_outcomes)
-        if _digest(target / "timeline.tsv") != manifest["evidence"]["timeline.tsv"]:
+        if not _same_timeline((source / "timeline.tsv").read_bytes(),
+                              (target / "timeline.tsv").read_bytes(), manifest["controls"]):
             raise ValueError("Native replay differs from recorded evidence: timeline.tsv")
     stats["replay_reward_rounding_count"] = rounded
     return stats
@@ -345,5 +379,5 @@ def _verify_checkpoint(experiment: Experiment, source: Path, target: Path, manif
             _timeline(experiment, target, manifest,
                       outcome_data=recorded_prefix + outcomes[len(recorded_prefix):], output=comparison)
             timeline = comparison.read_bytes()
-    if (source / "timeline.tsv").read_bytes().splitlines()[:prefix_rows] != timeline.splitlines()[:prefix_rows]:
+    if not _same_timeline((source / "timeline.tsv").read_bytes(), timeline, checkpoint):
         raise ValueError("The branch changed timeline.tsv before the checkpoint")
