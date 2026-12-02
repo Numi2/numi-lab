@@ -79,8 +79,13 @@ models without a colliding ground.
 
 The Apple silicon app also opens the stock MuJoCo Menagerie UR5e arm and its
 floor scene in Finder or **File → Open Model or Project**. This path uses
-MuJoCo 4.0.1 to resolve the MJCF during import. Numi executes the compiled
-world on Metal. Position servo commands preserve their authored ranges, units,
+MuJoCo 4.0.1 to resolve the MJCF during import. In build 16, a single
+supported fixed-base, six-hinge servo arm runs on Numi's double-precision
+Apple silicon CPU solver. It uses articulated inertia, saturated drives,
+joint limits, capsule and cylinder contacts, and coupled friction pyramids.
+The Metal viewer consumes the accepted poses. Multiple environments,
+unsupported mechanisms, forced Metal runs and existing Metal replays use the
+Metal task graph. Position servo commands preserve their authored ranges, units,
 home pose and torque caps. The replay timeline shows the fraction of the
 torque limit reached by the most heavily loaded drive. The project retains
 original XML, meshes and the supplied model license in `source/authored`.

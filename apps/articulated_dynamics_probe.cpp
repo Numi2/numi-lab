@@ -406,6 +406,17 @@ int main() {
             makePendulumModel(pendulumLength);
         std::vector<double> pendulumQ{theta};
         std::vector<double> pendulumV{0.0};
+        // The desktop renderer consumes these poses for affine position servos.
+        auto servoModel = pendulumModel;
+        auto& servo = servoModel.dofs.front();
+        servo.flags |= MR_DOF_FLAG_ACTUATED | MR_DOF_FLAG_DRIVE | MR_DOF_FLAG_EFFORT_LIMIT | MR_DOF_FLAG_AFFINE_SERVO;
+        servo.limits.w = 28.0f;
+        servo.drive = f4(500.0, 100.0, 0.1, 0.0);
+        std::array<metalrobo::ArticulatedBodyKinematics, 2> passivePose, servoPose;
+        require(metalrobo::computeArticulatedBodyKinematics(pendulumModel, 0, pendulumQ, pendulumV, passivePose).succeeded() &&
+                metalrobo::computeArticulatedBodyKinematics(servoModel, 0, pendulumQ, pendulumV, servoPose).succeeded() &&
+                passivePose[1].centerOfMassPosition == servoPose[1].centerOfMassPosition &&
+                passivePose[1].orientation == servoPose[1].orientation, "affine servo visual body pose");
         std::vector<double> pendulumTau{appliedTorque};
         std::vector<double> pendulumAcceleration(1u, 0.0);
         metalrobo::ArticulatedDynamicsConfig pendulumConfig = config;

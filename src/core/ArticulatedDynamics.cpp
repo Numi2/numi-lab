@@ -498,11 +498,14 @@ bool zeroDofVector(const mr_float4 value) {
 bool validDofDynamicsParameters(
     const MRDofPropertiesGPU& dof,
     const bool root,
-    const mr_u32 jointType
+    const mr_u32 jointType,
+    const bool kinematicsOnly
 ) {
+    // Forward kinematics uses joint coordinates and axes independently of drive law.
+    const mr_u32 knownFlags = kKnownArticulatedDofFlags | (kinematicsOnly ? MR_DOF_FLAG_AFFINE_SERVO : 0u);
     if (!finite(dof.limits) || !finite(dof.drive) ||
         dof.reserved0 != 0u || dof.reserved1 != 0u ||
-        (dof.flags & ~kKnownArticulatedDofFlags) != 0u ||
+        (dof.flags & ~knownFlags) != 0u ||
         dof.drive.x < 0.0f || dof.drive.y < 0.0f ||
         dof.drive.z < 0.0f || dof.drive.w < 0.0f) {
         return false;
@@ -526,6 +529,7 @@ bool validDofDynamicsParameters(
     const bool driven =
         (dof.flags & MR_DOF_FLAG_DRIVE) != 0u;
     return
+        ((dof.flags & MR_DOF_FLAG_AFFINE_SERVO) == 0u || (driven && effortLimited)) &&
         (actuated || (!effortLimited && !driven)) &&
         (!driven || actuated) &&
         (driven ||
@@ -547,7 +551,8 @@ bool validDofDynamicsParameters(
 ArticulatedDynamicsStatus buildTopology(
     const EngineModel& model,
     const std::uint32_t articulationIndex,
-    Topology& topology
+    Topology& topology,
+    const bool kinematicsOnly
 ) {
     if (articulationIndex >= model.articulations.size()) {
         return ArticulatedDynamicsStatus::invalidModel;
@@ -609,7 +614,8 @@ ArticulatedDynamicsStatus buildTopology(
             !validDofDynamicsParameters(
                 dof,
                 true,
-                MR_JOINT_FREE
+                MR_JOINT_FREE,
+                kinematicsOnly
             )) {
             return ArticulatedDynamicsStatus::invalidModel;
         }
@@ -671,7 +677,8 @@ ArticulatedDynamicsStatus buildTopology(
                 !validDofDynamicsParameters(
                     dof,
                     false,
-                    joint.jointType
+                    joint.jointType,
+                    kinematicsOnly
                 )) {
                 return ArticulatedDynamicsStatus::invalidModel;
             }
@@ -1454,7 +1461,8 @@ ArticulatedDynamicsDiagnostics preflight(
     const std::span<const double> acceleration,
     const std::span<const ArticulatedBodyWrench> externalWrenches,
     const ArticulatedDynamicsConfig& config,
-    Topology& topology
+    Topology& topology,
+    const bool kinematicsOnly = false
 ) {
     ArticulatedDynamicsDiagnostics diagnostics =
         diagnosticsFor(articulationIndex);
@@ -1465,7 +1473,7 @@ ArticulatedDynamicsDiagnostics preflight(
         return diagnostics;
     }
     const ArticulatedDynamicsStatus topologyStatus =
-        buildTopology(model, articulationIndex, topology);
+        buildTopology(model, articulationIndex, topology, kinematicsOnly);
     if (topologyStatus != ArticulatedDynamicsStatus::success) {
         diagnostics.status = topologyStatus;
         return diagnostics;
@@ -1932,7 +1940,8 @@ ArticulatedDynamicsDiagnostics computeArticulatedBodyKinematics(
         {},
         {},
         config,
-        topology
+        topology,
+        true
     );
     if (!diagnostics.succeeded()) {
         return diagnostics;
