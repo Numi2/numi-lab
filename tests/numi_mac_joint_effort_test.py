@@ -213,12 +213,12 @@ def test(app):
             and record.read_bytes() == intact
         )
         tampered = json.loads(intact)
-        rows = base64.b64decode(tampered["result"]).decode().splitlines()
-        cells = rows[1].split(",")
+        result_rows = base64.b64decode(tampered["result"]).decode().splitlines()
+        cells = result_rows[1].split(",")
         cells[1] = str(float(cells[1]) + 1)
-        rows[1] = ",".join(cells)
+        result_rows[1] = ",".join(cells)
         tampered["result"] = base64.b64encode(
-            ("\n".join(rows) + "\n").encode()
+            ("\n".join(result_rows) + "\n").encode()
         ).decode()
         record.write_text(json.dumps(tampered))
         assert subprocess.run(
@@ -231,6 +231,65 @@ def test(app):
             [exe, "--joint-effort", project, states, output], stderr=subprocess.PIPE
         )
         assert failed.returncode and output.read_bytes() == previous
+
+        # Two massless connectors rotate/translate a massive off-axis tool.
+        # The effort workflow must run without its unrelated display or contact meshes.
+        robot = ET.fromstring("""<robot name="fixture">
+          <link name="base"><inertial><mass value="2"/><inertia ixx=".2" iyy=".2" izz=".2" ixy="0" ixz="0" iyz="0"/></inertial></link>
+          <link name="arm"><inertial><origin xyz=".15 .02 0"/><mass value="1"/><inertia ixx=".02" iyy=".03" izz=".04" ixy="0" ixz="0" iyz="0"/></inertial></link>
+          <link name="a"/><link name="b"/>
+          <link name="tool"><inertial><origin xyz=".12 .03 -.07" rpy=".02 -.1 .2"/><mass value=".9"/><inertia ixx=".05" iyy=".06" izz=".07" ixy=".006" ixz=".002" iyz="-.001"/></inertial><collision><geometry><mesh filename="missing.stl"/></geometry></collision></link>
+          <joint name="one" type="revolute"><parent link="base"/><child link="arm"/><axis xyz="0 1 0"/><limit lower="-2" upper="2" effort="50" velocity="2"/></joint>
+          <joint name="ab" type="fixed"><parent link="arm"/><child link="b"/><origin xyz=".1 -.2 .3" rpy=".3 -.6 .1"/></joint>
+          <joint name="ba" type="fixed"><parent link="b"/><child link="a"/><origin xyz=".3 -.15 0" rpy="-.3 .4 .1"/></joint>
+          <joint name="two" type="revolute"><parent link="a"/><child link="tool"/><origin xyz=".04 0 .2" rpy=".2 .1 .4"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="20" velocity="2"/></joint>
+        </robot>""")
+        urdf = root / "fixture.urdf"
+        urdf.write_bytes(ET.tostring(robot))
+        link = robot.find("link[@name='tool']")
+        link.remove(link.find("collision"))
+        model = mujoco.MjModel.from_xml_string(ET.tostring(robot, encoding="unicode"))
+        d = mujoco.MjData(model)
+        reference = []
+        for pos, velocity, acceleration in zip(q, v, a):
+            d.qpos[:], d.qvel[:] = pos, velocity
+            mujoco.mj_forward(model, d)
+            d.qacc[:] = acceleration
+            torque = np.zeros(2)
+            mujoco.mj_rne(model, d, 1, torque)
+            reference.append(torque)
+        states.write_bytes(original_states)
+        subprocess.run(
+            [exe, "--joint-effort", urdf, states, output, "--link-side"], check=True
+        )
+        np.testing.assert_allclose(
+            np.loadtxt(output, skiprows=1, delimiter=",")[:, 1:], reference, atol=2e-5
+        )
+        urdf_save = [exe, "--save-effort", urdf, states, record]
+        subprocess.run(urdf_save, check=True)
+        assert json.loads(record.read_bytes())["format"] == 4
+        schedule([0, 1, 0])
+        subprocess.run(
+            [*urdf_save, "--point-load", "tool", ".5", ".03", "0", "0"], check=True
+        )
+        support([0, 0.3, 0.7])
+        subprocess.run(
+            [*urdf_save, "--point-load", "tool", ".5", ".03", "0", "0"], check=True
+        )
+        urdf.unlink()
+        subprocess.run([exe, "--verify-effort", record], check=True)
+
+        # An isolated all-fixed cycle cannot disappear when collapsing connectors.
+        for name, parent in [("loop1", "loop2"), ("loop2", "loop1")]:
+            ET.SubElement(robot, "link", name=name)
+            joint = ET.SubElement(robot, "joint", name="to_" + name, type="fixed")
+            ET.SubElement(joint, "parent", link=parent)
+            ET.SubElement(joint, "child", link=name)
+        urdf.write_bytes(ET.tostring(robot))
+        states.write_bytes(original_states)
+        assert subprocess.run(
+            [exe, "--joint-effort", urdf, states, output], stderr=subprocess.PIPE
+        ).returncode
 
 
 if __name__ == "__main__":

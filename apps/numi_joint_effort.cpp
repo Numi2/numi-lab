@@ -1,9 +1,11 @@
 #include "metalrobo/ArticulatedDynamics.hpp"
 #include "metalrobo/WorldPack.hpp"
+#include "metalrobo/RobotDescriptionCooker.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -106,10 +108,23 @@ int numiJointEffort(int argc, const char *const *argv) {
         (fs::exists(output) && (fs::equivalent(output, input) || fs::equivalent(output, source))))
         throw std::invalid_argument("Choose a separate .csv output file.");
     MRWorldPack pack;
-    auto read = readWorldPack(source, pack);
-    if (!read.succeeded())
-        throw std::runtime_error(read.message);
-    const auto &model = pack.family.worldTemplate.engineModel;
+    auto &model = pack.family.worldTemplate.engineModel;
+    auto extension = source.extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (extension == ".urdf") {
+        if (fs::file_size(source) > 64u * 1024u * 1024u)
+            throw std::invalid_argument("URDF exceeds 64 MiB.");
+        RobotDescriptionCookOptions options;
+        options.prescribedMotionOnly = true;
+        auto read = cookRobotDescriptionFiles(source, {}, model, options);
+        if (!read.succeeded())
+            throw std::invalid_argument(read.message + " " + read.element);
+    } else {
+        auto read = readWorldPack(source, pack);
+        if (!read.succeeded())
+            throw std::runtime_error(read.message);
+    }
     if (model.articulations.size() != 1)
         throw std::invalid_argument("Expected one fixed-base articulation in the world.");
     const auto &art = model.articulations.front();

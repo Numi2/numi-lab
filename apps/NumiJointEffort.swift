@@ -54,8 +54,19 @@ struct JointEffortRecord: Codable {
     defer { try? FileManager.default.removeItem(at: folder) }
     return try body(folder)
   }
+  private static func payloadColumns(_ motion: Data) -> (scheduled: Bool, supported: Bool) {
+    let header = motion.prefix { $0 != 10 && $0 != 13 }
+    let columns = String(decoding: header, as: UTF8.self).split(separator: ",")
+    return (columns.contains("payload_attached"), columns.contains("payload_support_z_N"))
+  }
+  private var scheduled: Bool {
+    format == 4 ? Self.payloadColumns(states).scheduled : format == 2 || format == 3
+  }
+  private var supported: Bool {
+    format == 4 ? Self.payloadColumns(states).supported : format == 3
+  }
   private func checkInputs() throws {
-    guard (format == 1 || ((format == 2 || format == 3) && load != nil)), !world.isEmpty, world.count <= 64 << 20, !states.isEmpty,
+    guard (1...4).contains(format), (!scheduled || load != nil), (!supported || scheduled), !world.isEmpty, world.count <= 64 << 20, !states.isEmpty,
       states.count <= 8 << 20,
       (measurements?.count ?? 0) <= 8 << 20, result.count <= 8 << 20
     else { throw NetworkError("Unsupported effort record or table size.") }
@@ -67,7 +78,7 @@ struct JointEffortRecord: Codable {
       throw NetworkError("Use the installed Mac app to replay joint effort.")
     }
     return try temporary { dir in
-      let pack = dir.appending(path: "model.worldpack")
+      let pack = dir.appending(path: format == 4 ? "model.urdf" : "model.worldpack")
       let csv = dir.appending(path: "states.csv")
       let dest = dir.appending(path: "effort.csv")
       try world.write(to: pack)
@@ -83,7 +94,7 @@ struct JointEffortRecord: Codable {
       if let load {
         args += ["--point-load", load.body, String(load.kg)] + load.offset.map { String($0) }
       }
-      if format >= 2 { args.append("--payload-schedule") }
+      if scheduled { args.append("--payload-schedule") }
       process.arguments = args
       process.standardError = errors
       try process.run()
@@ -138,7 +149,7 @@ struct JointEffortRecord: Codable {
       }
       var attachment: [Double]?
       var support: [Double]?
-      if format >= 2 {
+      if scheduled {
         let motion = dir.appending(path: "states.csv")
         try states.write(to: motion)
         let inputs = try StudyCSV(motion)
@@ -147,7 +158,7 @@ struct JointEffortRecord: Codable {
           throw NetworkError("Payload attachment must specify 0 or 1 at every effort sample.")
         }
         attachment = schedule.value
-        if format == 3 {
+        if supported {
           let force = try inputs.curve(time: "time_s", signal: "payload_support_z_N")
           guard zip(force.value, schedule.value).allSatisfy({ $0 >= 0 && ($1 == 1 || $0 == 0) }) else {
             throw NetworkError("Upward support must be nonnegative and zero for detached samples.")
@@ -197,14 +208,11 @@ struct JointEffortRecord: Codable {
         output.resolvingSymlinksInPath())
     else { throw NetworkError("Choose a separate .numieffort output.") }
     let motion = try bounded(states, 8 << 20)
-    let header = motion.prefix { $0 != 10 && $0 != 13 }
-    let columns = String(decoding: header, as: UTF8.self).split(separator: ",")
-    let scheduled = columns.contains("payload_attached")
-    let supported = columns.contains("payload_support_z_N")
+    let (scheduled, supported) = payloadColumns(motion)
     if supported && !scheduled { throw NetworkError("Include payload_attached with the support force.") }
     if scheduled && load == nil { throw NetworkError("Specify a point payload for the attachment schedule.") }
     var record = Self(
-      format: supported ? 3 : (scheduled ? 2 : 1), projectName: project.lastPathComponent, motionName: states.lastPathComponent,
+      format: pack.pathExtension.lowercased() == "urdf" ? 4 : (supported ? 3 : (scheduled ? 2 : 1)), projectName: project.lastPathComponent, motionName: states.lastPathComponent,
       measurementName: observed?.lastPathComponent,
       revision: Bundle.main.object(forInfoDictionaryKey: "NumiSourceRevision") as? String,
       world: try bounded(pack, 64 << 20),
@@ -348,8 +356,8 @@ struct EffortImport {
     }
     guard
       let project = pick(
-        "Choose an arm model", "Select a cooked, fixed-base robot project or worldpack.",
-        ["numiproject", "worldpack"].compactMap { UTType(filenameExtension: $0) }),
+        "Choose an arm model", "Select a fixed-base URDF, robot project or worldpack. URDF effort uses the joint and inertial data.",
+        ["urdf", "numiproject", "worldpack"].compactMap { UTType(filenameExtension: $0) }),
       let states = pick(
         "Choose joint states",
         "Include time_s and q.<joint>. For motion, also include v.<joint> and a.<joint> for every moving joint.",

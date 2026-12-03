@@ -493,6 +493,10 @@ std::uint64_t sourceFingerprint(
         options.respectTransmissions ? 1u : 0u;
     append(&rootMode, sizeof(rootMode));
     append(&meshMode, sizeof(meshMode));
+    if (options.prescribedMotionOnly) {
+        constexpr char purpose[] = "joint-effort";
+        append(purpose, sizeof(purpose));
+    }
     append(
         &options.gravityAndTimestep,
         sizeof(options.gravityAndTimestep)
@@ -1140,7 +1144,7 @@ RobotDescriptionDiagnostics cookRobotDescription(
             }
 
             for (xmlNode* collision :
-                 children(linkNode, "collision")) {
+                 options.prescribedMotionOnly ? std::vector<xmlNode*>{} : children(linkNode, "collision")) {
                 ParsedShape shape;
                 if (!parseOrigin(collision, shape.origin)) {
                     return fail(
@@ -1649,8 +1653,8 @@ RobotDescriptionDiagnostics cookRobotDescription(
         }
         // URDF commonly carries inertial-less fixed sensor/visual frames.
         // They are coordinate annotations, not physical bodies. Collapse only
-        // collision-free leaves; a massless movable, collision-bearing, root,
-        // or branching link remains an explicit authoring error.
+        // collision-free leaves in forward models. A prescribed-motion model
+        // can also compose an intermediate fixed frame into its child joints.
         std::set<std::size_t> collapsedJoints;
         std::vector<std::string> collapsedLinks;
         for (const auto& [name, link] : links) {
@@ -1663,7 +1667,7 @@ RobotDescriptionDiagnostics cookRobotDescription(
                 children->second.empty();
             if (incoming == childJoint.end() ||
                 joints[incoming->second].type != MR_JOINT_FIXED ||
-                !leaf || !link.collisions.empty()) {
+                (!leaf && !options.prescribedMotionOnly) || !link.collisions.empty()) {
                 return fail(
                     std::move(diagnostics),
                     RobotDescriptionStatus::invalidInertial,
@@ -1675,6 +1679,24 @@ RobotDescriptionDiagnostics cookRobotDescription(
             collapsedLinks.push_back(name);
         }
         if (!collapsedLinks.empty()) {
+            if (options.prescribedMotionOnly) {
+                // Validate the original graph before discarding connector-only subtrees.
+                std::vector<std::string> pending;
+                for (const auto& [name, link] : links)
+                    if (!childJoint.contains(name)) pending.push_back(name);
+                std::size_t visited = 0;
+                while (!pending.empty()) {
+                    auto node = std::move(pending.back());
+                    pending.pop_back();
+                    ++visited;
+                    const auto children = outgoing.find(node);
+                    if (children != outgoing.end())
+                        for (auto index : children->second) pending.push_back(joints[index].child);
+                }
+                if (visited != links.size())
+                    return fail(std::move(diagnostics), RobotDescriptionStatus::invalidTopology,
+                                "cycle in source joint tree");
+            }
             std::vector<ParsedJoint> physicalJoints;
             physicalJoints.reserve(
                 joints.size() - collapsedJoints.size()
@@ -1683,9 +1705,23 @@ RobotDescriptionDiagnostics cookRobotDescription(
                  index < joints.size();
                  ++index) {
                 if (!collapsedJoints.contains(index)) {
-                    physicalJoints.push_back(
-                        std::move(joints[index])
-                    );
+                    auto joint = joints[index];
+                    // Compose every intervening fixed origin before rebuilding
+                    // indices. Original joint order and movable axes are preserved.
+                    while (options.prescribedMotionOnly && links.at(joint.parent).mass == 0) {
+                        const auto& parent = joints[childJoint.at(joint.parent)];
+                        const auto& rot = parent.origin.rotation.m;
+                        const auto t = joint.origin.translation;
+                        const auto p = parent.origin.translation;
+                        joint.origin.translation = {
+                            p.x + rot[0][0]*t.x + rot[0][1]*t.y + rot[0][2]*t.z,
+                            p.y + rot[1][0]*t.x + rot[1][1]*t.y + rot[1][2]*t.z,
+                            p.z + rot[2][0]*t.x + rot[2][1]*t.y + rot[2][2]*t.z,
+                        };
+                        joint.origin.rotation = parent.origin.rotation * joint.origin.rotation;
+                        joint.parent = parent.parent;
+                    }
+                    physicalJoints.push_back(std::move(joint));
                 }
             }
             joints = std::move(physicalJoints);

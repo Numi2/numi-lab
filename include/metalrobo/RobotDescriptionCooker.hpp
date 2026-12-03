@@ -68,6 +68,9 @@ struct RobotDescriptionCookOptions {
     // or are deterministically reduced to their convex hull.
     RobotDescriptionMeshMode meshMode =
         RobotDescriptionMeshMode::requireConvexSurface;
+    // The joint-effort instrument needs only inertial and joint data. Collapse
+    // inertial-less fixed connector frames and skip external collision assets.
+    bool prescribedMotionOnly = false;
 };
 
 struct RobotDescriptionDiagnostics {
