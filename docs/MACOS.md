@@ -358,3 +358,11 @@ For repeatable batch work, run the bundled executable with `--configure-study MO
 ### Continuous mechanical studies
 
 Build 20 integrates a mechanical study from its initial state through its final control tick. It sets the episode horizon beyond the duration and checks for resets or terminations before accepting a trace. The run inspector reports the termination count. Older saved studies can reproduce their original results. Run the comparison again to regenerate them with continuous timing and save a new copy. Continuous mechanical studies use document format 4 and require build 20 or later. [UR5e hardware example](../examples/mac_pilot/README.md#ur5e-hardware-recording)
+
+### Compare measured joint effort
+
+Choose **File → Compare Joint Effort…**, select a cooked fixed-base arm and its state CSV, and optionally add a payload and measured CSV. Enter the payload offset in metres from the selected body's center of mass, in body axes. Save the comparison and inspect the model and sensor traces with the shared time cursor. Each measured channel shows its RMS error. **Replay from model** recomputes the effort from the world and state samples embedded in the document. Double-click the saved `.numieffort` to open it on another Mac with build 21 or later.
+
+Use `time_s` and `q.<joint>` columns for every scalar moving joint. Positions use radians for hinges and metres for sliders. For moving data add `v.<joint>` and `a.<joint>` for every joint in SI units. Measured columns use `measured_Nm.<joint>` for torque and `measured_N.<joint>` for linear force. The comparison estimates rigid link-side effort for prescribed motion, including gravity and any specified point mass. Transmissions, contact, payload rotational inertia, and joint friction require separate measurements or modelling.
+
+The bundled executable supports `--save-effort MODEL STATES.csv OUT.numieffort [--measurements SENSOR.csv] [--point-load BODY KG X Y Z]` and `--verify-effort OUT.numieffort`. For direct CSV output use `--joint-effort MODEL STATES.csv OUT.csv --link-side`. Omitting `--link-side` includes the model's reflected rotor inertia and configured body damping. The calculation runs in FP64 on the CPU. [Reproduce the Panda comparison](../examples/mac_pilot/README.md#panda-link-side-torque)

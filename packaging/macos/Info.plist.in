@@ -30,6 +30,10 @@
   <true/>
   <key>CFBundleDocumentTypes</key>
   <array><dict>
+    <key>CFBundleTypeName</key><string>Numi Joint Effort Comparison</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSItemContentTypes</key><array><string>com.numilab.effort</string></array>
+  </dict><dict>
     <key>CFBundleTypeName</key><string>Numi Design Study</string>
     <key>CFBundleTypeRole</key><string>Editor</string>
     <key>LSHandlerRank</key><string>Owner</string>
@@ -70,6 +74,11 @@
   <key>UTExportedTypeDeclarations</key>
   <array>
     <dict>
+      <key>UTTypeIdentifier</key><string>com.numilab.effort</string>
+      <key>UTTypeDescription</key><string>Numi Joint Effort Comparison</string>
+      <key>UTTypeConformsTo</key><array><string>public.json</string></array>
+      <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>numieffort</string></array></dict>
+    </dict><dict>
       <key>UTTypeIdentifier</key><string>com.numilab.study</string>
       <key>UTTypeDescription</key><string>Numi Design Study</string>
       <key>UTTypeConformsTo</key><array><string>public.json</string></array>

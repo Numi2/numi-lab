@@ -162,7 +162,8 @@ void compileNativeMJCF(MJCFImport &result, const std::filesystem::path &source) 
     art.nq = w.nq;
     art.nv = w.nv;
     model.articulations.push_back(art);
-    model.defaultQ.assign(m.nq, 0);
+    const mjtNum *initialQ = m.nkey ? m.key_qpos : m.qpos0;
+    model.defaultQ.assign(initialQ, initialQ + m.nq);
     model.defaultV.assign(m.nv, 0);
     result.urdf.reset(xmlNewDoc(BAD_CAST "1.0"));
     auto *robot = xmlNewNode(nullptr, BAD_CAST "robot");

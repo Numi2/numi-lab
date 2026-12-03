@@ -3824,6 +3824,17 @@ private enum TaskRolloutMain {
         let bundleDefault = resources != nil && (rawArguments.count == 1 || bundleCheck)
         do {
             let args = Array(rawArguments.dropFirst())
+            if try JointEffortRecord.command(args) { return }
+            if args.first=="--joint-effort" {
+                guard let resources else { throw NetworkError("Run joint-effort analysis from the installed Mac app.") }
+                let process=Process()
+                process.executableURL=resources.deletingLastPathComponent().appending(path:"Helpers/metalrobo_numi_window_catalog_compile")
+                process.arguments=args
+                try process.run()
+                process.waitUntilExit()
+                if process.terminationStatus != 0 { exit(process.terminationStatus) }
+                return
+            }
             if try DesignStudy.command(args) { return }
             if try NetworkTrace.command(args) { return }
             if try NumiReplay.runCommand(Array(rawArguments.dropFirst())) { return }

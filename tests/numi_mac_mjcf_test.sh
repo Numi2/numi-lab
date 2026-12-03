@@ -117,3 +117,20 @@ control = array.array("f")
 control.frombytes((project / "robot.actions.f32").read_bytes())
 assert len(control) == 200 and abs(control[0] - .2) < 1e-6
 PY
+printf 'time_s,q.hinge,v.hinge,a.hinge\n0,0,0,0\n1,0,0,2\n' > "$work/states.csv"
+"$compiler" --joint-effort "$servo" "$work/states.csv" "$work/drive.csv"
+"$compiler" --joint-effort "$servo" "$work/states.csv" "$work/links.csv" --link-side
+python3 - "$work" <<'PY'
+import csv
+import math
+import pathlib
+import sys
+work = pathlib.Path(sys.argv[1])
+def hinge(name):
+    with (work / name).open() as stream:
+        return [float(row["torque_Nm.hinge"]) for row in csv.DictReader(stream)]
+drive, links = hinge("drive.csv"), hinge("links.csv")
+assert len(drive) == len(links) == 2
+assert abs(drive[0] - links[0]) < 1e-9
+assert math.isclose(drive[1] - links[1], .2, abs_tol=1e-6)
+PY

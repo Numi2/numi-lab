@@ -1946,8 +1946,11 @@ void writePandaTabletop(const Arguments& options) {
 
 } // namespace
 
+int numiJointEffort(int argc, const char* const* argv);
+
 int main(const int argc, const char* const* argv) {
     try {
+        if (argc>1 && std::string_view(argv[1])=="--joint-effort") return numiJointEffort(argc,argv);
         Arguments options = arguments(argc, argv);
         if (!options.mjcf.empty() &&
             (matchingPandaXML(options.mjcf, pandaModelHash) ||

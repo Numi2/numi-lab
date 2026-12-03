@@ -32,3 +32,19 @@ Build 20 can reproduce a 23.9-second, six-joint comparison from the [INTO-CPS fl
     uv run --no-project --with numpy --with mujoco==4.0.1 python examples/mac_pilot/ur5e_hardware.py "$app/Contents/MacOS/metalrobo_task_rollout" "$project" ur5e_actual.csv results
 
 `Results.json` reports errors during the first eight seconds and across the remaining 795 encoder samples per joint. It compares Numi with hardware, with MuJoCo, and with a control that uses the published targets as estimates of position. The effort comparison uses native and MuJoCo actuator efforts in N·m. The hardware record labels motor current in A and controller-requested moment in N·m. Direct joint torque requires a separate measurement.
+
+### Panda link-side torque
+
+The NAD lift-and-hold recordings contain seven physical joint-torque measurements, observed positions and velocities, and nominal loads of 200–600 g. The publisher defines the channels and file split. [Pinned NAD dataset card](https://huggingface.co/datasets/frankzydou/NAD/blob/88838bce278e381a830a71af83e27dfbb1dac414/README.md)
+
+Download the 35 CSV files under `data/franka/lift_hold` at that revision. Use the stock Panda tabletop project and the executable inside the build 21 or later Mac app. The script verifies recording hashes, runs the native instrument, evaluates the reference MJCF with MuJoCo, and writes per-trial CSVs and `Results.json`. Use an empty output directory.
+
+```sh
+uv run --isolated --no-project --with mujoco==4.0.1 --with numpy python panda_torque.py \
+  --exe "$APP/Contents/MacOS/metalrobo_task_rollout" --project "$PANDA_PROJECT" \
+  --data "$DATA_ROOT/data/franka/lift_hold" --output "$OUTPUT"
+```
+
+Scores give each recording equal weight. The five published test trials and the five reserved training trials are scored separately. A 0.4 s window with arm speed below 0.03 rad/s defines a hold. Moving samples require at least one joint at 0.10 rad/s. A local slope of recorded velocity estimates acceleration over ±0.048 s. Both conditions exclude the first and last 0.2 s and the discontinuous gripper-width transitions. The nominal point mass is placed 0.060 m along the hand’s positive local z axis from its center of mass. Its actual distribution is unknown.
+
+The tabletop model uses Franka FER inertias. An additional comparison cooks the MuJoCo Menagerie rigid links, frames and tensors into a native project. That project exposes prescribed-motion effort with simplified display geometry and unused placeholder drives. Offsets in the results are a diagnostic learned exclusively from 25 training trials. Replay documents embed the unadjusted predictions.

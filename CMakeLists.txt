@@ -965,6 +965,7 @@ add_executable(
 add_executable(
     metalrobo_numi_window_catalog_compile
     apps/numi_window_catalog_compile.cpp
+    apps/numi_joint_effort.cpp
     apps/numi_mjcf_import.cpp
 )
 target_link_libraries(metalrobo_robot_catalog PRIVATE metalrobo)
@@ -1103,6 +1104,7 @@ if(METALROBO_HAS_SWIFT)
         apps/NumiEditJournal.swift
         apps/NumiExperimentViews.swift
         apps/NumiExperiment.swift
+        apps/NumiJointEffort.swift
         apps/NumiThermalFit.swift
         apps/NumiStudy.swift
         apps/NumiStudyWindow.swift
@@ -1121,6 +1123,7 @@ if(METALROBO_HAS_SWIFT)
         apps/NumiEditJournal.swift
         apps/NumiExperimentViews.swift
         apps/NumiExperiment.swift
+        apps/NumiJointEffort.swift
         apps/NumiThermalFit.swift
         apps/NumiStudy.swift
         apps/NumiStudyWindow.swift
@@ -1182,6 +1185,7 @@ if(METALROBO_HAS_SWIFT)
         apps/NumiEditJournal.swift
         apps/NumiExperimentViews.swift
         apps/NumiExperiment.swift
+        apps/NumiJointEffort.swift
         apps/NumiThermalFit.swift
         apps/NumiStudy.swift
         apps/NumiStudyWindow.swift

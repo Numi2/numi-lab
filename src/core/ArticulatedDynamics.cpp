@@ -499,10 +499,10 @@ bool validDofDynamicsParameters(
     const MRDofPropertiesGPU& dof,
     const bool root,
     const mr_u32 jointType,
-    const bool kinematicsOnly
+    const bool allowAffineServo
 ) {
-    // Forward kinematics uses joint coordinates and axes independently of drive law.
-    const mr_u32 knownFlags = kKnownArticulatedDofFlags | (kinematicsOnly ? MR_DOF_FLAG_AFFINE_SERVO : 0u);
+    // Prescribed kinematics and inverse dynamics do not evaluate the servo control law.
+    const mr_u32 knownFlags = kKnownArticulatedDofFlags | (allowAffineServo ? MR_DOF_FLAG_AFFINE_SERVO : 0u);
     if (!finite(dof.limits) || !finite(dof.drive) ||
         dof.reserved0 != 0u || dof.reserved1 != 0u ||
         (dof.flags & ~knownFlags) != 0u ||
@@ -552,7 +552,7 @@ ArticulatedDynamicsStatus buildTopology(
     const EngineModel& model,
     const std::uint32_t articulationIndex,
     Topology& topology,
-    const bool kinematicsOnly
+    const bool allowAffineServo
 ) {
     if (articulationIndex >= model.articulations.size()) {
         return ArticulatedDynamicsStatus::invalidModel;
@@ -615,7 +615,7 @@ ArticulatedDynamicsStatus buildTopology(
                 dof,
                 true,
                 MR_JOINT_FREE,
-                kinematicsOnly
+                allowAffineServo
             )) {
             return ArticulatedDynamicsStatus::invalidModel;
         }
@@ -678,7 +678,7 @@ ArticulatedDynamicsStatus buildTopology(
                     dof,
                     false,
                     joint.jointType,
-                    kinematicsOnly
+                    allowAffineServo
                 )) {
                 return ArticulatedDynamicsStatus::invalidModel;
             }
@@ -1462,7 +1462,7 @@ ArticulatedDynamicsDiagnostics preflight(
     const std::span<const ArticulatedBodyWrench> externalWrenches,
     const ArticulatedDynamicsConfig& config,
     Topology& topology,
-    const bool kinematicsOnly = false
+    const bool allowAffineServo = false
 ) {
     ArticulatedDynamicsDiagnostics diagnostics =
         diagnosticsFor(articulationIndex);
@@ -1473,7 +1473,7 @@ ArticulatedDynamicsDiagnostics preflight(
         return diagnostics;
     }
     const ArticulatedDynamicsStatus topologyStatus =
-        buildTopology(model, articulationIndex, topology, kinematicsOnly);
+        buildTopology(model, articulationIndex, topology, allowAffineServo);
     if (topologyStatus != ArticulatedDynamicsStatus::success) {
         diagnostics.status = topologyStatus;
         return diagnostics;
@@ -2035,7 +2035,8 @@ ArticulatedDynamicsDiagnostics computeArticulatedPointJacobians(
         {},
         {},
         config,
-        topology
+        topology,
+        true
     );
     if (!diagnostics.succeeded()) {
         return diagnostics;
@@ -2219,7 +2220,8 @@ ArticulatedDynamicsDiagnostics computeArticulatedInverseDynamics(
         generalizedAcceleration,
         externalWrenches,
         config,
-        topology
+        topology,
+        true
     );
     if (!diagnostics.succeeded()) {
         return diagnostics;

@@ -1119,6 +1119,7 @@ private final class NumiStatePlot: NSView {
 private final class NumiWindowController: NSObject, MTKViewDelegate,
     NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation, NSApplicationDelegate
 {
+    private var effortWindows:[UUID:EffortWindow]=[:]
     private var studies: [UUID: NumiStudyWindow] = [:]
     private var recoveredNetworks:[UUID:NumiNetworkWindow]=[:]
     private var networks:[NumiNetworkWindow] { Array(recoveredNetworks.values)+[networkWindow].compactMap { $0 } }
@@ -1458,6 +1459,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             ("Start Here…", #selector(showStart), ""),
             ("Recover Unsaved Experiments", #selector(recoverExperiments), ""),
             ("Fit Heater Step from CSV…", #selector(fitThermalCSV), ""),
+            ("Compare Joint Effort…", #selector(newJointEffort), ""),
             ("Compare Designs…", #selector(compareCurrent), ""),
             ("New Heat Transfer Experiment", #selector(newHeat), "n"),
             ("New RC Circuit", #selector(newCircuit), ""),
@@ -1610,7 +1612,8 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     @objc private func closeFromMenu() {
-        if startWindow?.isKey == true { startWindow?.close() }
+        if let effort=effortWindows.values.first(where:{ $0.window.isKeyWindow }) { effort.window.performClose(nil) }
+        else if startWindow?.isKey == true { startWindow?.close() }
         else if let study = studies.values.first(where: { $0.isKey }) { study.close() }
         else if let editor=activeNetwork { editor.close() }
         else { closeWindow() }
@@ -1624,6 +1627,19 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         mayQuitWorkspace() ? .terminateNow : .terminateCancel
+    }
+
+    func checkEffortProject(_ url:URL, completion:@escaping (Bool)->Void) {
+        application(NSApp,open:[url])
+        guard let editor=effortWindows.values.first,editor.window.isVisible else { completion(false);return }
+        Task { @MainActor in
+            do {
+                editor.window.displayIfNeeded()
+                let record=editor.record
+                try await Task.detached { try record.verify() }.value
+                editor.window.close();completion(true)
+            } catch { FileHandle.standardError.write(Data(error.localizedDescription.utf8));completion(false) }
+        }
     }
 
     func checkStudyProject(_ url: URL, completion: @escaping (Bool) -> Void) {
@@ -1772,7 +1788,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        let supported: Set<String> = Set(["numistudy","numinet","numiproject","urdf","xml"] + NumiSPICE.extensions)
+        let supported: Set<String> = Set(["numieffort","numistudy","numinet","numiproject","urdf","xml"] + NumiSPICE.extensions)
         pendingDocuments.append(contentsOf: urls.filter { supported.contains($0.pathExtension.lowercased()) })
         openPendingDocuments()
     }
@@ -1787,12 +1803,24 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     private static let projectType = UTType(exportedAs: "com.numilab.robot-project", conformingTo: .package)
     private static let urdfType = UTType(filenameExtension: "urdf") ?? .xml
 
+    @objc private func newJointEffort() {
+        do {
+            guard let request = try EffortImport.choose() else { return }
+            Task {
+                do {
+                    _ = try await Task.detached(priority: .userInitiated) { try request.save() }.value
+                    self.importRobotOrProject(at: request.output)
+                } catch { self.showFailure(error.localizedDescription) }
+            }
+        } catch { showFailure(error.localizedDescription) }
+    }
+
     @objc private func openRobotProject() {
         guard hasPresentedFrame, !importingModel, !reconfiguring, !trainingActive else { return }
         let panel = NSOpenPanel()
         panel.title = "Open Model or Project"
-        panel.message = "Choose a design study, network experiment, SPICE RC netlist (.cir, .sp, .net), robot project, URDF, or supported MJCF model."
-        panel.allowedContentTypes = [.numiStudy, Self.networkType, Self.urdfType, .xml, Self.projectType] + NumiSPICE.extensions.compactMap { UTType(filenameExtension:$0) }
+        panel.message = "Choose a joint effort comparison, design study, network experiment, SPICE RC netlist, robot project, URDF, or supported MJCF model."
+        panel.allowedContentTypes = [.numiEffort,.numiStudy, Self.networkType, Self.urdfType, .xml, Self.projectType] + NumiSPICE.extensions.compactMap { UTType(filenameExtension:$0) }
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
             self.importRobotOrProject(at: url)
@@ -1803,7 +1831,13 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         do {
             openedDocument = true
             startWindow?.close()
-            if url.pathExtension.lowercased() == "numistudy" {
+            if url.pathExtension.lowercased()=="numieffort" {
+                if hasPresentedFrame && !paused && !reconfiguring { togglePause() }
+                let editor=try EffortWindow(JointEffortRecord.read(url),name:url.lastPathComponent)
+                let id=UUID()
+                editor.onClose={ [weak self] in self?.effortWindows.removeValue(forKey:id) }
+                effortWindows[id]=editor;editor.present()
+            } else if url.pathExtension.lowercased() == "numistudy" {
                 presentStudy(try DesignStudy.read(url), url:url)
             } else if (["numinet"] + NumiSPICE.extensions).contains(url.pathExtension.lowercased()) {
                 presentNetwork(try NetworkProject.read(url))
@@ -3773,6 +3807,15 @@ public final class NumiWindowBridge: @unchecked Sendable {
 
     func requestProjectForRuntimeCheck(_ url: URL) {
         DispatchQueue.main.async { [self] in
+            if url.pathExtension.lowercased()=="numieffort" {
+                self.window.checkEffortProject(url) { passed in
+                    if passed {
+                        FileHandle.standardError.write(Data("Joint effort comparison opened, plotted and replayed\n".utf8))
+                        self.closeAfterRuntimeCheck()
+                    } else { self.window.closeWindow() }
+                }
+                return
+            }
             if url.pathExtension.lowercased() == "numistudy" {
                 self.window.checkStudyProject(url) { passed in
                     if passed {
