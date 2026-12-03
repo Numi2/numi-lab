@@ -1015,6 +1015,8 @@ target_link_libraries(
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND METALROBO_METAL_SDK STREQUAL "macosx" AND
    (CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64" OR CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
+    add_executable(metalrobo_mechanism apps/numi_mechanism.cpp)
+    set_target_properties(metalrobo_mechanism PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin" INSTALL_RPATH "@loader_path/../Frameworks")
     include(cmake/NumiMJCFCompiler.cmake)
     target_compile_definitions(metalrobo_numi_window_catalog_compile PRIVATE NUMI_COMPILED_MJCF=1)
 endif()
@@ -1100,6 +1102,10 @@ if(METALROBO_HAS_SWIFT)
         metalrobo_task_rollout
         apps/task_rollout.swift
         apps/NumiWindow.swift
+        apps/NumiLift.swift
+        apps/NumiWorkbench.swift
+        apps/NumiMechanismPreview.swift
+        apps/NumiWorkbenchWindow.swift
         apps/NumiNetwork.swift
         apps/NumiEditJournal.swift
         apps/NumiExperimentViews.swift
@@ -1116,10 +1122,18 @@ if(METALROBO_HAS_SWIFT)
         bindings/swift/MetalRoboTaskRollout.swift
     )
 
+    if(TARGET metalrobo_mechanism)
+        add_dependencies(metalrobo_task_rollout metalrobo_mechanism)
+    endif()
+
     add_executable(
         metalrobo_numi_window_check
         apps/numi_window_check.swift
         apps/NumiWindow.swift
+        apps/NumiLift.swift
+        apps/NumiWorkbench.swift
+        apps/NumiMechanismPreview.swift
+        apps/NumiWorkbenchWindow.swift
         apps/NumiNetwork.swift
         apps/NumiEditJournal.swift
         apps/NumiExperimentViews.swift
@@ -1183,6 +1197,10 @@ if(METALROBO_HAS_SWIFT)
         metalrobo_task_train
         apps/task_train.swift
         apps/NumiWindow.swift
+        apps/NumiLift.swift
+        apps/NumiWorkbench.swift
+        apps/NumiMechanismPreview.swift
+        apps/NumiWorkbenchWindow.swift
         apps/NumiNetwork.swift
         apps/NumiEditJournal.swift
         apps/NumiExperimentViews.swift

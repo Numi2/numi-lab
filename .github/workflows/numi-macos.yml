@@ -34,12 +34,13 @@ jobs:
         run: |
           cmake --build build --parallel 2 --target \
             metalrobo_task_rollout metalrobo_numi_window_catalog_compile \
-            metalrobo_numi_window_check metalrobo_robot_description_cooker_probe \
+            metalrobo_mechanism metalrobo_numi_window_check metalrobo_robot_description_cooker_probe \
             metalrobo_numi_human_force_parity_test
       - name: Check catalog metadata and CPU mechanics
         run: |
           build/bin/metalrobo_numi_window_check
           python3 tests/numi_mac_network_test.py build/bin/metalrobo_task_rollout
+          python3 tests/numi_mac_lift_test.py build/bin/metalrobo_task_rollout
           python3 tests/numi_mac_study_test.py build/bin/metalrobo_task_rollout
           python3 tests/numi_mac_workbench19_test.py build/bin/metalrobo_task_rollout
           build/bin/metalrobo_robot_description_cooker_probe

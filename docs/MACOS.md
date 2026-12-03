@@ -380,3 +380,17 @@ Build 24 also accepts a fixed-base URDF directly in **Compare Joint Effort…**,
 Build 23 supports pick-and-place effort recordings. Include a numeric `payload_attached` column in the state CSV and enter the point payload when importing. Use 1 while the arm carries the full point mass and 0 while detached. The results window shows its state at the shared cursor. A scheduled comparison requires build 23 or later for replay. Omit the column for a continuously mounted tool. For direct `--joint-effort` CSV evaluation, pass `--payload-schedule` alongside `--point-load`. To include known table support while the gripper holds the object, add `payload_support_z_N` in world +z at the payload point. Enter zero when detached. The shared cursor shows the force alongside the attachment state. The calculation includes the object’s inertia while attached. It does not solve pickup impacts or estimate contact force from sensors.
 
 The bundled executable supports `--save-effort MODEL STATES.csv OUT.numieffort [--measurements SENSOR.csv] [--point-load BODY KG X Y Z]` and `--verify-effort OUT.numieffort`. For direct CSV output use `--joint-effort MODEL STATES.csv OUT.csv --link-side`. Omitting `--link-side` includes the model's reflected rotor inertia and configured body damping. The calculation runs in FP64 on the CPU. [Reproduce the Panda comparison](../examples/mac_pilot/README.md#panda-link-side-torque)
+
+## Motor-driven lift and imported mechanisms
+
+Start Here offers a motor-driven lift and a recorded elevator run. Import sensor CSVs, map columns with units, reserve complete runs for evaluation and fit using calibration runs. Compare predictions with observations, inspect the worst run for a signal, save the study and export CSV. [Hardware datasets and reproduction](../examples/motor_lift/README.md)
+
+Choose **Inspect a mechanism** to compile an MJCF file with its assets, inspect its bodies, joints, actuators and collision geometry, and run a controlled motion. The workbench can change a moving body's mass and principal inertias together, control amplitude, actuator ranges and hinge/slide limits. It plots a selected state or total normal contact force, displays sampled geometry poses and can overlay a MuJoCo reference. Primitive geometry uses the compiled dimensions. Complex mesh previews currently use a marker. A saved study embeds the compiled model and recorded results.
+
+The mechanical workbench uses MuJoCo 4.1.0 for compilation, model assembly and collision geometry. Its Numi CPU solver factors the generalized inertia, projects equality and unilateral constraints, and integrates the state. It supports rigid, stateless drives, pyramidal friction, and Euler, RK4 and implicitfast stepping within its documented size limits of 128 velocities and 512 active rows. Unsupported cases return an error. The **MuJoCo reference** runs the packaged upstream stepper. The existing Panda and UR5e task workflows retain their specialized backends.
+
+To reproduce the ten-model comparison and an additional closed-loop linkage, run the following from the repository root. The script verifies original file hashes, compiled topology and parameters, compares against a separate load of each original in MuJoCo, exercises model edits and checks replay. Timings sum 100 simulation steps and exclude import, plotting and CSV output.
+
+~~~sh
+uv run --with mujoco==4.1.0 python examples/mechanisms/qualify.py "/Applications/Numi Lab.app" /tmp/numi-models /tmp/numi-results
+~~~

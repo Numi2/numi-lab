@@ -13,6 +13,8 @@ License 2.0. Its license and third-party notices accompany the application in
 `Contents/Resources/MuJoCo-licenses`. Imported robot models retain their
 respective licenses. [MuJoCo source](https://github.com/google-deepmind/mujoco)
 
+The mechanical workbench links MuJoCo 4.1.0 in its separate helper for model compilation, geometry, rigid-body terms, and its explicitly selectable reference solver. The library license and dependency notices ship in Resources/Mechanism-MuJoCo-licenses. Team 865's elevator recording is attributed in Examples/Lift-data-notice.txt, alongside the repository license.
+
 ## PX4 X500 Mac preview
 
 `assets/window/px4-x500*.glb` use the X500 airframe, motor, and propeller

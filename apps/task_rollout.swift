@@ -3824,6 +3824,7 @@ private enum TaskRolloutMain {
         let bundleDefault = resources != nil && (rawArguments.count == 1 || bundleCheck)
         do {
             let args = Array(rawArguments.dropFirst())
+            if try BenchProject.command(args) { return }
             if try JointEffortRecord.command(args) { return }
             if args.first=="--joint-effort" {
                 guard let resources else { throw NetworkError("Run joint-effort analysis from the installed Mac app.") }

@@ -1122,6 +1122,7 @@ private final class NumiStatePlot: NSView {
 private final class NumiWindowController: NSObject, MTKViewDelegate,
     NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation, NSApplicationDelegate
 {
+    private var benchWindows:[UUID:BenchWindow]=[:]
     private var effortWindows:[UUID:EffortWindow]=[:]
     private var studies: [UUID: NumiStudyWindow] = [:]
     private var recoveredNetworks:[UUID:NumiNetworkWindow]=[:]
@@ -1615,7 +1616,8 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     @objc private func closeFromMenu() {
-        if let effort=effortWindows.values.first(where:{ $0.window.isKeyWindow }) { effort.window.performClose(nil) }
+        if let bench=benchWindows.values.first(where:{$0.window.isKeyWindow}) {bench.window.performClose(nil)}
+        else if let effort=effortWindows.values.first(where:{ $0.window.isKeyWindow }) { effort.window.performClose(nil) }
         else if startWindow?.isKey == true { startWindow?.close() }
         else if let study = studies.values.first(where: { $0.isKey }) { study.close() }
         else if let editor=activeNetwork { editor.close() }
@@ -1762,7 +1764,12 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             return { [weak self] in self?.importRobotOrProject(at:url) }
         }
         startWindow?.close()
-        startWindow = NumiStartWindow(open: { [weak self] in self?.openRobotProject() },
+        startWindow = NumiStartWindow(lift: { [weak self] in
+            do { var doc=BenchProject.example();try doc.run();self?.presentBench(doc,name:"Motor-driven lift") }
+            catch { self?.showFailure(error.localizedDescription) }
+        }, measuredLift: { [weak self] in
+            if let url=numiWindowAppResources()?.appending(path:"Examples/Measured lift.numibench") {self?.importRobotOrProject(at:url)}
+        }, mechanism: { [weak self] in self?.chooseMechanism() }, open: { [weak self] in self?.openRobotProject() },
             panda: { [weak self] in self?.runBundledPanda() },
             effort: { [weak self] in
                 if let url = numiWindowAppResources()?.appending(path: "Examples/Mounted Panda.numieffort") {
@@ -1849,6 +1856,32 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     private static let projectType = UTType(exportedAs: "com.numilab.robot-project", conformingTo: .package)
     private static let urdfType = UTType(filenameExtension: "urdf") ?? .xml
 
+    private func presentBench(_ doc:BenchProject,name:String) {
+        if hasPresentedFrame && !paused && !reconfiguring { togglePause() }
+        let editor=BenchWindow(doc,name:name),id=UUID()
+        editor.onClose={ [weak self] in self?.benchWindows.removeValue(forKey:id) }
+        benchWindows[id]=editor;editor.present()
+    }
+    private func chooseMechanism() {
+        let panel=NSOpenPanel();panel.allowedContentTypes=[.xml];panel.title="Inspect a mechanism";guard panel.runModal() == .OK,let url=panel.url else{return}
+        openMechanism(url)
+    }
+    private func openMechanism(_ url:URL) {
+        Task {do {
+            let doc=try await Task.detached { var d=BenchProject(mechanism:try MechanismRecord.load(url));try d.run();return d }.value
+            presentBench(doc,name:url.lastPathComponent)
+        }catch {showFailure(error.localizedDescription)}}
+    }
+    func checkBench(_ url:URL, completion:@escaping (Bool)->Void) {
+        do {
+            guard checkStartButton(.lift),let example=benchWindows.values.first(where:{$0.window.isVisible}),example.check?()==true else{completion(false);return}
+            example.window.close()
+            if url.standardizedFileURL == numiWindowAppResources()?.appending(path:"Examples/Measured lift.numibench").standardizedFileURL {
+                guard checkStartButton(.measuredLift) else {completion(false);return}
+            }else{let doc=try BenchProject.read(url);try doc.verify();presentBench(doc,name:url.lastPathComponent)}
+            completion(benchWindows.values.contains(where:{$0.window.isVisible}))
+        }catch{FileHandle.standardError.write(Data(error.localizedDescription.utf8));completion(false)}
+    }
     @objc private func newJointEffort() {
         do {
             guard let request = try EffortImport.choose() else { return }
@@ -1866,7 +1899,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         let panel = NSOpenPanel()
         panel.title = "Open Model or Project"
         panel.message = "Choose a joint effort comparison, design study, network experiment, SPICE RC netlist, robot project, URDF, or supported MJCF model."
-        panel.allowedContentTypes = [.numiEffort,.numiStudy, Self.networkType, Self.urdfType, .xml, Self.projectType] + NumiSPICE.extensions.compactMap { UTType(filenameExtension:$0) }
+        panel.allowedContentTypes = [.numiBench,.numiEffort,.numiStudy, Self.networkType, Self.urdfType, .xml, Self.projectType] + NumiSPICE.extensions.compactMap { UTType(filenameExtension:$0) }
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
             self.importRobotOrProject(at: url)
@@ -1877,7 +1910,9 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         do {
             openedDocument = true
             startWindow?.close()
-            if url.pathExtension.lowercased()=="numieffort" {
+            if url.pathExtension.lowercased()=="numibench" {
+                let doc=try BenchProject.read(url);try doc.verify();presentBench(doc,name:url.lastPathComponent);rememberDocument(url)
+            }else if url.pathExtension.lowercased()=="numieffort" {
                 if hasPresentedFrame && !paused && !reconfiguring { togglePause() }
                 let editor=try EffortWindow(JointEffortRecord.read(url),name:url.lastPathComponent)
                 let id=UUID()
@@ -1896,7 +1931,11 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                 let candidate = url.deletingPathExtension().appendingPathExtension("srdf")
                 let srdf = url.pathExtension.lowercased() == "urdf" &&
                     FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
-                startSceneImport(message: "Importing robot…", onError: onError) { library, resources in
+                startSceneImport(message: "Importing robot…", onError: { [weak self] error in
+                    if let onError {onError(error)}
+                    else if url.pathExtension.lowercased()=="xml" {self?.openMechanism(url)}
+                    else {self?.presentProjectError(error)}
+                }) { library, resources in
                     try importRobotProject(source: url, srdf: srdf, settings: nil,
                                            name: nil, library: library, resources: resources)
                 }
@@ -3860,6 +3899,11 @@ public final class NumiWindowBridge: @unchecked Sendable {
 
     func requestProjectForRuntimeCheck(_ url: URL) {
         DispatchQueue.main.async { [self] in
+            if url.pathExtension.lowercased()=="numibench" {
+                self.window.checkBench(url){ passed in
+                    if passed {FileHandle.standardError.write(Data("Lift starter and workbench document opened and replayed\n".utf8));self.closeAfterRuntimeCheck()}else{self.window.closeWindow()}
+                };return
+            }
             if url.pathExtension.lowercased()=="numieffort" {
                 self.window.checkEffortProject(url) { passed in
                     if passed {

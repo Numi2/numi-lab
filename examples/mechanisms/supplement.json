@@ -1,0 +1,6 @@
+{
+  "closed": {
+    "url": "https://raw.githubusercontent.com/google-deepmind/mujoco/15c53818e3648df6605b7e20fdd46c8f60bd94ad/test/engine/testdata/core_constraint/jdotv_connect_2d.xml",
+    "sha256": "35e0f046113b217485b5844a1f3e8acbaef1f7cde4cf3dcc9232315fbf97a8f8"
+  }
+}

@@ -1,0 +1,495 @@
+import AppKit
+import Charts
+import SwiftUI
+import UniformTypeIdentifiers
+
+extension UTType { static let numiBench = UTType(exportedAs: "com.numilab.workbench") }
+@MainActor
+final class BenchWindow: NSObject, NSWindowDelegate {
+  let window: NSWindow
+  var onClose: (() -> Void)?
+  var check: (() -> Bool)?
+  init(_ doc: BenchProject, name: String) {
+    window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 960, height: 710),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
+    )
+    super.init()
+    window.title = name
+    window.isReleasedWhenClosed = false
+    window.delegate = self
+    window.contentView = NSHostingView(rootView: BenchView(doc: doc))
+    window.center()
+    check = { (try? doc.verify()) != nil }
+  }
+  func present() { window.makeKeyAndOrderFront(nil) }
+  func windowWillClose(_ notification: Notification) { onClose?() }
+}
+private struct PlotPoint: Identifiable {
+  var id: Int
+  var time: Double
+  var value: Double
+  var series: String
+}
+private struct BenchView: View {
+  @State var doc: BenchProject
+  @State private var trial = 0
+  @State private var channel = 0
+  @State private var busy = false
+  @State private var status = ""
+  @State private var changed = false
+  @State private var importURL: URL?
+  @State private var headers: [String] = []
+  @State private var mapping = LiftMapping()
+  @State private var forFit = false
+  @State private var mapOpen = false
+  @State private var signalPoints: [PlotPoint] = []
+  @State private var advanced = LiftParameters()
+  @State private var massText = ""
+  @State private var driveText = ""
+  @State private var rangeEdits = ""
+  @State private var bodyID = 0
+  @State private var backend = "projected"
+  @State private var selectedQ = 0
+  @State private var fraction = 0.0
+  @State private var playing = false
+  @State private var heightBounds = 0.0...1.0
+  @State private var durationSteps = 100
+  private func refresh() {
+    var pts = [PlotPoint]()
+    if let lift = doc.lift, lift.trials.indices.contains(trial),
+      lift.predictions.indices.contains(trial)
+    {
+      let run = lift.trials[trial]
+      let ys = lift.predictions[trial]
+      let heights = ys.map(\.position) + run.samples.compactMap(\.position)
+      let low = min(lift.parameters.lowerStop ?? 0, heights.min() ?? 0)
+      let high = max(lift.parameters.upperStop ?? low, heights.max() ?? low)
+      heightBounds = low...max(high, low + 0.001)
+      for i in run.samples.indices
+      where i < ys.count && (i % max(1, ys.count / 500) == 0 || i == ys.count - 1) {
+        let s = run.samples[i]
+        pts.append(.init(id: 2 * i, time: s.t, value: ys[i][channel], series: "Predicted"))
+        if let m = LiftRecord.measured(s, channel) {
+          pts.append(.init(id: 2 * i + 1, time: s.t, value: m, series: "Measured"))
+        }
+      }
+    } else if let mech = doc.mechanism {
+      for (source, text) in [
+        (mech.backend, mech.trace), ("MuJoCo reference", mech.referenceTrace ?? ""),
+      ] {
+        let lines = text.split(separator: "\n").dropFirst()
+        for (i, l) in lines.enumerated()
+        where i % max(1, lines.count / 500) == 0 || i == lines.count - 1 {
+          let f = l.split(separator: ",")
+          if f.indices.contains(selectedQ + 1), let t = Double(f[0]),
+            let y = Double(f[selectedQ + 1])
+          {
+            pts.append(.init(id: pts.count, time: t, value: y, series: source))
+          }
+        }
+      }
+    }
+    signalPoints = pts
+  }
+  private func execute(_ action: @escaping @Sendable (BenchProject) throws -> BenchProject) {
+    busy = true
+    let input = doc
+    Task {
+      do {
+        doc = try await Task.detached(priority: .userInitiated) { try action(input) }.value
+        if let p = doc.lift?.parameters { advanced = p }
+        changed = false
+        status = "Run complete"
+        refresh()
+      } catch { status = error.localizedDescription }
+      busy = false
+    }
+  }
+  private func run(_ fitting: Bool = false) {
+    var saved = doc
+    if var lift = saved.lift {
+      guard let mass = Double(massText), mass > 0 else {
+        status = "Enter a positive load in kilograms."
+        return
+      }
+      lift.parameters = advanced
+      lift.parameters.mass = mass
+      saved.lift = lift
+    } else if var mech = saved.mechanism {
+      guard let scale = Double(massText), let drive = Double(driveText) else {
+        status = "Enter a numeric drive and mass scale."
+        return
+      }
+      mech.rangeEdits = rangeEdits
+      mech.massScale = scale
+      mech.body = bodyID
+      mech.drive = drive
+      mech.backend = backend
+      mech.steps = durationSteps
+      saved.mechanism = mech
+    }
+    doc = saved
+    execute { input in
+      var d = input
+      if fitting { try d.lift!.fit() } else { try d.run() }
+      return d
+    }
+  }
+  private func save(csv: Bool) {
+    do {
+      let panel = NSSavePanel()
+      panel.allowedContentTypes = csv ? [.commaSeparatedText] : [.numiBench]
+      panel.nameFieldStringValue =
+        (doc.mechanism?.name ?? "Motor-driven lift") + (csv ? ".csv" : ".numibench")
+      guard panel.runModal() == (.OK), let url = panel.url else { return }
+      if csv {
+        try (doc.lift?.csv() ?? doc.mechanism!.trace).write(
+          to: url, atomically: true, encoding: .utf8)
+      } else {
+        try doc.write(url)
+      }
+      status = "Saved " + url.lastPathComponent
+    } catch { status = error.localizedDescription }
+  }
+  private func chooseRun() {
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = [.commaSeparatedText]
+    guard panel.runModal() == (.OK), let url = panel.url else { return }
+    do {
+      headers = try StudyCSV(url).headers
+      mapping = LiftMapping()
+      importURL = url
+      mapOpen = true
+    } catch { status = error.localizedDescription }
+  }
+  private func ingest() {
+    do {
+      guard let url = importURL, var lift = doc.lift else { return }
+      let new = try mapping.read(url, calibration: forFit)
+      if lift.onlyAuthoredSchedules { lift.trials = [] }
+      lift.trials.append(new)
+      doc.lift = lift
+      trial = lift.trials.count - 1
+      mapOpen = false
+      run()
+    } catch {
+      status = error.localizedDescription
+      mapOpen = false
+    }
+  }
+  private func mapField(
+    _ title: String, _ key: WritableKeyPath<LiftMapping, String>, required: Bool = false
+  ) -> some View {
+    Picker(
+      title,
+      selection: Binding(
+        get: { headers.contains(mapping[keyPath: key]) ? mapping[keyPath: key] : "" },
+        set: { mapping[keyPath: key] = $0 })
+    ) {
+      Text(required ? "Choose column" : "Unavailable").tag("")
+      ForEach(headers, id: \.self) { Text($0).tag($0) }
+    }
+  }
+  private var mapSheet: some View {
+    Form {
+      Text("Map sensor columns").font(.title2)
+      mapField("Time", \.time, required: true)
+      mapField("Applied motor voltage (V)", \.voltage, required: true)
+      mapField("Position", \.position)
+      mapField("Speed", \.velocity)
+      mapField("Motor current (A)", \.current)
+      mapField("Winding temperature (°C)", \.winding)
+      mapField("Case or drive temperature (°C)", \.housing)
+      Picker("Time unit", selection: $mapping.timeScale) {
+        Text("s").tag(1.0)
+        Text("ms").tag(0.001)
+      }
+      Picker("Position unit", selection: $mapping.positionScale) {
+        Text("m").tag(1.0)
+        Text("mm").tag(0.001)
+        Text("in").tag(0.0254)
+      }
+      Picker("Speed unit", selection: $mapping.velocityScale) {
+        Text("m/s").tag(1.0)
+        Text("mm/s").tag(0.001)
+        Text("in/s").tag(0.0254)
+      }
+      Toggle("Use this run to fit parameters", isOn: $forFit)
+      HStack {
+        Button("Cancel") { mapOpen = false }
+        Button("Import and run") { ingest() }
+      }
+    }.padding(20).frame(width: 460)
+  }
+  private func plot() -> some View {
+    Chart(signalPoints) { p in
+      LineMark(x: .value("Time (s)", p.time), y: .value("Value", p.value)).foregroundStyle(
+        by: .value("Source", p.series))
+    }
+    .chartXAxisLabel("Time (s)").frame(minHeight: 150, maxHeight: 300)
+  }
+  private func sampleIndex(_ samples: [LiftSample]) -> Int {
+    let t = fraction * (samples.last?.t ?? 0)
+    var lo = 0
+    var hi = samples.count
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if samples[mid].t <= t { lo = mid + 1 } else { hi = mid }
+    }
+    return max(0, lo - 1)
+  }
+  private func carriage(_ lift: LiftRecord) -> some View {
+    let samples = lift.trials[trial].samples
+    let i = sampleIndex(samples)
+    let position = lift.predictions[trial][i].position
+    let bounds = heightBounds
+    return VStack(alignment: .leading) {
+      Canvas { context, size in
+        let x = size.width / 2
+        func y(_ height: Double) -> Double {
+          12 + (size.height - 24) * (bounds.upperBound - height)
+            / (bounds.upperBound - bounds.lowerBound)
+        }
+        for offset in [-25.0, 25.0] {
+          context.fill(
+            Path(CGRect(x: x + offset, y: 6, width: 2, height: size.height - 12)),
+            with: .color(.secondary))
+        }
+        context.fill(
+          Path(CGRect(x: x - 2, y: 6, width: 4, height: max(1, y(position) - 6))),
+          with: .color(.secondary))
+        context.fill(
+          Path(
+            roundedRect: CGRect(x: x - 30, y: y(position) - 5, width: 60, height: 10),
+            cornerRadius: 3), with: .color(.accentColor))
+        if let measured = samples[i].position {
+          context.stroke(
+            Path(CGRect(x: x - 35, y: y(measured) - 7, width: 70, height: 14)),
+            with: .color(.primary), lineWidth: 1.5)
+        }
+      }.frame(width: 112, height: 105)
+      Text("Lift height (m)").font(.caption)
+      Text(position.formatted(.number.precision(.fractionLength(3)))).monospacedDigit()
+    }.accessibilityElement(children: .combine)
+  }
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        if let lift = doc.lift {
+          HStack {
+            Text("Motor-driven lift").font(.title)
+            Spacer()
+            Button("Import sensor CSV…") { chooseRun() }
+          }
+          HStack {
+            Text("Moving load (kg)")
+            TextField("kg", text: $massText).frame(width: 75)
+            Button("Run") { run() }
+            Button("Fit calibration runs") { run(true) }.disabled(
+              !lift.trials.contains(where: \.calibration))
+          }
+          DisclosureGroup("Motor, transmission and thermal parameters") {
+            Grid(alignment: .leading) {
+              GridRow {
+                Text("Gear reduction")
+                TextField("ratio", value: $advanced.ratio, format: .number)
+                Text("Drum radius (m)")
+                TextField("radius", value: $advanced.radius, format: .number)
+              }
+              GridRow {
+                Text("Motor count")
+                TextField("count", value: $advanced.motors, format: .number)
+                Text("Current limit per motor (A)")
+                TextField("A", value: $advanced.currentLimit, format: .number)
+              }
+              GridRow {
+                Text("Resistance at 20 °C (Ω)")
+                TextField("Ω", value: $advanced.resistance, format: .number)
+                Text("Ambient (°C)")
+                TextField("°C", value: $advanced.ambient, format: .number)
+              }
+              GridRow {
+                Text("Winding capacity (J/K)")
+                TextField("J/K", value: $advanced.windingCapacity, format: .number)
+                Text("Case capacity (J/K)")
+                TextField("J/K", value: $advanced.caseCapacity, format: .number)
+              }
+            }.textFieldStyle(.roundedBorder)
+          }
+          HStack {
+            Picker("Recording", selection: $trial) {
+              ForEach(lift.trials.indices, id: \.self) { i in
+                Text(
+                  lift.trials[i].name
+                    + (lift.trials[i].calibration ? " · calibration" : " · evaluation")
+                ).tag(i)
+              }
+            }
+            Picker("Signal", selection: $channel) {
+              ForEach(LiftRecord.channels.indices, id: \.self) { i in
+                Text(LiftRecord.channels[i]).tag(i)
+              }
+            }
+          }
+          HStack {
+            if lift.predictions.indices.contains(trial), !lift.predictions[trial].isEmpty {
+              carriage(lift)
+            }
+            plot()
+          }
+          if lift.trials.indices.contains(trial), lift.predictions.indices.contains(trial),
+            !lift.predictions[trial].isEmpty
+          {
+            let i = sampleIndex(lift.trials[trial].samples)
+            let sample = lift.trials[trial].samples[i]
+            let value = lift.predictions[trial][i][channel]
+            HStack {
+              Button(playing ? "Pause" : "Play") {
+                if !playing && fraction >= 1 { fraction = 0 }
+                playing.toggle()
+              }
+              Slider(value: $fraction, in: 0...1, onEditingChanged: { if $0 { playing = false } })
+                .accessibilityLabel("Recording time")
+              Text(
+                "\(sample.t.formatted()) s   Predicted \(value.formatted())   Measured \(LiftRecord.measured(sample,channel)?.formatted() ?? "—")"
+              ).monospacedDigit()
+            }
+          }
+          if let s = lift.score(trial, channel) {
+            Text(
+              "RMS error \(s.0.formatted())   ·   Peak error \(s.1.formatted())   ·   \(s.2) measurements"
+            )
+          } else {
+            Text("Prediction only for this signal").foregroundStyle(.secondary)
+          }
+          if let worst = lift.trials.indices.compactMap({ i in
+            lift.score(i, channel).map { (i, $0.0) }
+          }).max(by: { $0.1 < $1.1 }) {
+            Button("Largest RMS for this signal · " + lift.trials[worst.0].name) { trial = worst.0 }
+          }
+          if let fit = lift.fitLog { Text(fit).foregroundStyle(.secondary) }
+        } else if let mech = doc.mechanism {
+          Text(mech.name).font(.title)
+          if mech.poses != nil {
+            MechanismPreview(model: mech, fraction: fraction).frame(minHeight: 130, maxHeight: 220)
+            HStack {
+              Text("Replay")
+              Slider(value: $fraction, in: 0...1)
+              Text(fraction.formatted(.percent.precision(.fractionLength(0))))
+            }
+          }
+
+          let elements = mech.inventory.split(separator: "\n")
+          let bodies = elements.filter { $0.hasPrefix("body\t") }
+          HStack {
+            Picker("Body", selection: $bodyID) {
+              ForEach(Array(bodies.enumerated()), id: \.offset) { i, line in
+                let f = line.components(separatedBy: "\t")
+                Text(f.count > 2 && !f[2].isEmpty ? "\(i)  " + f[2] : "Body \(i)").tag(i)
+              }
+            }
+            Text("Mass ×")
+            TextField("Scale", text: $massText).frame(width: 55)
+            Text("Drive fraction")
+            TextField("Drive", text: $driveText).frame(width: 65)
+          }
+          HStack {
+            Picker("Solver", selection: $backend) {
+              Text("Numi projected").tag("projected")
+              Text("MuJoCo reference").tag("mujoco")
+            }
+            Stepper("\(durationSteps) steps", value: $durationSteps, in: 10...2000, step: 10)
+            Button("Run") { run() }
+            Button("Compare MuJoCo") {
+              execute { input in
+                var d = input
+                try d.mechanism!.compare()
+                return d
+              }
+            }.disabled(changed || backend != "projected")
+          }
+          if let header = mech.trace.split(separator: "\n").first {
+            let columns = header.split(separator: ",").dropFirst().map(String.init)
+            Picker("Signal", selection: $selectedQ) {
+              ForEach(Array(columns.enumerated()), id: \.offset) { i, n in Text(n).tag(i) }
+            }
+          }
+          plot()
+          DisclosureGroup("Bodies, joints, actuator limits and collision geometry") {
+            Text(
+              "Body rows list parent ID, mass (kg) and principal inertias (kg·m²). Joint rows list body, type, limit flag and range (rad or m). Actuator rows list control limits. Geom rows list body, type and collision masks."
+            ).font(.caption)
+            ScrollView([.horizontal, .vertical]) {
+              Text(mech.inventory).font(.system(.caption, design: .monospaced)).textSelection(
+                .enabled)
+            }.frame(maxHeight: 85)
+            TextField("Range edit, e.g. joint 0 -0.5 0.5 or actuator 0 -1 1", text: $rangeEdits)
+              .textFieldStyle(.roundedBorder)
+          }
+          Text(mech.diagnostics.trimmingCharacters(in: .whitespacesAndNewlines)).font(.caption)
+        }
+        HStack {
+          Button("Save study…") { save(csv: false) }.disabled(changed)
+          Button("Export CSV…") { save(csv: true) }.disabled(changed)
+          Button("Replay saved results") {
+            execute { input in
+              try input.verify()
+              return input
+            }
+          }.disabled(changed)
+          if busy { ProgressView().controlSize(.small) }
+          Text(changed ? "Run to apply edits" : status).foregroundStyle(.secondary).textSelection(
+            .enabled)
+        }
+      }.padding(22)
+    }.disabled(busy)
+      .task(id: playing) {
+        guard playing, let l = doc.lift, l.trials.indices.contains(trial),
+          let length = l.trials[trial].samples.last?.t, length > 0
+        else { return }
+        let initial = fraction
+        let start = ProcessInfo.processInfo.systemUptime
+        while !Task.isCancelled {
+          fraction = min(1, initial + (ProcessInfo.processInfo.systemUptime - start) / length)
+          if fraction >= 1 {
+            playing = false
+            return
+          }
+          do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
+        }
+      }.sheet(isPresented: $mapOpen) { mapSheet }
+      .onAppear {
+        rangeEdits = doc.mechanism?.rangeEdits ?? ""
+        advanced = doc.lift?.parameters ?? LiftParameters()
+        massText = String(doc.lift?.parameters.mass ?? doc.mechanism?.massScale ?? 1)
+        driveText = String(doc.mechanism?.drive ?? 0)
+        bodyID = doc.mechanism?.body ?? 0
+        backend = doc.mechanism?.backend ?? "projected"
+        durationSteps = doc.mechanism?.steps ?? 100
+        refresh()
+      }
+      .onChange(of: trial) {
+        playing = false
+        fraction = 0
+        refresh()
+      }.onChange(of: channel) { refresh() }.onChange(of: selectedQ) { refresh() }
+      .onChange(of: rangeEdits) { updateDirty() }.onChange(of: advanced) { updateDirty() }.onChange(
+        of: massText
+      ) { updateDirty() }.onChange(of: driveText) { updateDirty() }
+      .onChange(of: bodyID) { updateDirty() }.onChange(of: backend) { updateDirty() }.onChange(
+        of: durationSteps
+      ) { updateDirty() }
+  }
+  private func updateDirty() {
+    if let lift = doc.lift {
+      changed = advanced != lift.parameters || Double(massText) != lift.parameters.mass
+    } else if let m = doc.mechanism {
+      changed =
+        rangeEdits != (m.rangeEdits ?? "") || Double(massText) != m.massScale
+        || Double(driveText) != m.drive || bodyID != m.body || backend != m.backend
+        || durationSteps != m.steps
+    }
+
+  }
+}

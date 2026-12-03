@@ -393,11 +393,11 @@ private final class StudyStartButton: NSButton {
 @MainActor
 final class NumiStartWindow {
     private let window: NSWindow
-    enum Example { case panda, effort, circuit }
+    enum Example { case measuredLift, lift, panda, effort, circuit }
     private var examples: [Example: NSButton] = [:]
     private let heaterButton: NSButton
-    init(open: @escaping () -> Void, panda: @escaping () -> Void, effort: @escaping () -> Void, circuit: @escaping () -> Void, pendulum: @escaping () -> Void, heater: @escaping () -> Void, fit: @escaping () -> Void, resume: (() -> Void)?) {
-        let panel = NSWindow(contentRect: NSRect(x:0,y:0,width:530,height:400), styleMask:[.titled,.closable],backing:.buffered,defer:false)
+    init(lift: @escaping () -> Void, measuredLift: @escaping () -> Void, mechanism: @escaping () -> Void, open: @escaping () -> Void, panda: @escaping () -> Void, effort: @escaping () -> Void, circuit: @escaping () -> Void, pendulum: @escaping () -> Void, heater: @escaping () -> Void, fit: @escaping () -> Void, resume: (() -> Void)?) {
+        let panel = NSWindow(contentRect: NSRect(x:0,y:0,width:530,height:520), styleMask:[.titled,.closable],backing:.buffered,defer:false)
         window = panel
         panel.title = "Start Here"; panel.isReleasedWhenClosed = false
         func button(_ title: String, _ action: @escaping () -> Void) -> NSButton {
@@ -411,6 +411,11 @@ final class NumiStartWindow {
         stack.addArrangedSubview(button("Open my model or study…",open))
         let label = NSTextField(labelWithString:"Experiments")
         label.font = .boldSystemFont(ofSize: 13); stack.addArrangedSubview(label)
+        let liftButton=button("Design a motor-driven lift",lift)
+        stack.addArrangedSubview(liftButton)
+        let measuredButton=button("Compare a lift with measured sensors",measuredLift)
+        stack.addArrangedSubview(measuredButton)
+        stack.addArrangedSubview(button("Inspect an external mechanism…",mechanism))
         let pandaButton = button("Run the Panda tabletop grasp", panda)
         stack.addArrangedSubview(pandaButton)
         let effortButton = button("Compare Panda torque with sensor measurements", effort)
@@ -419,7 +424,7 @@ final class NumiStartWindow {
         stack.addArrangedSubview(circuitButton)
         stack.addArrangedSubview(button("How much drive keeps a pendulum within its travel limit?",pendulum))
         heaterButton = button("Which resistance keeps a heater below 35 °C?",heater)
-        examples = [.panda: pandaButton, .effort: effortButton, .circuit: circuitButton]
+        examples = [.measuredLift:measuredButton,.lift:liftButton,.panda: pandaButton, .effort: effortButton, .circuit: circuitButton]
         stack.addArrangedSubview(heaterButton)
         stack.addArrangedSubview(button("Fit a heater step from CSV…",fit))
         if let resume { stack.addArrangedSubview(button("Reopen last document",resume)) }

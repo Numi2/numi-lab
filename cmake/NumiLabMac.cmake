@@ -1,6 +1,6 @@
 set(numi_mac_resources "${CMAKE_CURRENT_BINARY_DIR}/generated/numi-mac")
 set(numi_mac_contents "Numi Lab.app/Contents")
-set(NUMI_MAC_BUILD_NUMBER "25" CACHE STRING "Numi Lab Mac app build number")
+set(NUMI_MAC_BUILD_NUMBER "26" CACHE STRING "Numi Lab Mac app build number")
 configure_file(packaging/macos/Info.plist.in "${numi_mac_resources}/Info.plist" @ONLY)
 
 option(NUMI_MAC_AOT_PIPELINES "Include precompiled Metal pipelines in Numi Lab.app" ON)
@@ -44,7 +44,8 @@ add_custom_command(
 )
 install(DIRECTORY "${numi_panda_project}" DESTINATION "${numi_mac_contents}/Resources/Examples"
         COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
-install(FILES "${numi_mac_examples}/Mounted Panda.numieffort" "${numi_mac_examples}/Panda-data-notice.txt"
+install(FILES "${numi_mac_examples}/Measured lift.numibench" "${numi_mac_examples}/Lift-data-notice.txt"
+              "${numi_mac_examples}/Mounted Panda.numieffort" "${numi_mac_examples}/Panda-data-notice.txt"
         DESTINATION "${numi_mac_contents}/Resources/Examples" COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
 
 add_custom_target(numi_lab_macos_pipeline_inputs DEPENDS
@@ -147,6 +148,9 @@ install(TARGETS metalrobo
     LIBRARY DESTINATION "${numi_mac_contents}/Frameworks"
     COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
 if(numi_mj_dir)
+    install(TARGETS metalrobo_mechanism RUNTIME DESTINATION "${numi_mac_contents}/Helpers" COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
+    install(FILES "${numi_mechanism_dir}/lib/libmujoco.4.1.0.dylib" DESTINATION "${numi_mac_contents}/Frameworks" COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
+    install(DIRECTORY "${numi_mechanism_dir}/mujoco_core-4.1.0.dist-info/licenses/" DESTINATION "${numi_mac_contents}/Resources/Mechanism-MuJoCo-licenses" COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
     install(FILES "${numi_mj_dir}/lib/libmujoco.4.0.1.dylib"
         DESTINATION "${numi_mac_contents}/Frameworks" COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
     install(DIRECTORY "${numi_mj_dir}/mujoco_core-4.0.1.dist-info/licenses/"

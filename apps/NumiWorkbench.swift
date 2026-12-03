@@ -1,0 +1,266 @@
+import Foundation
+
+struct MechanismRecord: Codable {
+  var name: String
+  var packed: Data
+  var inventory: String
+  var rangeEdits: String?
+  var steps = 100
+  var drive = 0.08
+  var body = 0
+  var massScale = 1.0
+  var backend = "projected"
+  var referenceTrace: String?
+  var poses: Data?
+  var trace = ""
+  var diagnostics = ""
+  static func scratch<T>(_ action: (URL) throws -> T) throws -> T {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    return try action(dir)
+  }
+  @discardableResult static func helper(_ args: [String], _ dir: URL) throws -> String {
+    let process = Process()
+    process.executableURL = Bundle.main.bundleURL.appending(
+      path: "Contents/Helpers/metalrobo_mechanism")
+    process.arguments = args
+    let path = dir.appending(path: "command.log")
+    try Data().write(to: path)
+    let file = try FileHandle(forWritingTo: path)
+    defer { try? file.close() }
+    process.standardError = file
+    process.standardOutput = file
+    try process.run()
+    process.waitUntilExit()
+    let text = try String(contentsOf: path, encoding: .utf8)
+    guard process.terminationStatus == 0 else {
+      throw NetworkError(
+        text.isEmpty ? "Mechanism helper stopped before completing the run." : text)
+    }
+    return text
+  }
+  static func load(_ xml: URL) throws -> Self {
+    try scratch { dir in
+      let model = dir.appending(path: "model.mjb")
+      try helper(["--compile-mechanism", xml.path, model.path], dir)
+      let info = try helper(["--inspect-mechanism", model.path], dir)
+      guard let size = try model.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 48 << 20
+      else { throw NetworkError("Embedded model exceeds 48 MiB.") }
+      return Self(name: xml.lastPathComponent, packed: try Data(contentsOf: model), inventory: info)
+    }
+  }
+  mutating func run() throws {
+    guard packed.count <= 48 << 20, ["projected", "mujoco"].contains(backend),
+      (1...10000).contains(steps), abs(drive) <= 1, massScale >= 0.05, massScale <= 20
+    else { throw NetworkError("Invalid mechanism run settings.") }
+    let output = try Self.scratch { dir in
+      let model = dir.appending(path: "model.mjb")
+      let file = dir.appending(path: "trace.csv")
+      try packed.write(to: model)
+      let actual = try Self.helper(["--inspect-mechanism", model.path], dir)
+      guard actual == inventory else {
+        throw NetworkError("The embedded body and joint inventory changed.")
+      }
+      var args = [
+        "--run-mechanism", model.path, file.path, backend, String(steps), String(drive),
+        String(body), String(massScale), dir.appending(path: "poses").path,
+      ]
+      if let edits = rangeEdits, !edits.isEmpty {
+        guard edits.utf8.count <= 16384 else { throw NetworkError("Too many mechanism edits.") }
+        let url = dir.appending(path: "ranges.tsv")
+        try edits.write(to: url, atomically: true, encoding: .utf8)
+        args.append(url.path)
+      }
+      let message = try Self.helper(args, dir)
+      return (
+        try String(contentsOf: file, encoding: .utf8), message,
+        try Data(contentsOf: dir.appending(path: "poses"))
+      )
+    }
+    trace = output.0
+    diagnostics = output.1
+    poses = output.2
+    referenceTrace = nil
+  }
+  mutating func compare() throws {
+    guard backend == "projected" else {
+      throw NetworkError("Select the Numi projected solver to compare it with MuJoCo.")
+    }
+    var reference = self
+    reference.backend = "mujoco"
+    try reference.run()
+    referenceTrace = reference.trace
+  }
+  func verify() throws {
+    var new = self
+    try new.run()
+    try Self.match(trace, new.trace)
+    guard let poses, let reproduced = new.poses, poses.count == reproduced.count else {
+      throw NetworkError("Missing or incomplete mechanism preview frames.")
+    }
+    if poses != reproduced {
+      let matches = poses.withUnsafeBytes { saved in
+        reproduced.withUnsafeBytes { fresh in
+          stride(from: 0, to: saved.count, by: MemoryLayout<Float>.size).allSatisfy { i in
+            let a = saved.loadUnaligned(fromByteOffset: i, as: Float.self)
+            let b = fresh.loadUnaligned(fromByteOffset: i, as: Float.self)
+            return a.isFinite && b.isFinite && abs(a - b) <= 1e-5 * max(1, abs(b))
+          }
+        }
+      }
+      guard matches else { throw NetworkError("Mechanism replay changed preview geometry.") }
+    }
+    if let ref = referenceTrace {
+      try new.compare()
+      try Self.match(ref, new.referenceTrace!)
+    }
+  }
+  private static func match(_ trace: String, _ reproduced: String) throws {
+    let a = trace.split(separator: "\n")
+    let b = reproduced.split(separator: "\n")
+    guard a.count == b.count, a.first == b.first else {
+      throw NetworkError("Mechanism replay changed trace shape.")
+    }
+    for (x, y) in zip(a.dropFirst(), b.dropFirst()) {
+      let row = x.split(separator: ",")
+      let other = y.split(separator: ",")
+      guard row.count == other.count,
+        zip(row, other).allSatisfy({ p, q in
+          guard let v = Double(p), let w = Double(q), v.isFinite, w.isFinite else { return false }
+          return abs(v - w) <= 1e-8 * max(1, abs(w))
+        })
+      else { throw NetworkError("Mechanism replay diverged from the saved trace.") }
+    }
+  }
+}
+
+struct LiftMapping: Codable {
+  var time = "time_s", voltage = "voltage_V", position = "position_m", velocity = "speed_m_s",
+    current = "current_A", winding = "winding_C", housing = "case_C"
+  var timeScale = 1.0, positionScale = 1.0, velocityScale = 1.0
+  func read(_ url: URL, calibration: Bool) throws -> LiftTrial {
+    let csv = try StudyCSV(url)
+    guard [timeScale, positionScale, velocityScale].allSatisfy({ $0.isFinite && $0 > 0 }) else {
+      throw NetworkError("Unit conversion factors must be positive.")
+    }
+    let u = try csv.curve(time: time, signal: voltage)
+    func values(_ key: String) throws -> [Double]? {
+      try csv.headers.contains(key) ? csv.curve(time: time, signal: key).value : nil
+    }
+    let x = try values(position)
+    let v = try values(velocity)
+    let a = try values(current)
+    let w = try values(winding)
+    let c = try values(housing)
+    let rows = u.time.indices.map { i in
+      LiftSample(
+        t: (u.time[i] - u.time[0]) * timeScale, volts: u.value[i],
+        position: x.map { $0[i] * positionScale }, velocity: v.map { $0[i] * velocityScale },
+        current: a?[i], winding: w?[i], housing: c?[i])
+    }
+    let trial = LiftTrial(
+      name: url.deletingPathExtension().lastPathComponent, calibration: calibration, samples: rows)
+    try trial.validate()
+    return trial
+  }
+}
+struct BenchProject: Codable {
+  var version = 1
+  var lift: LiftRecord?
+  var mechanism: MechanismRecord?
+  static func example() -> Self { Self(lift: .example()) }
+  mutating func run() throws {
+    try check()
+    if lift != nil { try lift!.run() } else { try mechanism!.run() }
+  }
+  func check() throws {
+    guard version == 1, (lift == nil) != (mechanism == nil) else {
+      throw NetworkError("Unknown or ambiguous engineering workbench document.")
+    }
+  }
+  func verify() throws {
+    try check()
+    try lift?.verify()
+    try mechanism?.verify()
+  }
+  static func read(_ url: URL) throws -> Self {
+    guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 128 << 20
+    else { throw NetworkError("Workbench file exceeds 128 MiB.") }
+    let doc = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    try doc.check()
+    if let lift = doc.lift {
+      try lift.parameters.validate()
+      for t in lift.trials { try t.validate() }
+    }
+    return doc
+  }
+  func write(_ url: URL) throws {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    try encoder.encode(self).write(to: url, options: .atomic)
+  }
+  static func command(_ args: [String]) throws -> Bool {
+    guard let op = args.first else { return false }
+    func url(_ i: Int) -> URL { URL(fileURLWithPath: args[i]) }
+    switch op {
+    case "--make-lift":
+      guard args.count == 2 else { throw NetworkError("--make-lift OUTPUT.numibench") }
+      var doc = example()
+      try doc.run()
+      try doc.write(url(1))
+    case "--import-lift-run":
+      guard args.count == 5 || args.count == 6, ["fit", "test"].contains(args[3]) else {
+        throw NetworkError("--import-lift-run DOCUMENT CSV fit|test OUTPUT [MAPPING.json]")
+      }
+      var doc = try read(url(1))
+      guard var lift = doc.lift else { throw NetworkError("Choose a lift document.") }
+      let map =
+        try args.count == 6
+        ? JSONDecoder().decode(LiftMapping.self, from: Data(contentsOf: url(5))) : LiftMapping()
+      if lift.onlyAuthoredSchedules { lift.trials = [] }
+      lift.trials.append(try map.read(url(2), calibration: args[3] == "fit"))
+      doc.lift = lift
+      try doc.run()
+      try doc.write(url(4))
+    case "--fit-lift":
+      guard args.count == 3 else { throw NetworkError("--fit-lift DOCUMENT OUTPUT") }
+      var doc = try read(url(1))
+      guard doc.lift != nil else { throw NetworkError("Choose a lift document.") }
+      try doc.lift!.fit()
+      try doc.write(url(2))
+    case "--make-mechanism":
+      guard args.count == 3 else {
+        throw NetworkError("--make-mechanism MODEL.xml OUTPUT.numibench")
+      }
+      var doc = Self(mechanism: try MechanismRecord.load(url(1)))
+      try doc.run()
+      try doc.write(url(2))
+    case "--run-bench", "--verify-bench", "--export-bench":
+      guard args.count == (op == "--verify-bench" ? 2 : 3) else {
+        throw NetworkError("Supply a workbench document and the requested output path.")
+      }
+      var doc = try read(url(1))
+      if op == "--verify-bench" {
+        try doc.verify()
+        print("Workbench replay passed.")
+      } else if op == "--run-bench" {
+        try doc.run()
+        try doc.write(url(2))
+      } else {
+        try doc.verify()
+        try (doc.lift?.csv() ?? doc.mechanism!.trace).write(
+          to: url(2), atomically: true, encoding: .utf8)
+      }
+    case "--compare-bench":
+      guard args.count == 3 else { throw NetworkError("--compare-bench MECHANISM OUTPUT") }
+      var doc = try read(url(1))
+      guard doc.mechanism != nil else { throw NetworkError("Choose a mechanism.") }
+      try doc.verify()
+      try doc.mechanism!.compare()
+      try doc.write(url(2))
+    default: return false
+    }
+    return true
+  }
+}

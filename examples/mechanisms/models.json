@@ -1,0 +1,42 @@
+{
+  "inverted_pendulum": {
+    "url": "https://raw.githubusercontent.com/Farama-Foundation/Gymnasium/ee658619cf3731725469ac463dfeba1397ae8a94/gymnasium/envs/mujoco/assets/inverted_pendulum.xml",
+    "sha256": "80910a9af85cd47072be82d6f92c5e6a115d0eecc3eb464e58542b285c89fb7f"
+  },
+  "inverted_double_pendulum": {
+    "url": "https://raw.githubusercontent.com/Farama-Foundation/Gymnasium/ee658619cf3731725469ac463dfeba1397ae8a94/gymnasium/envs/mujoco/assets/inverted_double_pendulum.xml",
+    "sha256": "2b4eadf03bd79a8772abd4c1a626b5755747f841801a694ea9528cc49211ba46"
+  },
+  "reacher": {
+    "url": "https://raw.githubusercontent.com/Farama-Foundation/Gymnasium/ee658619cf3731725469ac463dfeba1397ae8a94/gymnasium/envs/mujoco/assets/reacher.xml",
+    "sha256": "3fabc64fc738326485a8231a9a649f784090a0c3d8215f8d2ccd6038b8e60cc4"
+  },
+  "pusher": {
+    "url": "https://raw.githubusercontent.com/Farama-Foundation/Gymnasium/ee658619cf3731725469ac463dfeba1397ae8a94/gymnasium/envs/mujoco/assets/pusher.xml",
+    "sha256": "561fb1a4f254afbbcdaf44b980aeaeb1a77ed67773f5f4d1653ecf2e1457dff5"
+  },
+  "hopper": {
+    "url": "https://raw.githubusercontent.com/Farama-Foundation/Gymnasium/ee658619cf3731725469ac463dfeba1397ae8a94/gymnasium/envs/mujoco/assets/hopper.xml",
+    "sha256": "3ce93a055ffdcd83c0c701d2400768e40d2cbb9532f3c4ae33377c27f8b39f9e"
+  },
+  "half_cheetah": {
+    "url": "https://raw.githubusercontent.com/Farama-Foundation/Gymnasium/ee658619cf3731725469ac463dfeba1397ae8a94/gymnasium/envs/mujoco/assets/half_cheetah.xml",
+    "sha256": "3ec252dba3e51154ee65689f5f5ebfb8d644dd5e539c5c377580969591367082"
+  },
+  "ant": {
+    "url": "https://raw.githubusercontent.com/Farama-Foundation/Gymnasium/ee658619cf3731725469ac463dfeba1397ae8a94/gymnasium/envs/mujoco/assets/ant.xml",
+    "sha256": "cd5f83ef0ea35b0969e65d360c5bacd5b74ccaef6b27e4433b5168c605e3e2be"
+  },
+  "car": {
+    "url": "https://raw.githubusercontent.com/google-deepmind/mujoco/15c53818e3648df6605b7e20fdd46c8f60bd94ad/model/car/car.xml",
+    "sha256": "fc506521837557f6c6c65c624294241315ac59a1a0679ebfaa0253755a3db13f"
+  },
+  "slider_crank": {
+    "url": "https://raw.githubusercontent.com/google-deepmind/mujoco/15c53818e3648df6605b7e20fdd46c8f60bd94ad/model/slider_crank/slider_crank.xml",
+    "sha256": "68366859c7eacf8c5f05e1e27c84587f6f7505b7e2cc61afffec0385c144004a"
+  },
+  "winch": {
+    "url": "https://raw.githubusercontent.com/google-deepmind/mujoco/15c53818e3648df6605b7e20fdd46c8f60bd94ad/model/tendon/winch.xml",
+    "sha256": "fab919c36a3a76efd0e7a8e0a516ccbd940dfc947ed5493fdf2287a6486ce359"
+  }
+}
