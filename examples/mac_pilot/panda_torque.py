@@ -222,20 +222,33 @@ def matched_project(exe, project, out):
     return target
 
 
-def reference(model, state):
+def reference(model, state, support_z=None):
     d = mujoco.MjData(model)
     out = []
-    for row in state:
+    for index, row in enumerate(state):
         d.qpos[:], d.qvel[:], acc = np.split(row, 3)
         mujoco.mj_forward(model, d)
         d.qacc[:] = acc
         tau = np.zeros(model.nv)
         mujoco.mj_rne(model, d, 1, tau)
+        if support_z is not None and support_z[index] != 0:
+            point = model.body("comparison_payload").id
+            external = np.zeros(model.nv)
+            mujoco.mj_applyFT(
+                model,
+                d,
+                np.array([0.0, 0.0, support_z[index]]),
+                np.zeros(3),
+                d.xpos[point],
+                point,
+                external,
+            )
+            tau -= external
         out.append(tau[:7])
     return np.asarray(out)
 
 
-def tabletop_attachment(path, model, times, state, aperture):
+def tabletop_clearance(path, model, times, state):
     """Estimate load transfer from kinematics; there is no independent contact label."""
     with path.open() as f:
         raw = list(csv.DictReader(f))
@@ -266,7 +279,7 @@ def tabletop_attachment(path, model, times, state, aperture):
     above_table = np.array([height(q[:7]) for q in state]) - np.interp(
         times, t[edges], anchors
     )
-    return (aperture == 0.3) & (above_table > 0.003)
+    return above_table
 
 
 def native(exe, project, input_table, output, mass, schedule=False):
@@ -332,7 +345,12 @@ def main(args):
     scheduled_parity = 0.0
     score_models = ["bare", "loaded", "adjusted", "matched", "mujoco"]
     if args.tabletop_payload:
-        score_models += ["scheduled", "mujoco_scheduled"]
+        score_models += [
+            "scheduled",
+            "mujoco_scheduled",
+            "supported",
+            "mujoco_supported",
+        ]
     identified_max_error = 0.0
     matched = matched_project(exe, project, out)
     reserved = {
@@ -413,7 +431,9 @@ def main(args):
             ),
         )
         if args.tabletop_payload:
-            attached = tabletop_attachment(path, bare_reference, t, state, jaw)
+            clearance = tabletop_clearance(path, bare_reference, t, state)
+            closed = jaw == 0.3
+            attached = closed & (clearance > 0.003)
             scheduled_input = folder / "tabletop-states.csv"
             csv_table(
                 scheduled_input,
@@ -442,7 +462,50 @@ def main(args):
             np.testing.assert_array_equal(
                 predicted, np.where(attached[:, None], loaded, bare)
             )
-            record.update(scheduled=predicted, mujoco_scheduled=expected)
+            # Keep the grasped mass and its inertia even while the table supports its weight.
+            support_z = (
+                -bare_reference.opt.gravity[2]
+                * mass
+                * closed
+                * np.clip(1 - clearance / 0.003, 0, 1)
+            )
+            support_input = folder / "support-states.csv"
+            csv_table(
+                support_input,
+                ["time_s"]
+                + [s + "." + j for s in ["q", "v", "a"] for j in JOINTS]
+                + ["payload_attached", "payload_support_z_N"],
+                np.column_stack((t, state, closed, support_z)),
+            )
+            support_native = native(
+                exe, project, support_input, folder / "supported.csv", mass, True
+            )
+            support_matched = native(
+                exe,
+                matched,
+                support_input,
+                folder / "matched-supported.csv",
+                mass,
+                True,
+            )
+            support_mu = mu.copy()
+            support_mu[~closed] = expected[~closed]
+            supported_rows = support_z > 0
+            support_mu[supported_rows] = reference(
+                models[weight], state[supported_rows], support_z[supported_rows]
+            )
+            scheduled_parity = max(
+                scheduled_parity, float(np.max(abs(support_matched - support_mu)))
+            )
+            outputs[group + "/" + path.stem + "/supported"] = digest(
+                folder / "supported.csv"
+            )
+            record.update(
+                scheduled=predicted,
+                mujoco_scheduled=expected,
+                supported=support_native,
+                mujoco_supported=support_mu,
+            )
             record["mask"].update(
                 hold_carried=held & attached, hold_released=held & ~attached
             )
@@ -491,6 +554,9 @@ def main(args):
         if args.tabletop_payload
         else None,
         payload_schedule="jaw closed and hand point >3 mm above transition height"
+        if args.tabletop_payload
+        else None,
+        support_model="closed grasp; upward force mg times clip(1 - clearance / 3 mm, 0, 1)"
         if args.tabletop_payload
         else None,
         joints=ARM,

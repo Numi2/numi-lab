@@ -57,7 +57,7 @@ struct Payload {
 // derivative of native point velocity is taken at fixed q̇. The supported
 // fixed-base scalar joints have q̇ = v, including prismatic coordinates.
 void addPayload(const EngineModel &model, const Payload &load, const ArticulatedDynamicsConfig &config,
-                const Vec &q, const Vec &v, const Vec &a, Vec &effort) {
+                const Vec &q, const Vec &v, const Vec &a, double supportZ, Vec &effort) {
     const auto n = v.size();
     Vec jac(3 * n), scratch(3 * n);
     std::array<ArticulatedPointKinematics, 1> point{}, plus{}, minus{};
@@ -84,7 +84,7 @@ void addPayload(const EngineModel &model, const Payload &load, const Articulated
     for (int axis = 0; axis < 3; ++axis) {
         for (std::size_t k = 0; k < n; ++k)
             acceleration[axis] += jac[axis * n + k] * a[k];
-        const double force = load.mass * (acceleration[axis] - config.gravity[axis]);
+        const double force = load.mass * (acceleration[axis] - config.gravity[axis]) - (axis == 2 ? supportZ : 0.0);
         for (std::size_t k = 0; k < n; ++k)
             effort[k] += jac[axis * n + k] * force;
     }
@@ -175,10 +175,13 @@ int numiJointEffort(int argc, const char *const *argv) {
     };
     const auto time = column("time_s");
     std::optional<std::size_t> attachment;
+    std::optional<std::size_t> support;
     if (scheduled) {
         if (!load)
             throw std::invalid_argument("A payload schedule requires --point-load BODY KG X Y Z.");
         attachment = column("payload_attached");
+        if (index.contains("payload_support_z_N"))
+            support = column("payload_support_z_N");
     }
     const bool moving = std::any_of(header.begin(), header.end(), [](const auto &h) {
         return h.starts_with("v.") || h.starts_with("a.");
@@ -266,8 +269,11 @@ int numiJointEffort(int argc, const char *const *argv) {
                 throw std::invalid_argument("payload_attached must be 0 or 1 at sample " + std::to_string(rows));
             attached = state == 1;
         }
-        if (attached && load && load->mass > 0)
-            addPayload(model, *load, config, q, v, a, tau);
+        const double supportZ = support ? number(row[*support]) : 0.0;
+        if (supportZ < 0 || (!attached && supportZ != 0))
+            throw std::invalid_argument("Upward support must be nonnegative and zero for detached samples.");
+        if (attached && load && (load->mass > 0 || supportZ > 0))
+            addPayload(model, *load, config, q, v, a, supportZ, tau);
         out << t;
         for (double value : tau) {
             if (!std::isfinite(value))

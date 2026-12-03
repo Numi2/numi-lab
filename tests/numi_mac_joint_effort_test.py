@@ -148,6 +148,43 @@ def test(app):
         subprocess.run([exe, "--verify-effort", record], check=True)
         scheduled_record = record.read_bytes()
         assert json.loads(scheduled_record)["format"] == 2
+
+        def support(values):
+            with states.open("w") as f:
+                writer = csv.writer(f)
+                writer.writerow([*rows[0], "payload_attached", "payload_support_z_N"])
+                for row, attached, force in zip(rows[1:], [0, 1, 1], values):
+                    writer.writerow([*row, attached, force])
+
+        support([0, 0.8, 1.2])
+        expected = loaded.copy()
+        expected[0] = bare[0]
+        body = model.body("payload").id
+        for i, force in [(1, 0.8), (2, 1.2)]:
+            d.qpos[:] = q[i]
+            mujoco.mj_forward(model, d)
+            applied = np.zeros(2)
+            mujoco.mj_applyFT(
+                model,
+                d,
+                np.array([0.0, 0.0, force]),
+                np.zeros(3),
+                d.xpos[body],
+                body,
+                applied,
+            )
+            expected[i] -= applied
+        np.testing.assert_allclose(
+            native(*options, "--payload-schedule"), expected, atol=2e-5
+        )
+        subprocess.run(save, check=True)
+        subprocess.run([exe, "--verify-effort", record], check=True)
+        scheduled_record = record.read_bytes()
+        assert json.loads(scheduled_record)["format"] == 3
+        for invalid in [[0.1, 0, 0], [0, -1, 0]]:
+            support(invalid)
+            assert subprocess.run(save, stderr=subprocess.PIPE).returncode
+            assert record.read_bytes() == scheduled_record
         schedule([0, 0.5, 1])
         previous_output = output.read_bytes()
         assert subprocess.run(

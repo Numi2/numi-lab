@@ -26,6 +26,7 @@ struct JointEffortRecord: Codable {
     let signals: [RecordedSignal]
     let observed: [String: StudyCurve]
     let attachment: [Double]?
+    let support: [Double]?
     let differences: [String]
   }
   let format: Int
@@ -54,7 +55,7 @@ struct JointEffortRecord: Codable {
     return try body(folder)
   }
   private func checkInputs() throws {
-    guard (format == 1 || (format == 2 && load != nil)), !world.isEmpty, world.count <= 64 << 20, !states.isEmpty,
+    guard (format == 1 || ((format == 2 || format == 3) && load != nil)), !world.isEmpty, world.count <= 64 << 20, !states.isEmpty,
       states.count <= 8 << 20,
       (measurements?.count ?? 0) <= 8 << 20, result.count <= 8 << 20
     else { throw NetworkError("Unsupported effort record or table size.") }
@@ -82,7 +83,7 @@ struct JointEffortRecord: Codable {
       if let load {
         args += ["--point-load", load.body, String(load.kg)] + load.offset.map { String($0) }
       }
-      if format == 2 { args.append("--payload-schedule") }
+      if format >= 2 { args.append("--payload-schedule") }
       process.arguments = args
       process.standardError = errors
       try process.run()
@@ -136,16 +137,25 @@ struct JointEffortRecord: Codable {
         )
       }
       var attachment: [Double]?
-      if format == 2 {
+      var support: [Double]?
+      if format >= 2 {
         let motion = dir.appending(path: "states.csv")
         try states.write(to: motion)
-        let schedule = try StudyCSV(motion).curve(time: "time_s", signal: "payload_attached")
+        let inputs = try StudyCSV(motion)
+        let schedule = try inputs.curve(time: "time_s", signal: "payload_attached")
         guard schedule.time == time, schedule.value.allSatisfy({ $0 == 0 || $0 == 1 }) else {
           throw NetworkError("Payload attachment must specify 0 or 1 at every effort sample.")
         }
         attachment = schedule.value
+        if format == 3 {
+          let force = try inputs.curve(time: "time_s", signal: "payload_support_z_N")
+          guard zip(force.value, schedule.value).allSatisfy({ $0 >= 0 && ($1 == 1 || $0 == 0) }) else {
+            throw NetworkError("Upward support must be nonnegative and zero for detached samples.")
+          }
+          support = force.value
+        }
       }
-      return Plot(time: time, signals: signals, observed: observations, attachment: attachment,
+      return Plot(time: time, signals: signals, observed: observations, attachment: attachment, support: support,
                   differences: differences)
     }
   }
@@ -188,10 +198,13 @@ struct JointEffortRecord: Codable {
     else { throw NetworkError("Choose a separate .numieffort output.") }
     let motion = try bounded(states, 8 << 20)
     let header = motion.prefix { $0 != 10 && $0 != 13 }
-    let scheduled = String(decoding: header, as: UTF8.self).split(separator: ",").contains("payload_attached")
+    let columns = String(decoding: header, as: UTF8.self).split(separator: ",")
+    let scheduled = columns.contains("payload_attached")
+    let supported = columns.contains("payload_support_z_N")
+    if supported && !scheduled { throw NetworkError("Include payload_attached with the support force.") }
     if scheduled && load == nil { throw NetworkError("Specify a point payload for the attachment schedule.") }
     var record = Self(
-      format: scheduled ? 2 : 1, projectName: project.lastPathComponent, motionName: states.lastPathComponent,
+      format: supported ? 3 : (scheduled ? 2 : 1), projectName: project.lastPathComponent, motionName: states.lastPathComponent,
       measurementName: observed?.lastPathComponent,
       revision: Bundle.main.object(forInfoDictionaryKey: "NumiSourceRevision") as? String,
       world: try bounded(pack, 64 << 20),
@@ -294,7 +307,10 @@ private struct EffortResults: View {
         Text("Point payload · \(load.kg.formatted()) kg on \(load.body) · COM offset \(xyz) m")
       }
       if let states = plot.attachment, states.indices.contains(index) {
-        Text(states[index] == 1 ? "Payload carried at this sample" : "Payload detached at this sample")
+        Text(states[index] == 1 ? "Payload attached at this sample" : "Payload detached at this sample")
+      }
+      if let support = plot.support, support.indices.contains(index) {
+        Text("Upward support at this sample · \(support[index].formatted(.number.precision(.fractionLength(2)))) N")
       }
       if let measured = record.measurementName {
         Text("Sensor readings · " + measured).foregroundStyle(.secondary)
