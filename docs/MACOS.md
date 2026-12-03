@@ -330,3 +330,15 @@ Use the engineering question, alternative values and upper limit to define a dec
 **Save Study** writes a portable `.numistudy` containing the source, settings, curves, imported data and decision criterion. Mechanical studies carry the source assets and control clip, so the recipient can compile the model and rerun it without the sender's project folder. **Reproduce from model** checks all native, refined and analytical samples, with absolute tolerances of 0.0001 in the selected joint unit for mechanics and 1e-10 in the output unit for networks. An imported external reference travels with the study. Rerunning the external tool or instrument is a separate operation.
 
 The [private pilot protocol](../examples/mac_pilot/README.md) records user-owned models, unaided decisions, completion time and independent handoffs before the next public release.
+
+### Fitting a measured heater step
+
+In build 18, choose **Start Here → Fit a heater step from CSV**. Select the elapsed-time column in seconds and sensor column in °C, enter the applied constant power in watts and the elapsed time at which calibration ends. The test starts from thermal equilibrium. Both fits use only readings through the cutoff. Later readings appear on the chart with separate single-node and two-node RMS errors. The two-node model uses one heated body and a sensor with finite thermal storage. A single measured channel constrains the response time constants and steady-state gain. Individual material properties need independent measurements.
+
+The portable study includes the observations, cutoff, power, both native models and predictions. **Reproduce from model** refits the earlier readings and checks the resulting temperatures. An upper design limit is optional for these experiments. To fit the published TCLab step directly from its original logger file, run:
+
+```sh
+"$app/Contents/MacOS/metalrobo_task_rollout" --fit-thermal-step tclab-data.csv Time T1 1.6 400 heater.numistudy
+```
+
+Any design study can use a multi-column measured or reference CSV through **Add baseline data**. Select the time and signal columns and confirm their units. Existing two-column files with the canonical time and value headers open directly.

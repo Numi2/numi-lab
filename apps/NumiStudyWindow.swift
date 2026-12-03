@@ -17,13 +17,17 @@ private final class StudySession: ObservableObject {
     init(_ s: DesignStudy, url: URL?) {
         study = s; self.url = url
         alternatives = s.variants.map { String($0) }.joined(separator: ", ")
-        limit = String(s.ceiling)
+        limit = s.evaluateLimit == false ? "" : String(s.ceiling)
         dirty = url == nil
     }
     func inputs() throws -> DesignStudy {
         var copy = study
-        guard let ceiling = Double(limit), ceiling.isFinite else { throw NetworkError("Enter a finite upper limit in \(copy.unit).") }
-        copy.ceiling = ceiling
+        if copy.thermalFit != nil && limit.trimmingCharacters(in: .whitespaces).isEmpty { copy.evaluateLimit = false }
+        else {
+            guard let ceiling = Double(limit), ceiling.isFinite else { throw NetworkError("Enter a finite upper limit in \(copy.unit).") }
+            copy.ceiling = ceiling
+            if copy.thermalFit != nil { copy.evaluateLimit = true }
+        }
         let alternatives = try alternatives.split(separator: ",", omittingEmptySubsequences: false).map {
             guard let d = Double($0.trimmingCharacters(in: .whitespaces)), d.isFinite else {
                 throw NetworkError("Separate numeric variant settings with commas.")
@@ -52,11 +56,18 @@ private final class StudySession: ObservableObject {
     func measure(reference: Bool = false) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.commaSeparatedText]
-        panel.message = "Two columns: time (s),value (\(study.unit))."
+        panel.message = "Choose a CSV with time in seconds and a signal in \(study.unit)."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             var updated = try inputs()
-            let curve = try StudyCurve.measured(url, unit: study.unit)
+            let csv = try StudyCSV(url)
+            let curve: StudyCurve
+            if csv.headers == ["time (s)","value (\(study.unit))"] {
+                curve = try csv.curve(time:csv.headers[0],signal:csv.headers[1])
+            } else {
+                guard let fields = try StudyCSVSelection.choose(csv,unit:study.unit,fit:false) else { return }
+                curve = try csv.curve(time:fields.time,signal:fields.signal)
+            }
             if reference { updated.externalReference = curve; updated.referenceName = url.lastPathComponent }
             else { updated.measurement = curve; updated.measurementName = url.lastPathComponent }
             try updated.validate()
@@ -99,15 +110,22 @@ private struct StudySeries: Identifiable {
 private struct StudyWorkbench: View {
     @ObservedObject var session: StudySession
     @State private var showFine = false
+    @State private var showFitVariants = false
     private var s: DesignStudy { session.study }
     private func number(_ v: Double) -> String { String(format: "%.6g", v) }
     private var series: [StudySeries] {
-        var output = s.runs.enumerated().map { i,r in
+        let designs = s.thermalFit == nil || showFitVariants ? s.runs[...] : s.runs.prefix(1)
+        var output = designs.enumerated().map { i,r in
             StudySeries(id: i == 0 ? "Baseline · \(number(r.setting))" : "Variant · \(number(r.setting))", curve: r.curve)
         }
         if let r = s.runs.first?.reference { output.append(StudySeries(id: "Exact baseline", curve: r)) }
         if let r = s.runs.first?.refined, showFine { output.append(StudySeries(id: "Half-step baseline", curve: r)) }
         if let r = s.externalReference { output.append(StudySeries(id: "Imported reference", curve: r)) }
+        if let fit = s.thermalFit {
+            output.append(StudySeries(id:"Single-node model",curve:fit.controlCurve))
+            output.append(StudySeries(id:"Calibration readings",curve:fit.training))
+            output.append(StudySeries(id:"Later readings",curve:fit.holdout))
+        }
         if let r = s.measurement { output.append(StudySeries(id: "Measured baseline", curve: r)) }
         return output
     }
@@ -137,7 +155,7 @@ private struct StudyWorkbench: View {
                 }
                 VStack(alignment: .leading) {
                     Text("Upper limit (\(s.unit))").font(.caption)
-                    TextField("Limit", text: $session.limit).frame(width: 90)
+                    TextField(s.thermalFit == nil ? "Limit" : "Optional", text: $session.limit).frame(width: 90)
                         .onChange(of: session.limit) { session.dirty = true }
                 }
                 Picker("Evaluate", selection: $session.study.usePeak) { Text("Final value").tag(false); Text("Peak value").tag(true) }
@@ -154,11 +172,15 @@ private struct StudyWorkbench: View {
                                      series: .value("Design",line.id)).foregroundStyle(by: .value("Design", line.id))
                         }
                     }
+                    if let fit = s.thermalFit {
+                        RuleMark(x:.value("Fit cutoff (s)",fit.trainingEnd)).lineStyle(StrokeStyle(dash:[3])).foregroundStyle(.secondary)
+                    }
                     if let ceiling = Double(session.limit), ceiling.isFinite {
                         RuleMark(y: .value("Upper limit", ceiling)).lineStyle(StrokeStyle(dash: [4])).foregroundStyle(.secondary)
                     }
                 }.chartXAxisLabel("Time (s)").frame(minHeight: 155)
                 HStack {
+                    if s.thermalFit != nil { Toggle("Show design variants",isOn:$showFitVariants) }
                     Toggle("Overlay half-step baseline", isOn: $showFine).disabled(s.runs.first?.refined == nil)
                     Spacer()
                     Button("Reproduce from model") { Task { await session.run(verify: true) } }
@@ -170,11 +192,19 @@ private struct StudyWorkbench: View {
                         GridRow {
                             Text("\(index == 0 ? "Baseline" : "Variant") · \(number(r.setting))")
                             Text(number(v))
-                            Text(Double(session.limit).flatMap { $0.isFinite ? (v <= $0 ? "Within limit" : "Exceeds limit") : nil } ?? "Set limit")
+                            Text(Double(session.limit).flatMap { $0.isFinite ? (v <= $0 ? "Within limit" : "Exceeds limit") : nil } ?? (s.thermalFit == nil ? "Set limit" : "—"))
                             Text(delta(r.curve, r.refined)); Text(delta(r.curve, r.reference))
                         }
                     }
                 }.font(.callout).monospacedDigit()
+                if let fit = s.thermalFit, let run = s.runs.first,
+                   let first = try? fit.controlCurve.difference(from:fit.holdout),
+                   let second = try? run.curve.difference(from:fit.holdout) {
+                    VStack(alignment:.leading,spacing:3) {
+                        Text("\(fit.source) · \(fit.power.formatted()) W · \(fit.training.time.count) calibration samples through \(fit.trainingEnd.formatted()) s")
+                        Text("\(second.count) later readings · single-node RMS \(number(first.rms)) °C · two-node RMS \(number(second.rms)) °C · two-node max \(number(second.maximum)) °C")
+                    }.font(.callout).textSelection(.enabled)
+                }
                 if let reference = s.externalReference, let run = s.runs.first, let diff = try? run.curve.difference(from: reference) {
                     Text("\(s.referenceName ?? "Imported reference") · \(diff.count) reference samples · RMS \(number(diff.rms)) \(s.unit) · max \(number(diff.maximum)) \(s.unit)")
                 }
@@ -255,8 +285,8 @@ private final class StudyStartButton: NSButton {
 final class NumiStartWindow {
     private let window: NSWindow
     private let heaterButton: NSButton
-    init(open: @escaping () -> Void, pendulum: @escaping () -> Void, heater: @escaping () -> Void, resume: (() -> Void)?) {
-        let panel = NSWindow(contentRect: NSRect(x:0,y:0,width:480,height:260), styleMask:[.titled,.closable],backing:.buffered,defer:false)
+    init(open: @escaping () -> Void, pendulum: @escaping () -> Void, heater: @escaping () -> Void, fit: @escaping () -> Void, resume: (() -> Void)?) {
+        let panel = NSWindow(contentRect: NSRect(x:0,y:0,width:500,height:310), styleMask:[.titled,.closable],backing:.buffered,defer:false)
         window = panel
         panel.title = "Start Here"; panel.isReleasedWhenClosed = false
         func button(_ title: String, _ action: @escaping () -> Void) -> NSButton {
@@ -273,6 +303,7 @@ final class NumiStartWindow {
         stack.addArrangedSubview(button("How much drive keeps a pendulum within its travel limit?",pendulum))
         heaterButton = button("Which resistance keeps a heater below 35 °C?",heater)
         stack.addArrangedSubview(heaterButton)
+        stack.addArrangedSubview(button("Fit a heater step from CSV…",fit))
         if let resume { stack.addArrangedSubview(button("Resume last study",resume)) }
         if let area = panel.contentView {
             area.addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
@@ -287,5 +318,64 @@ final class NumiStartWindow {
     func checkHeaterButton() -> Bool {
         guard window.isVisible, heaterButton.isEnabled else { return false }
         heaterButton.performClick(nil); return true
+    }
+}
+
+@MainActor
+struct StudyCSVSelection {
+    let time: String
+    let signal: String
+    let power: Double?
+    let cutoff: Double?
+
+    static func choose(_ csv: StudyCSV, unit: String, fit: Bool) throws -> Self? {
+        let alert = NSAlert()
+        alert.messageText = fit ? "Fit a heater step" : "Choose trace columns"
+        alert.informativeText = fit ?
+            "Use a heater initially at ambient temperature, with a constant positive power step at the first reading. Choose the time at which fitting stops. All later readings test the prediction." :
+            "Confirm that the selected columns contain seconds and \(unit)."
+        let time = NSPopUpButton(), signal = NSPopUpButton()
+        for picker in [time,signal] { picker.addItems(withTitles:csv.headers) }
+        let timeIndex = csv.headers.firstIndex { ["time","time (s)","time_s","t","seconds"].contains($0.lowercased()) } ?? 0
+        time.selectItem(at:timeIndex)
+        let outputIndex = csv.headers.firstIndex(of:"value (\(unit))") ?? (timeIndex == 0 ? 1 : 0)
+        signal.selectItem(at:outputIndex)
+        let power = NSTextField(string:""), cutoff = NSTextField(string:"")
+        power.placeholderString = "Applied power"; cutoff.placeholderString = "Elapsed seconds"
+        func row(_ name: String, _ field: NSView) -> [NSView] { [NSTextField(labelWithString:name),field] }
+        var rows = [row("Time (s)",time), row("Signal (\(unit))",signal)]
+        if fit { rows.append(row("Power step (W)",power)); rows.append(row("Fit through (s)",cutoff)) }
+        let grid = NSGridView(views:rows)
+        grid.column(at:1).width = 175
+        grid.rowSpacing = 6
+        grid.frame.size = grid.fittingSize
+        alert.accessoryView = grid
+        alert.addButton(withTitle:fit ? "Fit and compare" : "Import"); alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        guard let t = time.titleOfSelectedItem, let y = signal.titleOfSelectedItem, t != y else {
+            throw NetworkError("Select a separate column for each quantity.")
+        }
+        let watts = Double(power.stringValue), end = Double(cutoff.stringValue)
+        if fit, !(watts.map { $0.isFinite && $0 > 0 } == true && end.map { $0.isFinite && $0 > 0 } == true) {
+            throw NetworkError("Enter a positive heater power and calibration cutoff in seconds.")
+        }
+        return Self(time:t,signal:y,power:watts,cutoff:end)
+    }
+
+    static func openThermalFit(present: @escaping (DesignStudy) -> Void, failure: @escaping (String) -> Void) {
+        let picker = NSOpenPanel()
+        picker.allowedContentTypes = [.commaSeparatedText]; picker.title = "Choose a heater step recording"
+        guard picker.runModal() == .OK, let url = picker.url else { return }
+        Task { @MainActor in
+            do {
+                let csv = try await Task.detached(priority:.userInitiated) { try StudyCSV(url) }.value
+                guard let fields = try choose(csv,unit:"°C",fit:true), let power = fields.power, let end = fields.cutoff else { return }
+                let study = try await Task.detached(priority:.userInitiated) {
+                    let data = try csv.curve(time:fields.time,signal:fields.signal)
+                    return try ThermalStepFit.make(raw:data,file:url.lastPathComponent,signal:fields.signal,power:power,cutoff:end)
+                }.value
+                present(study)
+            } catch { failure(error.localizedDescription) }
+        }
     }
 }

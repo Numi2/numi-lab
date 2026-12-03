@@ -33,26 +33,11 @@ struct StudyCurve: Codable {
     }
 
     static func measured(_ url: URL, unit: String) throws -> Self {
-        let lines = try String(contentsOf: url, encoding: .utf8).split(whereSeparator: \.isNewline)
-        func fields(_ line: Substring) -> [String] {
-            line.split(separator: ",", omittingEmptySubsequences: false).map {
-                $0.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\"")))
-            }
+        let csv = try StudyCSV(url)
+        guard csv.headers == ["time (s)", "value (\(unit))"] else {
+            throw NetworkError("Use headers time (s),value (\(unit)) or select the time and signal columns in the app.")
         }
-        guard let first = lines.first, fields(first) == ["time (s)", "value (\(unit))"] else {
-            throw NetworkError("Use two CSV columns headed time (s),value (\(unit)).")
-        }
-        var t = [Double](), y = [Double]()
-        for line in lines.dropFirst() {
-            let f = fields(line)
-            guard f.count == 2, let a = Double(f[0]), let b = Double(f[1]) else {
-                throw NetworkError("Invalid measurement on row \(t.count + 2).")
-            }
-            t.append(a); y.append(b)
-        }
-        let curve = Self(time: t, value: y)
-        try curve.validate()
-        return curve
+        return try csv.curve(time:csv.headers[0],signal:csv.headers[1])
     }
 }
 
@@ -65,7 +50,7 @@ struct StudyRun: Codable {
 }
 
 struct DesignStudy: Codable {
-    let version: Int
+    var version: Int
     var question: String
     let network: NetworkProject?
     let robot: StudyRobot?
@@ -80,6 +65,8 @@ struct DesignStudy: Codable {
     var runs: [StudyRun] = []
     var measurement: StudyCurve?
     var measurementName: String?
+    var thermalFit: ThermalFitRecord?
+    var evaluateLimit: Bool?
     var externalReference: StudyCurve?
     var referenceName: String?
     var applicationBuild: String?
@@ -103,7 +90,7 @@ struct DesignStudy: Codable {
     }
 
     func validate() throws {
-        guard version == 1, (network != nil) != (robot != nil), !question.isEmpty, !channel.isEmpty,
+        guard version == (thermalFit == nil ? 1 : 2), (network != nil) != (robot != nil), !question.isEmpty, !channel.isEmpty,
               !unit.isEmpty, ceiling.isFinite, (1...8).contains(variants.count),
               settings.allSatisfy(\.isFinite), Set(settings).count == settings.count else {
             throw NetworkError("Enter a question, a finite limit and 1–8 distinct alternatives to the baseline.")
@@ -120,6 +107,7 @@ struct DesignStudy: Codable {
         }
         guard runs.isEmpty || runs.map(\.setting) == settings else { throw NetworkError("Saved runs do not match the sweep.") }
         for run in runs { try run.curve.validate(); try run.refined?.validate(); try run.reference?.validate() }
+        try thermalFit?.validate(network)
         if let reference = externalReference {
             try reference.validate()
             if let first = runs.first { _ = try first.curve.difference(from: reference) }
@@ -174,6 +162,7 @@ struct DesignStudy: Codable {
     }
     func verify() throws {
         guard !runs.isEmpty else { throw NetworkError("Run the sweep before verifying this study.") }
+        if let fit = thermalFit, let run = runs.first { try fit.verifyCalibration(baseline:run.curve) }
         let fresh = try execute()
         let tolerance = robot == nil ? 1e-10 : 0.0001
         for (old, new) in zip(runs, fresh.runs) {
@@ -370,6 +359,18 @@ struct StudyRobot: Codable {
 
 extension DesignStudy {
     static func command(_ args: [String]) throws -> Bool {
+        if args.first == "--fit-thermal-step" {
+            guard args.count == 7, let power = Double(args[4]), let cutoff = Double(args[5]),
+                  URL(fileURLWithPath:args[6]).pathExtension.lowercased() == "numistudy" else {
+                throw NetworkError("--fit-thermal-step CSV TIME_COLUMN TEMPERATURE_COLUMN WATTS FIT_END_SECONDS OUTPUT.numistudy")
+            }
+            let url = URL(fileURLWithPath:args[1]), dest = URL(fileURLWithPath:args[6])
+            guard url.resolvingSymlinksInPath() != dest.resolvingSymlinksInPath() else { throw NetworkError("Choose a separate output study.") }
+            let curve = try StudyCSV(url).curve(time:args[2],signal:args[3])
+            let study = try ThermalStepFit.make(raw:curve,file:url.lastPathComponent,signal:args[3],power:power,cutoff:cutoff)
+            try study.save(dest)
+            return true
+        }
         guard let op = args.first, ["--make-study","--verify-study","--study-measurement","--study-reference"].contains(op) else { return false }
         func url(_ i: Int) -> URL { URL(fileURLWithPath: args[i]) }
         switch op {
@@ -387,13 +388,14 @@ extension DesignStudy {
             guard args.count == 2 else { throw NetworkError("--verify-study STUDY") }
             try read(url(1)).verify()
         default:
-            guard args.count == 4 else { throw NetworkError("--study-measurement STUDY CSV OUTPUT") }
+            guard args.count == 4 || args.count == 6 else { throw NetworkError("\(op) STUDY CSV OUTPUT [TIME_COLUMN SIGNAL_COLUMN]") }
             guard url(3).pathExtension.lowercased() == "numistudy",
                   url(3).resolvingSymlinksInPath() != url(2).resolvingSymlinksInPath() else {
                 throw NetworkError("Choose a .numistudy output separate from the CSV.")
             }
             var s = try read(url(1))
-            let curve = try StudyCurve.measured(url(2), unit: s.unit)
+            let curve = args.count == 6 ? try StudyCSV(url(2)).curve(time:args[4],signal:args[5]) :
+                                         try StudyCurve.measured(url(2), unit:s.unit)
             if op == "--study-reference" { s.externalReference = curve; s.referenceName = url(2).lastPathComponent }
             else { s.measurement = curve; s.measurementName = url(2).lastPathComponent }
             try s.save(url(3))

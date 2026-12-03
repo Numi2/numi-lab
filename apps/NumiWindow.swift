@@ -1451,6 +1451,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         let fileMenu = NSMenu(title: "File")
         for (title, action, key) in [
             ("Start Here…", #selector(showStart), ""),
+            ("Fit Heater Step from CSV…", #selector(fitThermalCSV), ""),
             ("Compare Designs…", #selector(compareCurrent), ""),
             ("New Heat Transfer Experiment", #selector(newHeat), "n"),
             ("New RC Circuit", #selector(newCircuit), ""),
@@ -1640,8 +1641,13 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             }, heater: { [weak self] in
                 do { self?.presentStudy(try DesignStudy.make(.example(.electrothermal))) }
                 catch { self?.showFailure(error.localizedDescription) }
-            }, resume: resume)
+            }, fit: { [weak self] in self?.fitThermalCSV() }, resume: resume)
         startWindow?.present()
+    }
+
+    @objc private func fitThermalCSV() {
+        StudyCSVSelection.openThermalFit(present:{ [weak self] study in self?.presentStudy(study) },
+                                        failure:{ [weak self] message in self?.showFailure(message) })
     }
 
     private func presentStudy(_ study: DesignStudy, url: URL? = nil) {
