@@ -8,6 +8,7 @@ import tempfile
 from xml.etree import ElementTree as ET
 
 app = Path(sys.argv[1]).resolve() / "Contents"
+library = app / "Resources/MetalRobo.metallib"
 with tempfile.TemporaryDirectory() as scratch:
     root = Path(scratch)
     xml = ET.Element("mujoco", model="Six coaxial hinges")
@@ -27,11 +28,11 @@ with tempfile.TemporaryDirectory() as scratch:
     ET.ElementTree(xml).write(source)
     project = root / "Arm.numiproject"
     subprocess.run([app / "Helpers/metalrobo_numi_window_catalog_compile", "--mjcf", source,
-                    "--output", project], check=True, stdout=subprocess.DEVNULL)
+                    "--output", project, "--metallib", library], check=True, stdout=subprocess.DEVNULL)
     clip = root / "clip.f32"
     clip.write_bytes(array.array("f", [.1, 0, 0, 0, 0, 0]*2).tobytes())
     common = [app / "MacOS/metalrobo_task_rollout", "--headless", "--scene-file",
-              next(project.glob("*.numi-window.json")), "--action-clip", clip, "--chunk", "1"]
+              next(project.glob("*.numi-window.json")), "--action-clip", clip, "--chunk", "1", "--metallib", library]
     state, obs = root / "state.tsv", root / "obs.f32"
     def run(*args):
         return json.loads(subprocess.check_output([*common, *args], text=True))
