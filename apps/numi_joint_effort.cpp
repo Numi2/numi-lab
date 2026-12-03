@@ -94,7 +94,7 @@ void addPayload(const EngineModel &model, const Payload &load, const Articulated
 int numiJointEffort(int argc, const char *const *argv) {
     if (argc < 5)
         throw std::invalid_argument("--joint-effort PROJECT STATES.csv EFFORT.csv [--link-side] "
-                                    "[--point-load BODY KG X Y Z] [--gravity GX GY GZ]");
+                                    "[--point-load BODY KG X Y Z] [--payload-schedule] [--gravity GX GY GZ]");
     fs::path source = argv[2], input = argv[3], output = argv[4];
     if (source.extension() == ".numiproject") {
         auto robot = source / "robot.worldpack", panda = source / "tabletop.worldpack";
@@ -124,6 +124,7 @@ int numiJointEffort(int argc, const char *const *argv) {
     const auto g = model.world.gravityAndTimestep;
     config.gravity = {g.x, g.y, g.z};
     std::optional<Payload> load;
+    bool scheduled = false;
     bool gravityOverride = false;
     bool linkSide = false;
     for (int i = 5; i < argc;) {
@@ -131,6 +132,8 @@ int numiJointEffort(int argc, const char *const *argv) {
         if (option == "--link-side" && !linkSide) {
             linkSide = true;
             config.applyBodyDamping = false;
+        } else if (option == "--payload-schedule" && !scheduled) {
+            scheduled = true;
         } else if (option == "--gravity" && !gravityOverride && i + 3 <= argc) {
             for (auto &value : config.gravity)
                 value = number(argv[i++]);
@@ -171,6 +174,12 @@ int numiJointEffort(int argc, const char *const *argv) {
         return it->second;
     };
     const auto time = column("time_s");
+    std::optional<std::size_t> attachment;
+    if (scheduled) {
+        if (!load)
+            throw std::invalid_argument("A payload schedule requires --point-load BODY KG X Y Z.");
+        attachment = column("payload_attached");
+    }
     const bool moving = std::any_of(header.begin(), header.end(), [](const auto &h) {
         return h.starts_with("v.") || h.starts_with("a.");
     });
@@ -250,7 +259,14 @@ int numiJointEffort(int argc, const char *const *argv) {
             for (std::size_t k = 0; k < tau.size(); ++k)
                 tau[k] -= static_cast<double>(model.dofs.at(art.vOffset + k).drive.z) * a[k];
         }
-        if (load && load->mass > 0)
+        bool attached = true;
+        if (attachment) {
+            const double state = number(row[*attachment]);
+            if (state != 0 && state != 1)
+                throw std::invalid_argument("payload_attached must be 0 or 1 at sample " + std::to_string(rows));
+            attached = state == 1;
+        }
+        if (attached && load && load->mass > 0)
             addPayload(model, *load, config, q, v, a, tau);
         out << t;
         for (double value : tau) {

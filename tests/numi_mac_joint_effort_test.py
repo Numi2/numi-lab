@@ -126,6 +126,49 @@ def test(app):
         ]
         subprocess.run(save, check=True)
         subprocess.run([exe, "--verify-effort", record], check=True)
+        original_states = states.read_bytes()
+        original_record = record.read_bytes()
+        assert json.loads(original_record)["format"] == 1
+        with states.open() as f:
+            rows = list(csv.reader(f))
+
+        def schedule(values):
+            with states.open("w") as f:
+                writer = csv.writer(f)
+                writer.writerow([*rows[0], "payload_attached"])
+                writer.writerows([*row, value] for row, value in zip(rows[1:], values))
+
+        schedule([0, 1, 0])
+        options = ["--link-side", "--point-load", "second", ".63", ".07", "0", ".04"]
+        np.testing.assert_array_equal(
+            native(*options, "--payload-schedule"),
+            np.stack([bare[0], loaded[1], bare[2]]),
+        )
+        subprocess.run(save, check=True)
+        subprocess.run([exe, "--verify-effort", record], check=True)
+        scheduled_record = record.read_bytes()
+        assert json.loads(scheduled_record)["format"] == 2
+        schedule([0, 0.5, 1])
+        previous_output = output.read_bytes()
+        assert subprocess.run(
+            [
+                exe,
+                "--joint-effort",
+                project,
+                states,
+                output,
+                *options,
+                "--payload-schedule",
+            ],
+            stderr=subprocess.PIPE,
+        ).returncode
+        assert output.read_bytes() == previous_output
+        assert subprocess.run(save, stderr=subprocess.PIPE).returncode
+        assert record.read_bytes() == scheduled_record
+        # A sample schedule without a declared payload is an input error.
+        assert subprocess.run(save[:7], stderr=subprocess.PIPE).returncode
+        states.write_bytes(original_states)
+        record.write_bytes(original_record)
         intact = record.read_bytes()
         measurements.write_text("time_s,measured_Nm.wrong\n0,1\n1,2\n")
         assert (

@@ -117,16 +117,17 @@ def oracle(project, mass, link4_offset=None):
     center = np.fromstring(hand.find("inertial").get("pos"), sep=" ") + np.array(
         [0, 0, 0.060]
     )
-    attached = ET.SubElement(
-        hand, "body", name="comparison_payload", pos=" ".join(map(str, center))
-    )
-    ET.SubElement(
-        attached,
-        "inertial",
-        pos="0 0 0",
-        mass=str(mass),
-        diaginertia="1e-10 1e-10 1e-10",
-    )
+    if mass:
+        attached = ET.SubElement(
+            hand, "body", name="comparison_payload", pos=" ".join(map(str, center))
+        )
+        ET.SubElement(
+            attached,
+            "inertial",
+            pos="0 0 0",
+            mass=str(mass),
+            diaginertia="1e-10 1e-10 1e-10",
+        )
     # Asset path resolution belongs to the original model directory.
     tree.find("compiler").set("meshdir", str((xml.parent / "assets").resolve()))
     model = mujoco.MjModel.from_xml_string(
@@ -234,10 +235,46 @@ def reference(model, state):
     return np.asarray(out)
 
 
-def native(exe, project, input_table, output, mass):
+def tabletop_attachment(path, model, times, state, aperture):
+    """Estimate load transfer from kinematics; there is no independent contact label."""
+    with path.open() as f:
+        raw = list(csv.DictReader(f))
+    t = np.array([float(row["timestamp"]) for row in raw])
+    jaw = np.array([float(row["gripper_width"]) for row in raw])
+    edges = np.flatnonzero(np.diff(jaw) != 0) + 1
+    if len(edges) != 2 or list(jaw[[0, *edges]]) != [1.0, 0.3, 1.0]:
+        raise ValueError(f"Expected one close and one open event in {path}")
+    data = mujoco.MjData(model)
+    hand = model.body("hand").id
+    local = model.body_ipos[hand] + [0, 0, 0.060]
+
+    def height(arm):
+        data.qpos[:7] = arm
+        mujoco.mj_kinematics(model, data)
+        return (data.xpos[hand] + data.xmat[hand].reshape(3, 3) @ local)[2]
+
+    anchors = []
+    for edge in edges:
+        rows = np.flatnonzero(np.abs(t - t[edge]) < 0.1)
+        anchors.append(
+            np.median(
+                [height([float(raw[i][f"pos{j}"]) for j in range(1, 8)]) for i in rows]
+            )
+        )
+    # The arm can return to a slightly different height. Anchor each end at
+    # its own jaw transition; the intervening lift is about 0.36 m high.
+    above_table = np.array([height(q[:7]) for q in state]) - np.interp(
+        times, t[edges], anchors
+    )
+    return (aperture == 0.3) & (above_table > 0.003)
+
+
+def native(exe, project, input_table, output, mass, schedule=False):
     args = [exe, "--joint-effort", project, input_table, output, "--link-side"]
     if mass:
         args.extend(["--point-load", "panda_hand", str(mass), "0", "0", ".060"])
+    if schedule:
+        args.append("--payload-schedule")
     subprocess.run(args, check=True)
     with output.open() as f:
         table = list(csv.DictReader(f))
@@ -291,6 +328,11 @@ def main(args):
         "panda_inertia", "fer-v1"
     )
     identified_models = {}
+    bare_reference = oracle(project, 0) if args.tabletop_payload else None
+    scheduled_parity = 0.0
+    score_models = ["bare", "loaded", "adjusted", "matched", "mujoco"]
+    if args.tabletop_payload:
+        score_models += ["scheduled", "mujoco_scheduled"]
     identified_max_error = 0.0
     matched = matched_project(exe, project, out)
     reserved = {
@@ -370,6 +412,43 @@ def main(args):
                 hold_open=held & (jaw == 1),
             ),
         )
+        if args.tabletop_payload:
+            attached = tabletop_attachment(path, bare_reference, t, state, jaw)
+            scheduled_input = folder / "tabletop-states.csv"
+            csv_table(
+                scheduled_input,
+                ["time_s"]
+                + [s + "." + j for s in ["q", "v", "a"] for j in JOINTS]
+                + ["payload_attached"],
+                np.column_stack((t, state, attached)),
+            )
+            predicted = native(
+                exe, project, scheduled_input, folder / "scheduled.csv", mass, True
+            )
+            matched_scheduled = native(
+                exe,
+                matched,
+                scheduled_input,
+                folder / "matched-scheduled.csv",
+                mass,
+                True,
+            )
+            expected = mu.copy()
+            if (~attached).any():
+                expected[~attached] = reference(bare_reference, state[~attached])
+            scheduled_parity = max(
+                scheduled_parity, float(np.max(abs(matched_scheduled - expected)))
+            )
+            np.testing.assert_array_equal(
+                predicted, np.where(attached[:, None], loaded, bare)
+            )
+            record.update(scheduled=predicted, mujoco_scheduled=expected)
+            record["mask"].update(
+                hold_carried=held & attached, hold_released=held & ~attached
+            )
+            outputs[group + "/" + path.stem + "/scheduled"] = digest(
+                folder / "scheduled.csv"
+            )
         sets[group].append(record)
         outputs[group + "/" + path.stem] = digest(folder / "loaded.csv")
         outputs[group + "/" + path.stem + "/matched"] = digest(folder / "matched.csv")
@@ -388,7 +467,7 @@ def main(args):
         groups[key] = {
             phase: {
                 model: aggregate(records, phase, model)
-                for model in ["zero", "bare", "loaded", "adjusted", "matched", "mujoco"]
+                for model in ["zero", *score_models]
             }
             for phase in records[0]["mask"]
         }
@@ -408,6 +487,12 @@ def main(args):
             for records in sets.values()
             for r in records
         ),
+        scheduled_matched_max_error_Nm=scheduled_parity
+        if args.tabletop_payload
+        else None,
+        payload_schedule="jaw closed and hand point >3 mm above transition height"
+        if args.tabletop_payload
+        else None,
         joints=ARM,
         calibration_offsets_Nm=offsets.tolist(),
         groups=groups,
@@ -415,10 +500,7 @@ def main(args):
         native_output_sha256=outputs,
         trial_scores={
             r["trial"]: {
-                mode: {
-                    model: aggregate([r], mode, model)
-                    for model in ["bare", "loaded", "adjusted", "matched", "mujoco"]
-                }
+                mode: {model: aggregate([r], mode, model) for model in score_models}
                 for mode in ["hold", "moving"]
             }
             for recs in sets.values()
@@ -435,7 +517,14 @@ def main(args):
     (out / "Results.json").write_text(
         json.dumps(report, indent=2, allow_nan=False) + "\n"
     )
-    if max(identified_max_error, report["maximum_matched_solver_difference_Nm"]) > 1e-4:
+    if (
+        max(
+            identified_max_error,
+            scheduled_parity,
+            report["maximum_matched_solver_difference_Nm"],
+        )
+        > 1e-4
+    ):
         raise ValueError(
             "Native and MuJoCo rigid-link effort differ above the solver parity tolerance."
         )
@@ -452,4 +541,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ["exe", "project", "data", "output"]:
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument(
+        "--tabletop-payload",
+        action="store_true",
+        help="Also score kinematically inferred payload attachment (Mac build 23+).",
+    )
     main(parser.parse_args())
