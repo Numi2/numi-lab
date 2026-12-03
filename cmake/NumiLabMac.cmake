@@ -1,6 +1,6 @@
 set(numi_mac_resources "${CMAKE_CURRENT_BINARY_DIR}/generated/numi-mac")
 set(numi_mac_contents "Numi Lab.app/Contents")
-set(NUMI_MAC_BUILD_NUMBER "24" CACHE STRING "Numi Lab Mac app build number")
+set(NUMI_MAC_BUILD_NUMBER "25" CACHE STRING "Numi Lab Mac app build number")
 configure_file(packaging/macos/Info.plist.in "${numi_mac_resources}/Info.plist" @ONLY)
 
 option(NUMI_MAC_AOT_PIPELINES "Include precompiled Metal pipelines in Numi Lab.app" ON)
@@ -23,7 +23,31 @@ if(NUMI_MAC_AOT_PIPELINES)
     add_executable(metalrobo_numi_mac_bake_pipelines EXCLUDE_FROM_ALL tools/bake_macos_pipelines.mm)
     target_compile_options(metalrobo_numi_mac_bake_pipelines PRIVATE -fobjc-arc)
     target_link_libraries(metalrobo_numi_mac_bake_pipelines PRIVATE "-framework Foundation" "-framework Metal")
-    add_custom_target(numi_lab_macos_pipeline_inputs DEPENDS
+    set(numi_mac_examples "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/examples")
+set(numi_panda_cache "${numi_mac_resources}/Examples/Panda")
+set(numi_panda_project "${numi_mac_resources}/Panda Tabletop.numiproject")
+set(NUMI_MAC_PANDA_SOURCE "" CACHE PATH "Optional local copy of the pinned Menagerie Panda source")
+set(numi_panda_source_args)
+if(NUMI_MAC_PANDA_SOURCE)
+    list(APPEND numi_panda_source_args --source "${NUMI_MAC_PANDA_SOURCE}")
+endif()
+add_custom_command(
+    OUTPUT "${numi_panda_project}/project.json"
+    COMMAND /usr/bin/python3 "${numi_mac_examples}/fetch_panda.py" "${numi_panda_cache}" ${numi_panda_source_args}
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${numi_panda_project}"
+    COMMAND $<TARGET_FILE:metalrobo_numi_window_catalog_compile>
+            --mjcf "${numi_panda_cache}/scene.xml" --output "${numi_panda_project}"
+            --project-id "starter-panda-tabletop-${NUMI_MAC_BUILD_NUMBER}" --metallib "${METALROBO_METALLIB}"
+    DEPENDS metalrobo_numi_window_catalog_compile "${METALROBO_METALLIB}"
+            "${numi_mac_examples}/fetch_panda.py" "${numi_mac_examples}/panda.sha256"
+    VERBATIM
+)
+install(DIRECTORY "${numi_panda_project}" DESTINATION "${numi_mac_contents}/Resources/Examples"
+        COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
+install(FILES "${numi_mac_examples}/Mounted Panda.numieffort" "${numi_mac_examples}/Panda-data-notice.txt"
+        DESTINATION "${numi_mac_contents}/Resources/Examples" COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
+
+add_custom_target(numi_lab_macos_pipeline_inputs DEPENDS
         metalrobo_numi_mac_bake_pipelines "${METALROBO_METALLIB}" "${numi_mac_pipeline_script}")
 
     # Precompile base GPU slices and the M4 Pro slice. The retained IR
@@ -106,6 +130,7 @@ add_custom_command(
 )
 
 add_custom_target(numi_lab_macos DEPENDS
+    "${numi_panda_project}/project.json"
     metalrobo_task_rollout
     "${METALROBO_RESIDENT_METALLIB}"
     ${numi_mac_optional_pipeline}

@@ -280,3 +280,8 @@ Hugging Face card declares Creative Commons Attribution 4.0 International
 (CC-BY-4.0). Dataset files are gated, downloaded by the user, and are not
 redistributed with MetalRobo. The license terms are available at
 <https://creativecommons.org/licenses/by/4.0/>.
+
+
+## Mac starter experiments
+
+The installed Panda tabletop project contains the pinned MuJoCo Menagerie Panda model and its original Apache License 2.0. The mounted Panda torque sample uses Yang and Ko’s Robot Arm PayLoad Inertia Prediction Data, version 1, with recorded motion reduced to the study time base. The CC BY 4.0 attribution, original recording name, source URLs and modifications accompany the app in `Contents/Resources/Examples/Panda-data-notice.txt`. [Dataset](https://data.mendeley.com/datasets/df4kfzrbrg/1)

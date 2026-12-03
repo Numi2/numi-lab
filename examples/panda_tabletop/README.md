@@ -1,6 +1,6 @@
 # Panda Tabletop
 
-Open **File → Open Robot or Project** in Numi Lab and select `panda.xml` or
+Use **File → Start Here… → Run the Panda tabletop grasp** in Mac build 25 or later to run the bundled project offline. To import the upstream model yourself, open **File → Open Model or Project** in Numi Lab and select `panda.xml` or
 `scene.xml` from the pinned [MuJoCo Menagerie Panda model](https://github.com/google-deepmind/mujoco_menagerie/tree/eea4c7431b63da8278b0ff31638e0b0e941cec0e/franka_emika_panda).
 Keep the stock `assets` directory beside the XML. The app saves the
 compiled project in `~/Library/Application Support/Numi Lab/Scenes`. Use

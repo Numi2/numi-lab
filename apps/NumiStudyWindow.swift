@@ -187,6 +187,16 @@ private struct StudyWorkbench: View {
                     Button("Measured CSV…") { session.measure() }
                     Button("Reference CSV…") { session.measure(reference:true) }
                 }
+                Button("Export CSV…") {
+                    guard let url = NumiResultsCSV.choose("Design results") else { return }
+                    let snapshot = s
+                    Task {
+                        do {
+                            try await Task.detached { try NumiResultsCSV.export(snapshot, to: url) }.value
+                            session.message = "Exported " + url.lastPathComponent
+                        } catch { session.message = error.localizedDescription }
+                    }
+                }.disabled(s.runs.isEmpty)
                 Button("Save Study…") { session.save() }.keyboardShortcut("s")
             }
             if s.robot != nil, s.version<4, !s.runs.isEmpty {
@@ -383,9 +393,11 @@ private final class StudyStartButton: NSButton {
 @MainActor
 final class NumiStartWindow {
     private let window: NSWindow
+    enum Example { case panda, effort, circuit }
+    private var examples: [Example: NSButton] = [:]
     private let heaterButton: NSButton
-    init(open: @escaping () -> Void, pendulum: @escaping () -> Void, heater: @escaping () -> Void, fit: @escaping () -> Void, resume: (() -> Void)?) {
-        let panel = NSWindow(contentRect: NSRect(x:0,y:0,width:500,height:310), styleMask:[.titled,.closable],backing:.buffered,defer:false)
+    init(open: @escaping () -> Void, panda: @escaping () -> Void, effort: @escaping () -> Void, circuit: @escaping () -> Void, pendulum: @escaping () -> Void, heater: @escaping () -> Void, fit: @escaping () -> Void, resume: (() -> Void)?) {
+        let panel = NSWindow(contentRect: NSRect(x:0,y:0,width:530,height:400), styleMask:[.titled,.closable],backing:.buffered,defer:false)
         window = panel
         panel.title = "Start Here"; panel.isReleasedWhenClosed = false
         func button(_ title: String, _ action: @escaping () -> Void) -> NSButton {
@@ -393,17 +405,24 @@ final class NumiStartWindow {
         }
         let stack = NSStackView()
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
-        let title = NSTextField(labelWithString: "What would you like to investigate?")
+        let title = NSTextField(labelWithString: "Numi Lab")
         title.font = .systemFont(ofSize: 21,weight:.semibold)
         stack.addArrangedSubview(title)
         stack.addArrangedSubview(button("Open my model or study…",open))
-        let label = NSTextField(labelWithString:"Start with a design question")
+        let label = NSTextField(labelWithString:"Experiments")
         label.font = .boldSystemFont(ofSize: 13); stack.addArrangedSubview(label)
+        let pandaButton = button("Run the Panda tabletop grasp", panda)
+        stack.addArrangedSubview(pandaButton)
+        let effortButton = button("Compare Panda torque with sensor measurements", effort)
+        stack.addArrangedSubview(effortButton)
+        let circuitButton = button("Explore an RC circuit", circuit)
+        stack.addArrangedSubview(circuitButton)
         stack.addArrangedSubview(button("How much drive keeps a pendulum within its travel limit?",pendulum))
         heaterButton = button("Which resistance keeps a heater below 35 °C?",heater)
+        examples = [.panda: pandaButton, .effort: effortButton, .circuit: circuitButton]
         stack.addArrangedSubview(heaterButton)
         stack.addArrangedSubview(button("Fit a heater step from CSV…",fit))
-        if let resume { stack.addArrangedSubview(button("Resume last study",resume)) }
+        if let resume { stack.addArrangedSubview(button("Reopen last document",resume)) }
         if let area = panel.contentView {
             area.addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo:area.leadingAnchor,constant:24),
@@ -414,6 +433,10 @@ final class NumiStartWindow {
     func present() { window.makeKeyAndOrderFront(nil) }
     var isKey: Bool { window.isKeyWindow }
     func close() { window.close() }
+    func checkButton(_ example: Example) -> Bool {
+        guard window.isVisible, let button = examples[example], button.isEnabled else { return false }
+        button.performClick(nil); return true
+    }
     func checkHeaterButton() -> Bool {
         guard window.isVisible, heaterButton.isEnabled else { return false }
         heaterButton.performClick(nil); return true

@@ -228,6 +228,16 @@ struct JointEffortRecord: Codable {
     return record
   }
   static func command(_ args: [String]) throws -> Bool {
+    if args.first == "--export-results" {
+      guard args.count == 3 else { throw NetworkError("--export-results DOCUMENT OUTPUT.csv") }
+      let input = URL(fileURLWithPath: args[1]), output = URL(fileURLWithPath: args[2])
+      switch input.pathExtension.lowercased() {
+      case "numieffort": try NumiResultsCSV.export(read(input), to: output)
+      case "numistudy": try NumiResultsCSV.export(DesignStudy.read(input), to: output)
+      default: throw NetworkError("Choose a saved design study or joint effort comparison.")
+      }
+      return true
+    }
     if args.first == "--verify-effort" {
       guard args.count == 2 else { throw NetworkError("--verify-effort FILE.numieffort") }
       try read(URL(fileURLWithPath: args[1])).verify()
@@ -298,6 +308,17 @@ private struct EffortResults: View {
       HStack {
         Text("Link-side joint effort").font(.title2.bold())
         Spacer()
+        Button("Export CSV…") {
+          guard let url = NumiResultsCSV.choose("Joint effort results") else { return }
+          busy = true
+          Task {
+            do {
+              try await Task.detached { try NumiResultsCSV.export(record, to: url) }.value
+              status = "Exported " + url.lastPathComponent
+            } catch { status = error.localizedDescription }
+            busy = false
+          }
+        }.disabled(busy)
         Button("Replay from model") {
           busy = true
           Task {

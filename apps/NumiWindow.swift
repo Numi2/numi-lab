@@ -1633,7 +1633,9 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     func checkEffortProject(_ url:URL, completion:@escaping (Bool)->Void) {
-        application(NSApp,open:[url])
+        if url.standardizedFileURL == numiWindowAppResources()?.appending(path: "Examples/Mounted Panda.numieffort").standardizedFileURL {
+            guard checkStartButton(.effort) else { completion(false); return }
+        } else { application(NSApp, open: [url]) }
         guard let editor=effortWindows.values.first,editor.window.isVisible else { completion(false);return }
         Task { @MainActor in
             do {
@@ -1703,8 +1705,12 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             case .electrothermal: action = #selector(newHeater)
             }
             let items = NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] } ?? []
-            guard let item = items.first(where: { $0.action == action }),
-                  NSApp.sendAction(action, to: item.target, from: item), let networkWindow else {
+            let opened: Bool
+            if model.domain == .electrical { opened = checkStartButton(.circuit) }
+            else if let item = items.first(where: { $0.action == action }) {
+                opened = NSApp.sendAction(action, to: item.target, from: item)
+            } else { opened = false }
+            guard opened, let networkWindow else {
                 completion(false)
                 return
             }
@@ -1718,6 +1724,37 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         } catch { completion(false) }
     }
 
+    func checkStartButton(_ item: NumiStartWindow.Example) -> Bool {
+        showStart()
+        return startWindow?.checkButton(item) == true
+    }
+
+    private func runBundledPanda() {
+        startSceneImport(message: "Opening Panda tabletop…") { library, resources in
+            let source = resources.appending(path: "Examples/Panda Tabletop.numiproject")
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "current"
+            let destination = library.appending(path: "starter-panda-" + build + ".numiproject")
+            let files = FileManager.default
+            try files.createDirectory(at: library, withIntermediateDirectories: true)
+            if !files.fileExists(atPath: destination.path) {
+                let temp = library.appending(path: "." + UUID().uuidString)
+                defer { try? files.removeItem(at: temp) }
+                try files.copyItem(at: source, to: temp)
+                do { try files.moveItem(at: temp, to: destination) }
+                catch { if !files.fileExists(atPath: destination.path) { throw error } }
+            }
+            guard let scene = numiWindowReadScene(at: destination.appending(path: "starter-panda-tabletop-" + build + ".numi-window.json"))
+            else { throw CocoaError(.fileReadCorruptFile) }
+            return scene
+        }
+    }
+
+    private func rememberDocument(_ url: URL) {
+        guard !CommandLine.arguments.contains("--check") else { return }
+        UserDefaults.standard.set(url.path, forKey: "NumiLastStudy")
+        NSDocumentController.shared.noteNewRecentDocumentURL(url)
+    }
+
     @objc private func showStart() {
         let last = UserDefaults.standard.string(forKey: "NumiLastStudy").map { URL(fileURLWithPath:$0) }
         let resume: (() -> Void)? = last.flatMap { url in
@@ -1726,6 +1763,12 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         }
         startWindow?.close()
         startWindow = NumiStartWindow(open: { [weak self] in self?.openRobotProject() },
+            panda: { [weak self] in self?.runBundledPanda() },
+            effort: { [weak self] in
+                if let url = numiWindowAppResources()?.appending(path: "Examples/Mounted Panda.numieffort") {
+                    self?.importRobotOrProject(at: url)
+                }
+            }, circuit: { [weak self] in self?.newCircuit() },
             pendulum: { [weak self] in
                 if let folder = numiWindowAppResources()?.appending(path:"Scenes/Bench Pendulum.numiproject") {
                     self?.compareRobot(folder)
@@ -1747,7 +1790,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         let id = UUID(), editor = NumiStudyWindow(study, url: url)
         editor.onClose = { [weak self] in self?.studies.removeValue(forKey:id) }
         studies[id] = editor
-        if let url, !CommandLine.arguments.contains("--check") { UserDefaults.standard.set(url.path, forKey:"NumiLastStudy") }
+        if let url { rememberDocument(url) }
         editor.present()
     }
 
@@ -1840,10 +1883,12 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                 let id=UUID()
                 editor.onClose={ [weak self] in self?.effortWindows.removeValue(forKey:id) }
                 effortWindows[id]=editor;editor.present()
+                rememberDocument(url)
             } else if url.pathExtension.lowercased() == "numistudy" {
                 presentStudy(try DesignStudy.read(url), url:url)
             } else if (["numinet"] + NumiSPICE.extensions).contains(url.pathExtension.lowercased()) {
                 presentNetwork(try NetworkProject.read(url))
+                rememberDocument(url)
             } else if url.pathExtension.lowercased() == "numiproject" {
                 try prepareRobotProject(from: url, settings: NumiRobotProject.read(from: url),
                                         onError: onError)
@@ -3840,6 +3885,10 @@ public final class NumiWindowBridge: @unchecked Sendable {
                         self.closeAfterRuntimeCheck()
                     } else { self.window.closeWindow() }
                 }
+                return
+            }
+            if url.standardizedFileURL == numiWindowAppResources()?.appending(path: "Examples/Panda Tabletop.numiproject").standardizedFileURL {
+                if !self.window.checkStartButton(.panda) { self.window.closeWindow() }
                 return
             }
             self.window.importRobotOrProject(at: url) { error in
