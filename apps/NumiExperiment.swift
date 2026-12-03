@@ -53,6 +53,8 @@ struct SolveDiagnostics: Codable {
     var iterations: Int?
     var finalIterations: Int?
     var failedSteps: Int = 0
+    var maximumEpisodeSteps: Int?
+    var terminations: Int?
     var summary: String {
         let dt = minimumStep == maximumStep ? String(format:"%.6g s",maximumStep) :
             String(format:"%.6g–%.6g s",minimumStep,maximumStep)
@@ -61,6 +63,7 @@ struct SolveDiagnostics: Codable {
         if let residual = maximumRelativeResidual { parts.append(String(format:"max relative linear residual %.3g",residual)) }
         if let iterations { parts.append("\(iterations) configured velocity iterations") }
         if let finalIterations { parts.append("\(finalIterations) final iterations") }
+        if let terminations { parts.append("\(terminations) episode terminations") }
         parts.append("\(failedSteps) failed steps")
         return parts.joined(separator:" · ")
     }

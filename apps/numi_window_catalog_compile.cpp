@@ -27,6 +27,7 @@
 #include <numeric>
 #include <set>
 #include <simd/simd.h>
+#include <charconv>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -53,6 +54,7 @@ struct Arguments {
     float effort = 0.1f;
     std::optional<float> pandaCubeMass;
     std::optional<float> pandaCubeFriction;
+    std::uint32_t studyControlSteps = 0;
     bool starter = false;
 };
 
@@ -67,10 +69,21 @@ Arguments arguments(const int argc, const char* const* argv) {
                    option == "--urdf" || option == "--mjcf" || option == "--srdf" ||
                    option == "--project-id" || option == "--project-name" ||
                    option == "--gravity" || option == "--friction" || option == "--effort" ||
-                   option == "--panda-cube-mass" || option == "--panda-cube-friction") {
+                   option == "--panda-cube-mass" || option == "--panda-cube-friction" ||
+                   option == "--study-control-steps") {
             if (++index == argc) {
                 throw std::invalid_argument("missing value for " +
                     std::string{option});
+            }
+            if (option == "--study-control-steps") {
+                const std::string_view value{argv[index]};
+                const auto end = value.data() + value.size();
+                const auto parsed = std::from_chars(value.data(), end, result.studyControlSteps);
+                if (parsed.ec != std::errc{} || parsed.ptr != end ||
+                    result.studyControlSteps < 2 || result.studyControlSteps > 10000) {
+                    throw std::invalid_argument("A study requires 2–10000 control steps");
+                }
+                continue;
             }
             if (option == "--workspace") result.workspace = argv[index];
             else if (option == "--output") result.output = argv[index];
@@ -1593,6 +1606,8 @@ void writeRobotProject(const Arguments& options) {
     metalrobo::MRWorldPack pack;
     requireProjectPack(metalrobo::compileWorldPack(family, pack));
     requireProjectPack(metalrobo::writeWorldPack(pack, output / "robot.worldpack"));
+    // A scientific trajectory finishes before the training episode can time out.
+    task.maximumEpisodeSteps = std::max(task.maximumEpisodeSteps, options.studyControlSteps + 1);
     requireProjectPack(metalrobo::writeTaskPack(task, output / "robot.taskpack"));
     requireProjectPack(metalrobo::writeRobotActuatorPack(actuators, output / "robot.actuators"));
     requireProjectPack(metalrobo::writeSensorProgramPack(sensors, output / "robot.sensors"));
@@ -1802,6 +1817,8 @@ void writePandaTabletop(const Arguments& options) {
         }
     }
     writePandaClip(output, mechanics.defaultQ, robot.actuators);
+    // A scientific trajectory finishes before the training episode can time out.
+    task.maximumEpisodeSteps = std::max(task.maximumEpisodeSteps, options.studyControlSteps + 1);
     requirePandaPack(metalrobo::writeTaskPack(task, output / "tabletop.taskpack"));
     requirePandaPack(metalrobo::writeRobotActuatorPack(
         {.id = "panda_tabletop_actuators", .actuators = std::move(robot.actuators)},

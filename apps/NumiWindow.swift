@@ -658,7 +658,7 @@ private final class NumiReplayTimeline: NSStackView {
 
 func importRobotProject(
     source: URL, srdf: URL?, settings: NumiRobotProject?, name: String?,
-    library: URL, resources: URL, replaysFrom: URL? = nil
+    library: URL, resources: URL, replaysFrom: URL? = nil, studyControlSteps: Int? = nil
 ) throws -> NumiWindowSceneChoice {
     let id = "robot-" + UUID().uuidString.lowercased()
     let filename = id + ".numi-window.json"
@@ -673,6 +673,7 @@ func importRobotProject(
         mjcf ? "--mjcf" : "--urdf", source.path, "--output", staged.path, "--project-id", id,
         "--metallib", resources.appending(path: "MetalRobo.metallib").path,
     ]
+    if let studyControlSteps { arguments += ["--study-control-steps",String(studyControlSteps)] }
     if let settings, settings.profile == "panda_tabletop" {
         if let mass = settings.panda_cube_mass_kg { arguments += ["--panda-cube-mass", String(mass)] }
         if let friction = settings.panda_cube_static_friction {

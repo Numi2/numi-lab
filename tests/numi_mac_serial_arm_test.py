@@ -48,4 +48,25 @@ with tempfile.TemporaryDirectory() as scratch:
     assert max(abs(x-y) for x,y in zip(observed[6:], [.4, -.2, 0, 0, 0, 0])) < 1e-6
     assert run("--steps", "2", "--metal-effort")["physics_backend"] == "metal-general"
     assert run("--steps", "2", "--envs", "2")["physics_backend"] == "metal-general"
-print("Verified serial-arm inertia, effort mapping, observation timing and Metal fallback.")
+    # Run a small forward/reverse torque pulse and coast through the old
+    # 1,000-tick horizon. A reset would return both rotors to their start.
+    (root / "pulse.csv").write_text("time,torque\n0,0.02\n0.1,-0.02\n0.2,0\n21,0\n")
+    recipe = root / "pulse.json"
+    recipe.write_text(json.dumps({
+        "parameter": {"kind": "commandScale", "target": ""},
+        "alternatives": [0.5], "primary": "joint5", "outputs": ["q:joint5"],
+        "inputs": [dict(target="joint5", csv="pulse.csv", time="time", signal="torque", mode="hold")],
+    }))
+    record = root / "coasting.numistudy"
+    exe = app / "MacOS/metalrobo_task_rollout"
+    subprocess.run([exe, "--configure-study", project, recipe, record], check=True)
+    study = json.loads(record.read_bytes())
+    assert study["version"] == 4
+    for variant in study["runs"]:
+        values = variant["curve"]["value"]
+        diagnostics = variant["diagnostics"]
+        assert len(values) == 1051 and diagnostics["maximumEpisodeSteps"] > len(values)
+        assert diagnostics["terminations"] == 0 and abs(values[998]) > 0.001
+        assert max(abs(v - values[998]) for v in values[999:]) < 1e-5
+    subprocess.run([exe, "--verify-study", record], check=True)
+print("Verified serial-arm inertia, effort mapping, observation timing, continuous long studies and Metal fallback.")

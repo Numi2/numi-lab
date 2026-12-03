@@ -24,3 +24,11 @@ For a baseline measurement, supply a two-column CSV with headers such as
 ### Published hardware check
 
 The [Notre Dame step-test assignment](https://ndcbe.github.io/controls/tclab/01.02-first-order-model-for-a-single-heater.html) documents the physical heater settings and calibration. Download the pinned CSV in [the reproduction script](tclab_holdout.py). Run the script with the candidate executable, the downloaded CSV and an output directory. It fits one thermal storage node to the first 400 seconds, embeds only the later measurements in a portable study and reports held-out temperature error. This check uses published hardware data. Unaided pilot sessions use separate records.
+
+### UR5e hardware recording
+
+Build 20 can reproduce a 23.9-second, six-joint comparison from the [INTO-CPS flex-cell physical twin](https://github.com/INTO-CPS-Association/DTaaS-examples/tree/c58082806fe6a8aca6c9abdeee1c0ca8b721206b/data/flex-cell/input/physical_twin). Download its original space-delimited RTDE file. Import the stock MuJoCo Menagerie UR5e scene to create a `.numiproject`. The script checks the recording and model hashes, initializes both engines from the first encoder reading, and advances them with identical 50 Hz targets. The second controller adds gravity and target-velocity compensation computed from the model. Both studies embed the six later encoder histories.
+
+    uv run --no-project --with numpy --with mujoco==4.0.1 python examples/mac_pilot/ur5e_hardware.py "$app/Contents/MacOS/metalrobo_task_rollout" "$project" ur5e_actual.csv results
+
+`Results.json` reports errors during the first eight seconds and across the remaining 795 encoder samples per joint. It compares Numi with hardware, with MuJoCo, and with a control that uses the published targets as estimates of position. The effort comparison uses native and MuJoCo actuator efforts in N·m. The hardware record labels motor current in A and controller-requested moment in N·m. Direct joint torque requires a separate measurement.

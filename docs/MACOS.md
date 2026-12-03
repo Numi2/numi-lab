@@ -354,3 +354,7 @@ The inspector shows the integration backend, internal step count and timestep ra
 Use **Edit → Undo** and **Redo** in network and study windows. Removing a network node and its connections is one edit. Incomplete text fields are recoverable as well. After an interruption, launch normally or choose **File → Recover Unsaved Experiments**. Recovered documents can be edited, saved and replayed. Clean closes retire their recovery copies.
 
 For repeatable batch work, run the bundled executable with `--configure-study MODEL RECIPE.json OUTPUT.numistudy`, then `--verify-study OUTPUT.numistudy`. The [two-heater example](../examples/mac_pilot/two_heater_experiment.py) generates two networks and a recipe with both recorded heater commands and two held-out sensor channels.
+
+### Continuous mechanical studies
+
+Build 20 integrates a mechanical study from its initial state through its final control tick. It sets the episode horizon beyond the duration and checks for resets or terminations before accepting a trace. The run inspector reports the termination count. Older saved studies can reproduce their original results. Run the comparison again to regenerate them with continuous timing and save a new copy. Continuous mechanical studies use document format 4 and require build 20 or later. [UR5e hardware example](../examples/mac_pilot/README.md#ur5e-hardware-recording)

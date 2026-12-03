@@ -104,7 +104,8 @@ struct DesignStudy: Codable {
     }
 
     func validate() throws {
-        guard version == ((sweep != nil || selectedSignals != nil || commands != nil) ? 3 : (thermalFit == nil ? 1 : 2)), (network != nil) != (robot != nil), !question.isEmpty, !channel.isEmpty,
+        let legacyVersion = (sweep != nil || selectedSignals != nil || commands != nil) ? 3 : (thermalFit == nil ? 1 : 2)
+        guard (version == legacyVersion || (version == 4 && robot != nil)), (network != nil) != (robot != nil), !question.isEmpty, !channel.isEmpty,
               !unit.isEmpty, ceiling.isFinite, (1...8).contains(variants.count),
               settings.allSatisfy(\.isFinite), Set(settings).count == settings.count else {
             throw NetworkError("Enter a question, a finite limit and 1–8 distinct alternatives to the baseline.")
@@ -135,14 +136,14 @@ struct DesignStudy: Codable {
             guard Set(requested).isSubset(of:Set(availableSignals().map(\.id))) else { throw NetworkError("Unknown network signal.") }
         }
         for (id,curve) in observations ?? [:] {
-            guard version==3,availableSignals().contains(where:{ $0.id==id }) else { throw NetworkError("Unknown measured output "+id) }
+            guard version>=3,availableSignals().contains(where:{ $0.id==id }) else { throw NetworkError("Unknown measured output "+id) }
             try curve.validate()
             if let run=runs.first {
                 let values=run.signals?.first(where:{ $0.signal.id==id })?.values
                 if let values { _=try StudyCurve(time:run.curve.time,value:values).difference(from:curve) }
             }
         }
-        for run in runs where version==3 {
+        for run in runs where version>=3 {
             guard (run.signals ?? []).map({ $0.signal.id })==requested,run.diagnostics != nil else { throw NetworkError("Missing signal traces or solver diagnostics.") }
             for signal in run.signals ?? [] {
                 guard signal.values.count==run.curve.time.count,signal.values.allSatisfy(\.isFinite),
@@ -162,9 +163,10 @@ struct DesignStudy: Codable {
         }
     }
 
-    func execute() throws -> Self {
+    func execute(replaying:Bool = false) throws -> Self {
         var copy = self
         copy.runs = []
+        if copy.robot != nil && !replaying { copy.version = 4 }
         copy.applicationBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         copy.sourceRevision = Bundle.main.object(forInfoDictionaryKey: "NumiSourceRevision") as? String
         try copy.validate()
@@ -185,7 +187,7 @@ struct DesignStudy: Codable {
                 copy.runs.append(StudyRun(setting:setting,curve:coarse,
                     refined:fine.map { t in StudyCurve(time:t.rows.indices.map(t.time),value:t.rows.map { $0[column] }) },
                     reference:p.studyReference(column,coarse.time),solver:"Backward Euler",
-                    signals:version==3 ? selected:nil,diagnostics:trace.diagnostics))
+                    signals:version>=3 ? selected:nil,diagnostics:trace.diagnostics))
             }
         }
         try copy.validate()
@@ -211,13 +213,14 @@ struct DesignStudy: Codable {
     func verify() throws {
         guard !runs.isEmpty else { throw NetworkError("Run the sweep before verifying this study.") }
         if let fit = thermalFit, let run = runs.first { try fit.verifyCalibration(baseline:run.curve) }
-        let fresh = try execute()
+        let fresh = try execute(replaying:true)
         let tolerance = robot == nil ? 1e-10 : 0.0001
         for (old, new) in zip(runs, fresh.runs) {
-            if version==3 {
+            if version>=3 {
                 guard let a=old.diagnostics,let b=new.diagnostics,a.solver==b.solver,a.steps==b.steps,
                       a.minimumStep==b.minimumStep,a.maximumStep==b.maximumStep,a.inputEvents==b.inputEvents,
                       a.iterations==b.iterations,a.finalIterations==b.finalIterations,a.failedSteps==b.failedSteps,
+                      a.maximumEpisodeSteps==b.maximumEpisodeSteps,a.terminations==b.terminations,
                       (a.maximumRelativeResidual == nil)==(b.maximumRelativeResidual == nil),
                       abs((a.maximumRelativeResidual ?? 0)-(b.maximumRelativeResidual ?? 0))<=1e-13 else {
                     throw NetworkError("Replay differs in solver diagnostics for "+parameter+".")
@@ -294,10 +297,10 @@ struct StudyRobot: Codable {
         let root = project.appending(path: "source", directoryHint: .isDirectory).standardizedFileURL
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isSymbolicLinkKey,.isRegularFileKey,.fileSizeKey]
-        guard let items = fm.enumerator(at: root, includingPropertiesForKeys: keys) else { throw NetworkError("Missing authored model.") }
+        guard let items = fm.enumerator(at: root, includingPropertiesForKeys: keys, options: [.producesRelativePathURLs]) else { throw NetworkError("Missing authored model.") }
         var assets = [String: Data](), total = 0
         for case let url as URL in items {
-            let relative = String(url.path.dropFirst(root.path.count + 1))
+            let relative = url.relativePath
             // Authored MJCF already carries its mesh dependencies. Cooked mesh and
             // conversion outputs are rebuilt by the importer on the receiving Mac.
             if settings.authored_entry != nil && relative != "authored" && !relative.hasPrefix("authored/") {
@@ -318,7 +321,7 @@ struct StudyRobot: Codable {
         actions = try Data(contentsOf: clip)
         try validate()
     }
-    private func withModel<T>(using override:NumiRobotProject?=nil, _ work: (NumiWindowSceneChoice, NumiRobotProject, URL) throws -> T) throws -> T {
+    private func withModel<T>(using override:NumiRobotProject?=nil, studyControlSteps:Int?=nil, _ work: (NumiWindowSceneChoice, NumiRobotProject, URL) throws -> T) throws -> T {
         try validate()
         guard let resources = numiWindowAppResources() else { throw NetworkError("Run mechanical studies in the Numi Lab app bundle.") }
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -331,7 +334,7 @@ struct StudyRobot: Codable {
         }
         let model = try importRobotProject(source: source.appending(path: entry),
             srdf: files["model.srdf"] == nil ? nil : source.appending(path: "model.srdf"), settings: override ?? settings,
-            name: settings.name, library: root.appending(path: "library"), resources: resources)
+            name: settings.name, library: root.appending(path: "library"), resources: resources, studyControlSteps:studyControlSteps)
         guard let folder = model.projectFolder else { throw NetworkError("Missing compiled project.") }
         return try work(model, NumiRobotProject.read(from: folder), root)
     }
@@ -362,15 +365,17 @@ struct StudyRobot: Codable {
 
     func simulate(_ s: DesignStudy) throws -> [StudyRun] {
         let parameter=s.sweep ?? SweepParameter(kind:.commandScale,target:"")
+        guard let width=settings.action_count,width>0 else { throw NetworkError("Missing actuator count.") }
+        let authoredTicks=actions.count/(width*4)
+        let last=s.commands?.values.compactMap { $0.time.last }.max()
+        let ticks=last.map { max(2,Int(ceil($0/0.02-1e-9))+1) } ?? authoredTicks
+        let continuous=s.version==4
         func simulateSettings(_ settingsToRun:[Double], _ modified:NumiRobotProject?) throws -> [StudyRun] {
-          try withModel(using:modified) { model, cooked, root in
+          try withModel(using:modified,studyControlSteps:continuous ? ticks:nil) { model, cooked, root in
             guard let ch = cooked.action_channels?.first(where: { $0.joint == s.channel }),
                   let column = ch.position_coordinate, column >= 0, ch.position_unit == s.unit,
                   let width = cooked.action_count, width == settings.action_count,
                   let executable = Bundle.main.executableURL else { throw NetworkError("Mechanical channel or unit changed on import.") }
-            let authoredTicks = actions.count / (width*4)
-            let last=s.commands?.values.compactMap { $0.time.last }.max()
-            let ticks=last.map { max(2,Int(ceil($0/0.02-1e-9))+1) } ?? authoredTicks
             let channels=cooked.action_channels ?? []
             guard channels.count==width else { throw NetworkError("Incorrect actuator channel count.") }
             let specs=try (s.selectedSignals ?? []).map { id -> SignalSpec in
@@ -401,6 +406,13 @@ struct StudyRobot: Codable {
                 guard report?["failed_environment_steps"] as? Int == 0, let steps = report?["physics_substeps"] as? Int,
                       let backend = report?["physics_backend"] as? String, substeps == nil || substeps == steps else {
                     throw NetworkError("Native mechanical integration failed or used an unexpected substep count.")
+                }
+                let horizon=report?["maximum_episode_steps"] as? Int
+                let terminations=report?["termination_count"] as? Int
+                if continuous {
+                    guard let horizon,horizon>ticks,terminations==0,report?["host_requested_resets"] as? Int==0 else {
+                        throw NetworkError("The trajectory was interrupted by an episode termination or reset.")
+                    }
                 }
                 let lines = try String(contentsOf: trace, encoding: .utf8).split(whereSeparator: \.isNewline)
                 let header = lines.first?.split(separator: " ") ?? []
@@ -445,7 +457,8 @@ struct StudyRobot: Codable {
                 }
                 let diag=SolveDiagnostics(solver:backend,steps:ticks*steps,minimumStep:dt/Double(steps),maximumStep:dt/Double(steps),
                     inputEvents:Set((s.commands ?? [:]).values.flatMap(\.events)).count,
-                    iterations:report?["velocity_iterations"] as? Int,finalIterations:report?["final_velocity_iterations"] as? Int)
+                    iterations:report?["velocity_iterations"] as? Int,finalIterations:report?["final_velocity_iterations"] as? Int,
+                    maximumEpisodeSteps:continuous ? horizon:nil,terminations:continuous ? terminations:nil)
                 return (StudyCurve(time:time,value:values),steps,diag,recorded)
             }
             return try settingsToRun.map { setting in
@@ -472,7 +485,7 @@ struct StudyRobot: Codable {
                 let finer=count<=32 ? try solve(count*2):nil
                 let extras=recorded.enumerated().map { i,signal in RecordedSignal(signal:signal.signal,values:signal.values,refined:finer?.3[i].values) }
                 return StudyRun(setting:setting,curve:curve,refined:finer?.0,reference:nil,solver:"\(diag.solver), \(count) substeps",
-                    signals:s.version==3 ? extras:nil,diagnostics:diag)
+                    signals:s.version>=3 ? extras:nil,diagnostics:diag)
             }
           }
         }

@@ -189,6 +189,9 @@ private struct StudyWorkbench: View {
                 }
                 Button("Save Study…") { session.save() }.keyboardShortcut("s")
             }
+            if s.robot != nil, s.version<4, !s.runs.isEmpty {
+                Text("This study uses historical episode timing. Run the comparison again to compute a continuous trajectory.").font(.caption)
+            }
             TextField("Engineering question", text: $session.study.question).textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Engineering question")
             HStack {
@@ -318,7 +321,7 @@ final class NumiStudyWindow: NSObject, NSWindowDelegate {
             if session.study.runs.isEmpty { await session.run() }
             await session.run(verify: true)
             var sheetsVisible=true
-            if session.study.version==3 {
+            if session.study.version>=3 {
                 for key in [\StudySession.setup,\StudySession.inspector] {
                     if key == \StudySession.setup { await session.openSetup() }
                     else { session[keyPath:key]=true }
@@ -330,7 +333,7 @@ final class NumiStudyWindow: NSObject, NSWindowDelegate {
                 }
                 if sheetsVisible { FileHandle.standardError.write(Data("Experiment setup and synchronized signal inspector displayed and dismissed\n".utf8)) }
             }
-            let passed = sheetsVisible && visible && session.study.runs.count >= 3 && session.message.hasPrefix("Reproduced all")
+            let passed = sheetsVisible && visible && session.study.runs.count == session.study.settings.count && session.message.hasPrefix("Reproduced all")
             session.dirty = false
             window.close()
             completion(passed)
