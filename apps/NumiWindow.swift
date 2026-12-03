@@ -425,6 +425,7 @@ struct NumiRobotProject: Codable, Sendable {
     var gravity = 9.81
     var friction = 0.8
     var effort = 0.1
+    var panda_inertia: String?
     var panda_cube_mass_kg: Float?
     var panda_cube_static_friction: Float?
 
@@ -434,6 +435,7 @@ struct NumiRobotProject: Codable, Sendable {
             (profile == nil || (profile == "panda_tabletop" && source_format == "mjcf")) &&
             (0...100).contains(gravity) &&
             (0...4).contains(friction) && (-1...1).contains(effort) &&
+            (panda_inertia.map { profile == "panda_tabletop" && ["fer-v1", "panda-identified-v1"].contains($0) } ?? true) &&
             (panda_cube_mass_kg.map { profile == "panda_tabletop" && (0.01...1).contains($0) } ?? true) &&
             (panda_cube_static_friction.map { profile == "panda_tabletop" && (0...4).contains($0) } ?? true)
     }
@@ -675,6 +677,7 @@ func importRobotProject(
     ]
     if let studyControlSteps { arguments += ["--study-control-steps",String(studyControlSteps)] }
     if let settings, settings.profile == "panda_tabletop" {
+        arguments += ["--panda-inertia", settings.panda_inertia ?? "fer-v1"]
         if let mass = settings.panda_cube_mass_kg { arguments += ["--panda-cube-mass", String(mass)] }
         if let friction = settings.panda_cube_static_friction {
             arguments += ["--panda-cube-friction", String(friction)]
@@ -1976,14 +1979,18 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     private func editPandaProject(from folder: URL, settings: NumiRobotProject, title: String) {
         let alert = NSAlert()
         alert.messageText = "Save a Panda Tabletop Experiment"
-        alert.informativeText = "Change the cube’s mass or surface friction, then run the tabletop grasp."
+        alert.informativeText = "Choose the arm model and cube properties for this experiment copy."
         alert.addButton(withTitle: "Save Copy and Run")
         alert.addButton(withTitle: "Cancel")
         let name = NSTextField(string: title + " Copy")
+        let inertia = NSPopUpButton()
+        inertia.addItems(withTitles: ["Panda · measured-motion model", "Franka FER · original model"])
+        inertia.selectItem(at: settings.panda_inertia == "panda-identified-v1" ? 0 : 1)
         let mass = NSTextField(string: String(settings.panda_cube_mass_kg ?? 0.1))
         let friction = NSTextField(string: String(settings.panda_cube_static_friction ?? 0.7))
         let form = NSGridView(views: [
             [NSTextField(labelWithString: "Name"), name],
+            [NSTextField(labelWithString: "Arm model"), inertia],
             [NSTextField(labelWithString: "Cube mass (kg)"), mass],
             [NSTextField(labelWithString: "Cube static friction"), friction],
         ])
@@ -1994,6 +2001,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             guard let self, response == .alertFirstButtonReturn else { return }
             let title = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             var updated = settings
+            updated.panda_inertia = inertia.indexOfSelectedItem == 0 ? "panda-identified-v1" : "fer-v1"
             updated.panda_cube_mass_kg = Float(mass.stringValue)
             updated.panda_cube_static_friction = Float(friction.stringValue)
             guard !title.isEmpty, updated.panda_cube_mass_kg != nil,

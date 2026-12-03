@@ -100,9 +100,19 @@ def read_log(path):
     )
 
 
-def oracle(project, mass):
-    xml = project / "source/panda.xml"
+def stock_xml(project):
+    # A direct model import retains the authored bytes under model.xml.
+    path = project / "source/panda.xml"
+    return path if path.is_file() else project / "source/model.xml"
+
+
+def oracle(project, mass, link4_offset=None):
+    xml = stock_xml(project)
     tree = ET.parse(xml)
+    if link4_offset is not None:
+        node = tree.find(".//body[@name='link4']/inertial")
+        center = np.fromstring(node.get("pos"), sep=" ") + link4_offset
+        node.set("pos", " ".join(map(str, center)))
     hand = tree.find(".//body[@name='hand']")
     center = np.fromstring(hand.find("inertial").get("pos"), sep=" ") + np.array(
         [0, 0, 0.060]
@@ -130,7 +140,7 @@ def oracle(project, mass):
 
 def matched_project(exe, project, out):
     """Import the reference rigid bodies, frames, COMs and tensors for prescribed motion."""
-    source = project / "source/panda.xml"
+    source = stock_xml(project)
     if (
         digest(source)
         != "c047a49f3c770ff2393e2a74f7e0fbd9d99080a305407254f8ff53ac053cde3b"
@@ -277,6 +287,11 @@ def main(args):
     actual = {str(path.relative_to(args.data)): digest(path) for path in files}
     if actual != expected:
         raise ValueError("Recording hashes differ from the pinned NAD snapshot.")
+    profile = json.loads((project / "project.json").read_text()).get(
+        "panda_inertia", "fer-v1"
+    )
+    identified_models = {}
+    identified_max_error = 0.0
     matched = matched_project(exe, project, out)
     reserved = {
         max(
@@ -309,6 +324,10 @@ def main(args):
         t, state, observed, held, jaw = read_log(path)
         if weight not in models:
             models[weight] = oracle(project, mass)
+            if profile == "panda-identified-v1":
+                identified_models[weight] = oracle(
+                    project, mass, np.array([0.00705, 0.00639, 0.00445])
+                )
         entry = folder / "states.csv"
         csv_table(
             entry,
@@ -319,6 +338,11 @@ def main(args):
         loaded = native(exe, project, entry, folder / "loaded.csv", mass)
         same = native(exe, matched, entry, folder / "matched.csv", mass)
         mu = reference(models[weight], state)
+        if weight in identified_models:
+            check = reference(identified_models[weight], state)
+            identified_max_error = max(
+                identified_max_error, float(np.max(np.abs(check - loaded)))
+            )
         csv_table(
             folder / "sensors.csv",
             ["time_s", "hold", "gripper_width"] + ["measured_Nm." + j for j in ARM],
@@ -371,8 +395,12 @@ def main(args):
     report = dict(
         effort_definition="rigid link-side joint effort",
         dataset_revision=REVISION,
+        shipping_inertia=profile,
+        identified_solver_max_error_Nm=identified_max_error
+        if identified_models
+        else None,
         mujoco_version=mujoco.__version__,
-        reference_xml_sha256=digest(project / "source/panda.xml"),
+        reference_xml_sha256=digest(stock_xml(project)),
         model_sha256=digest(project / "tabletop.worldpack"),
         matched_model_sha256=digest(matched / "robot.worldpack"),
         maximum_matched_solver_difference_Nm=max(
@@ -407,7 +435,7 @@ def main(args):
     (out / "Results.json").write_text(
         json.dumps(report, indent=2, allow_nan=False) + "\n"
     )
-    if report["maximum_matched_solver_difference_Nm"] > 1e-4:
+    if max(identified_max_error, report["maximum_matched_solver_difference_Nm"]) > 1e-4:
         raise ValueError(
             "Native and MuJoCo rigid-link effort differ above the solver parity tolerance."
         )

@@ -52,6 +52,7 @@ struct Arguments {
     float friction = 0.8f;
     bool frictionSpecified = false;
     float effort = 0.1f;
+    std::optional<std::string> pandaInertia;
     std::optional<float> pandaCubeMass;
     std::optional<float> pandaCubeFriction;
     std::uint32_t studyControlSteps = 0;
@@ -69,7 +70,7 @@ Arguments arguments(const int argc, const char* const* argv) {
                    option == "--urdf" || option == "--mjcf" || option == "--srdf" ||
                    option == "--project-id" || option == "--project-name" ||
                    option == "--gravity" || option == "--friction" || option == "--effort" ||
-                   option == "--panda-cube-mass" || option == "--panda-cube-friction" ||
+                   option == "--panda-cube-mass" || option == "--panda-cube-friction" || option == "--panda-inertia" ||
                    option == "--study-control-steps") {
             if (++index == argc) {
                 throw std::invalid_argument("missing value for " +
@@ -90,6 +91,12 @@ Arguments arguments(const int argc, const char* const* argv) {
             else if (option == "--panda-model") result.pandaModel = argv[index];
             else if (option == "--metallib") result.metallib = argv[index];
             else if (option == "--urdf") result.urdf = argv[index];
+            else if (option == "--panda-inertia") {
+                const std::string version = argv[index];
+                if (version != "fer-v1" && version != "panda-identified-v1")
+                    throw std::invalid_argument("Unknown Panda inertial model: " + version);
+                result.pandaInertia = version;
+            }
             else if (option == "--mjcf") result.mjcf = argv[index];
             else if (option == "--srdf") result.srdf = argv[index];
             else if (option == "--project-id") result.projectID = argv[index];
@@ -1005,10 +1012,78 @@ std::string checkedPandaXML(
         std::string{pandaRevision} + " and keep its assets beside the XML.");
 }
 
-void writePandaVisualDescription(
+// Selection is restricted to the hash-checked Menagerie Panda XML above.
+template <std::size_t N> std::array<double, N> pandaNumbers(xmlNodePtr node, const char *property) {
+    std::istringstream input(xmlProperty(node, property).value());
+    std::array<double, N> values{};
+    for (auto &value : values) {
+        if (!(input >> value) || !std::isfinite(value))
+            throw std::runtime_error("Invalid Panda inertial data.");
+    }
+    if (!(input >> std::ws).eof())
+        throw std::runtime_error("Extra Panda inertial values.");
+    return values;
+}
+
+void applyPandaLinkInertia(EngineModel &model, const std::string &name, xmlNodePtr inertial) {
+    const auto found = std::ranges::find(model.bodyNames, name);
+    if (found == model.bodyNames.end() || !inertial)
+        throw std::runtime_error("Missing Panda rigid body " + name);
+    const auto index = static_cast<std::uint32_t>(found - model.bodyNames.begin());
+    auto &body = model.bodies.at(index);
+    const double mass = pandaNumbers<1>(inertial, "mass")[0];
+    auto com = pandaNumbers<3>(inertial, "pos");
+    if (name == "panda_link4") {
+        // Version 1 calibration, in the authored link frame (metres).
+        com[0] += .00705;
+        com[1] += .00639;
+        com[2] += .00445;
+    }
+    std::array<double, 6> inertia{};
+    if (xmlProperty(inertial, "fullinertia")) {
+        inertia = pandaNumbers<6>(inertial, "fullinertia");
+    } else {
+        const auto diagonal = pandaNumbers<3>(inertial, "diaginertia");
+        std::ranges::copy(diagonal, inertia.begin());
+    }
+    const auto [xx, yy, zz, xy, xz, yz] = inertia;
+    const simd_double3x3 tensor{simd_make_double3(xx, xy, xz), simd_make_double3(xy, yy, yz),
+                                simd_make_double3(xz, yz, zz)};
+    const auto inverse = simd_inverse(tensor);
+    auto row = [](simd_double3 v) -> mr_float4 { return {float(v.x), float(v.y), float(v.z), 0}; };
+    body.massAndInverseMass = {float(mass), float(1 / mass), 0, 0};
+    body.inertiaRow0 = row(tensor.columns[0]);
+    body.inertiaRow1 = row(tensor.columns[1]);
+    body.inertiaRow2 = row(tensor.columns[2]);
+    body.inverseInertiaRow0 = row(inverse.columns[0]);
+    body.inverseInertiaRow1 = row(inverse.columns[1]);
+    body.inverseInertiaRow2 = row(inverse.columns[2]);
+
+    // The native pack stores mechanical anchors and collision shapes relative
+    // to the COM. Preserve their positions in the physical link frame.
+    const auto old = body.centerOfMass;
+    body.centerOfMass = {float(com[0]), float(com[1]), float(com[2]), 0};
+    auto rebase = [&](mr_float4 &point) {
+        point.x += old.x - body.centerOfMass.x;
+        point.y += old.y - body.centerOfMass.y;
+        point.z += old.z - body.centerOfMass.z;
+    };
+    for (auto &joint : model.joints) {
+        if (joint.parentBody == index)
+            rebase(joint.parentAnchor);
+        if (joint.childBody == index)
+            rebase(joint.childAnchor);
+    }
+    for (auto &shape : model.shapes)
+        if (shape.bodyIndex == index)
+            rebase(shape.localPosition);
+}
+
+void preparePandaModel(
     const std::filesystem::path& selection,
     const std::filesystem::path& output,
-    const std::filesystem::path& projectSource
+    const std::filesystem::path& projectSource,
+    EngineModel* mechanics
 ) {
     const auto folder = std::filesystem::canonical(selection.parent_path());
     const bool sceneSelected = matchingPandaXML(selection, pandaSceneHash).has_value();
@@ -1073,6 +1148,7 @@ void writePandaVisualDescription(
         const std::string name = xmlProperty(body, "name").value();
         const std::string nativeName = name == "left_finger" ? "panda_leftfinger"
             : name == "right_finger" ? "panda_rightfinger" : "panda_" + name;
+        if (mechanics) applyPandaLinkInertia(*mechanics, nativeName, xmlChild(body, "inertial"));
         xmlNodePtr link = xmlNewChild(robot, nullptr, BAD_CAST "link", nullptr);
         xmlNewProp(link, BAD_CAST "name", BAD_CAST nativeName.c_str());
         for (xmlNodePtr child = body->children; child != nullptr; child = child->next) {
@@ -1707,11 +1783,12 @@ void writePandaTabletop(const Arguments& options) {
     const bool portable = !options.mjcf.empty();
     if (portable) validateProjectID(options.projectID);
     const auto visualDescription = output / "panda-visual.urdf";
-    writePandaVisualDescription(
-        std::filesystem::absolute(options.pandaModel).lexically_normal(), visualDescription,
-        portable ? output / "source" : std::filesystem::path{});
-
+    const auto inertia = options.pandaInertia.value_or("panda-identified-v1");
     EngineModel mechanics = metalrobo::makeFrankaPickPlaceEngineModel();
+    preparePandaModel(
+        std::filesystem::absolute(options.pandaModel).lexically_normal(), visualDescription,
+        portable ? output / "source" : std::filesystem::path{},
+        inertia == "fer-v1" ? nullptr : &mechanics);
     // Anchor the fixed mount at the stock MJCF link origin. The solver places
     // a fixed root at zero, so express its joint, collision, and visual frames
     // relative to the link origin for this scene.
@@ -1912,6 +1989,7 @@ void writePandaTabletop(const Arguments& options) {
         settings << "{\n  \"format\": \"numi.robot-project.v1\","
                  << "\n  \"source_format\": \"mjcf\","
                  << "\n  \"profile\": \"panda_tabletop\","
+                 << "\n  \"panda_inertia\": " << jsonString(inertia) << ","
                  << "\n  \"gravity\": 9.81,\n  \"friction\": 0.7,\n  \"effort\": 0.1,"
                  << "\n  \"name\": " << jsonString(name) << ","
                  << "\n  \"action_count\": " << mechanics.dofs.size();
@@ -1959,8 +2037,8 @@ int main(const int argc, const char* const* argv) {
             writePandaTabletop(options);
             return 0;
         }
-        if ((options.pandaCubeMass || options.pandaCubeFriction) && options.pandaModel.empty()) {
-            throw std::invalid_argument("Cube settings require a supported Panda tabletop model.");
+        if ((options.pandaInertia || options.pandaCubeMass || options.pandaCubeFriction) && options.pandaModel.empty()) {
+            throw std::invalid_argument("Panda settings require a supported Panda tabletop model.");
         }
         if (!options.urdf.empty() || !options.mjcf.empty()) {
             writeRobotProject(options);

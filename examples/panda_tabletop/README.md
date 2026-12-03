@@ -17,7 +17,7 @@ from the same initial pose.
   The body pair identifies the contact that produced it.
 
 The importer accepts the unmodified stock Panda files from the linked revision.
-It reads the MJCF's visual mesh bindings and materials. The compiled WorldPack
+It reads the MJCF's visual mesh bindings and materials. New build 22 imports also read each link's inertias and apply the identified link 4 center of mass. **File → Edit Experiment… → Arm model** lets you save a copy with either the measured-motion model or the original FER model. Older projects and design studies retain their original physics when opened. [Calibration and reproduction](../mac_pilot/README.md#shipping-panda-inertias-in-build-22) The compiled WorldPack
 uses Numi's native Panda dynamics, fingertip colliders and independent finger
 drives. The fixed mount uses the link origin as in the stock model. The cube
 interacts with the fingers and workcell surfaces. MuJoCo's finger equality,
