@@ -30,6 +30,11 @@
   <true/>
   <key>CFBundleDocumentTypes</key>
   <array><dict>
+    <key>CFBundleTypeName</key><string>Numi Design Study</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>com.numilab.study</string></array>
+  </dict><dict>
     <key>CFBundleTypeName</key><string>Numi Network Experiment</string>
     <key>CFBundleTypeRole</key><string>Editor</string>
     <key>LSHandlerRank</key><string>Owner</string>
@@ -40,6 +45,11 @@
     <key>LSHandlerRank</key><string>Owner</string>
     <key>LSItemContentTypes</key><array><string>com.numilab.robot-project</string></array>
   </dict><dict>
+    <key>CFBundleTypeName</key><string>SPICE Netlist</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>LSItemContentTypes</key><array><string>com.numilab.spice-deck</string></array>
+  </dict><dict>
     <key>CFBundleTypeName</key><string>Robot Model</string>
     <key>CFBundleTypeRole</key><string>Viewer</string>
     <key>LSHandlerRank</key><string>Alternate</string>
@@ -47,6 +57,11 @@
   </dict></array>
   <key>UTImportedTypeDeclarations</key>
   <array><dict>
+    <key>UTTypeIdentifier</key><string>com.numilab.spice-deck</string>
+    <key>UTTypeDescription</key><string>SPICE Netlist</string>
+    <key>UTTypeConformsTo</key><array><string>public.plain-text</string></array>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>cir</string><string>sp</string><string>net</string></array></dict>
+  </dict><dict>
     <key>UTTypeIdentifier</key><string>com.numilab.urdf</string>
     <key>UTTypeDescription</key><string>Unified Robot Description</string>
     <key>UTTypeConformsTo</key><array><string>public.xml</string></array>
@@ -55,6 +70,11 @@
   <key>UTExportedTypeDeclarations</key>
   <array>
     <dict>
+      <key>UTTypeIdentifier</key><string>com.numilab.study</string>
+      <key>UTTypeDescription</key><string>Numi Design Study</string>
+      <key>UTTypeConformsTo</key><array><string>public.json</string></array>
+      <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>numistudy</string></array></dict>
+    </dict><dict>
       <key>UTTypeIdentifier</key><string>com.numilab.network</string>
       <key>UTTypeDescription</key><string>Numi Network Experiment</string>
       <key>UTTypeConformsTo</key><array><string>public.json</string></array>

@@ -3824,6 +3824,7 @@ private enum TaskRolloutMain {
         let bundleDefault = resources != nil && (rawArguments.count == 1 || bundleCheck)
         do {
             let args = Array(rawArguments.dropFirst())
+            if try DesignStudy.command(args) { return }
             if try NetworkTrace.command(args) { return }
             if try NumiReplay.runCommand(Array(rawArguments.dropFirst())) { return }
             if bundleDefault, let resources {

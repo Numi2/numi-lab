@@ -1633,9 +1633,11 @@ void writeRobotProject(const Arguments& options) {
                  << "{\"id\": " << jsonString(actuator.id)
                  << ", \"joint\": " << jsonString(actuator.target)
                  << ", \"maximum_effort\": " << (servo ? mjcf.motors[index].effortLimit : actuator.scale);
+        const auto coordinate = std::ranges::find(mechanics.dofNames, actuator.target) - mechanics.dofNames.begin();
+        const auto& joint = mechanics.joints.at(mechanics.dofs.at(coordinate).jointIndex);
+        settings << ", \"position_coordinate\": " << mechanics.dofs.at(coordinate).qIndex
+                 << ", \"position_unit\": " << jsonString(joint.jointType == MR_JOINT_PRISMATIC ? "m" : "rad");
         if (servo) {
-            const auto coordinate = std::ranges::find(mechanics.dofNames, actuator.target) - mechanics.dofNames.begin();
-            const auto& joint = mechanics.joints.at(mechanics.dofs.at(coordinate).jointIndex);
             settings << ", \"command_unit\": " << jsonString(joint.jointType == MR_JOINT_PRISMATIC ? "m" : "rad")
                      << ", \"command_scale\": " << actuator.scale
                      << ", \"drive_coordinate\": " << coordinate;
@@ -1907,7 +1909,9 @@ void writePandaTabletop(const Arguments& options) {
         for (const auto& dof : mechanics.dofs) {
             settings << (dof.vIndex == 0u ? "\n    " : ",\n    ")
                      << "{\"joint\": " << jsonString(mechanics.dofNames.at(dof.vIndex))
-                     << ", \"maximum_effort\": " << dof.limits.w << '}';
+                     << ", \"maximum_effort\": " << dof.limits.w
+                     << ", \"position_coordinate\": " << dof.qIndex
+                     << ", \"position_unit\": " << jsonString(mechanics.joints.at(dof.jointIndex).jointType == MR_JOINT_PRISMATIC ? "m" : "rad") << '}';
         }
         settings << "\n  ]\n}\n";
         settings.close();

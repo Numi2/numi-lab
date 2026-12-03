@@ -2,6 +2,7 @@ import Foundation
 
 // Import passive RC transient decks into the same editable network the GUI runs.
 enum NumiSPICE {
+    static let extensions = ["cir","sp","net"]
     static func read(_ url: URL) throws -> NetworkProject {
         let lines = try String(contentsOf: url, encoding: .utf8).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         var names = Set<String>()

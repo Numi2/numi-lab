@@ -68,6 +68,7 @@ private final class NetworkSession: ObservableObject {
     @Published var sample = 0
     @Published var channel = 0
     private var revision = 0
+    var onStudy: ((DesignStudy) -> Void)?
     private var currentRun = 0
     private var initialRun: Task<Void, Never>?
     var dirty: Bool { draft != saved }
@@ -76,6 +77,10 @@ private final class NetworkSession: ObservableObject {
         self.draft = draft
         saved = draft
         channel = draft.nodes.firstIndex { !$0.fixed } ?? 0
+    }
+    func compare(link: Int? = nil, output: String? = nil) {
+        do { onStudy?(try DesignStudy.make(draft.project(), link: link, channel: output)) }
+        catch { status = error.localizedDescription }
     }
     func runInitialSettings() {
         initialRun?.cancel()
@@ -134,7 +139,7 @@ private final class NetworkSession: ObservableObject {
     }
     func open() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [networkType, UTType(filenameExtension: "cir") ?? .plainText]
+        panel.allowedContentTypes = [networkType] + NumiSPICE.extensions.compactMap { UTType(filenameExtension:$0) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let model = try NetworkProject.read(url)
@@ -199,6 +204,19 @@ private struct NetworkWorkbench: View {
                 Button("Open…") { session.open() }
                 Button("Save As…") { session.save() }.keyboardShortcut("s")
                 Spacer()
+                Menu("Compare designs") {
+                    Button("Use default connection and output") { session.compare() }
+                    if let model = try? session.draft.project() {
+                        ForEach(model.links.indices, id: \.self) { k in
+                            let link = model.links[k]
+                            Menu("\(link.from)–\(link.to) resistance") {
+                                ForEach(model.nodes) { node in
+                                    Button("Observe \(node.name)") { session.compare(link: k, output: node.id) }
+                                }
+                            }
+                        }
+                    }
+                }
                 Button("Verify CSV…") { session.traceFile(verify: true) }
                 Button("Export CSV…") { session.traceFile(verify: false) }.disabled(session.trace == nil)
                 Button { Task { await session.run() } } label: { Label("Run", systemImage: "play.fill") }
@@ -343,6 +361,11 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
         window.delegate = self
         window.center()
     }
+    var onStudy: ((DesignStudy) -> Void)? {
+        get { session.onStudy }
+        set { session.onStudy = newValue }
+    }
+    func compare() { session.compare() }
     var onClose: (() -> Void)?
     var isKey: Bool { window.isKeyWindow }
     func present() {

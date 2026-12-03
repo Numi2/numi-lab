@@ -404,16 +404,18 @@ private func numiWindowSceneDirectory() -> URL {
                isDirectory: true)
 }
 
-struct NumiRobotProject: Decodable, Sendable {
+struct NumiRobotProject: Codable, Sendable {
     var format = "numi.robot-project.v1"
     var name: String?
     var source_format: String?
     var profile: String?
-    struct ActionChannel: Decodable, Sendable {
+    struct ActionChannel: Codable, Sendable {
         let joint: String
         let maximum_effort: Double?
         let command_unit: String?
         let drive_coordinate: Int?
+        let position_coordinate: Int?
+        let position_unit: String?
     }
     var positionServos: Bool { action_channels?.first?.command_unit != nil }
     var action_count: Int?
@@ -654,7 +656,7 @@ private final class NumiReplayTimeline: NSStackView {
     }
 }
 
-private func importRobotProject(
+func importRobotProject(
     source: URL, srdf: URL?, settings: NumiRobotProject?, name: String?,
     library: URL, resources: URL, replaysFrom: URL? = nil
 ) throws -> NumiWindowSceneChoice {
@@ -1116,6 +1118,10 @@ private final class NumiStatePlot: NSView {
 private final class NumiWindowController: NSObject, MTKViewDelegate,
     NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation, NSApplicationDelegate
 {
+    private var studies: [UUID: NumiStudyWindow] = [:]
+    private var startWindow: NumiStartWindow?
+    private var checkedWelcome = false
+    private var openedDocument = false
     private var networkWindow: NumiNetworkWindow?
     private static let newToolbarItem = NSToolbarItem.Identifier("numi.window.new")
     private static let networkType = UTType(exportedAs: "com.numilab.network", conformingTo: .json)
@@ -1389,7 +1395,15 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         loadingIndicator?.stopAnimation(nil)
         if configurationChanged || !packaged { statusSummary = nil }
         finishReconfiguration()
+        let openingDocument = !pendingDocuments.isEmpty
         openPendingDocuments()
+        if !checkedWelcome {
+            checkedWelcome = true
+            let plainLaunch = CommandLine.arguments.dropFirst().allSatisfy { $0.hasPrefix("-psn_") }
+            if packaged && plainLaunch && !openingDocument {
+                DispatchQueue.main.async { [weak self] in if self?.openedDocument == false { self?.showStart() } }
+            }
+        }
         if configurationChanged || !packaged { updateChrome(force: true) }
     }
 
@@ -1436,6 +1450,8 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
 
         let fileMenu = NSMenu(title: "File")
         for (title, action, key) in [
+            ("Start Here…", #selector(showStart), ""),
+            ("Compare Designs…", #selector(compareCurrent), ""),
             ("New Heat Transfer Experiment", #selector(newHeat), "n"),
             ("New RC Circuit", #selector(newCircuit), ""),
             ("New Circuit with Heating", #selector(newHeater), ""),
@@ -1506,7 +1522,8 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if networkWindow?.isKey == true,
+        if item.action == #selector(compareCurrent) { return networkWindow?.isKey == true || activeChoice?.projectFolder != nil }
+        if (networkWindow?.isKey == true || studies.values.contains(where: { $0.isKey })),
            [#selector(togglePause), #selector(singleStep), #selector(restartSimulation), #selector(resetCameraAction),
             #selector(editRobotProject), #selector(exportRobotProject), #selector(openRecordedReplay),
             #selector(recordAuthoredReplay), #selector(toggleStateInspector), #selector(exportStateSamples)].contains(item.action) {
@@ -1559,14 +1576,28 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     @objc private func closeFromMenu() {
-        if let networkWindow, networkWindow.isKey { networkWindow.close() }
+        if startWindow?.isKey == true { startWindow?.close() }
+        else if let study = studies.values.first(where: { $0.isKey }) { study.close() }
+        else if let networkWindow, networkWindow.isKey { networkWindow.close() }
         else { closeWindow() }
     }
 
     @objc private func quitFromMenu() { closeWindow() }
-    func windowShouldClose(_ sender: NSWindow) -> Bool { networkWindow?.mayQuit() ?? true }
+    private func mayQuitWorkspace() -> Bool { studies.values.allSatisfy { $0.mayClose() } && (networkWindow?.mayQuit() ?? true) }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { mayQuitWorkspace() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        (networkWindow?.mayQuit() ?? true) ? .terminateNow : .terminateCancel
+        mayQuitWorkspace() ? .terminateNow : .terminateCancel
+    }
+
+    func checkStudyProject(_ url: URL, completion: @escaping (Bool) -> Void) {
+        showStart()
+        guard startWindow?.checkHeaterButton() == true, let example = studies.values.first else { completion(false); return }
+        example.check { [weak self] examplePassed in
+            guard examplePassed, let self else { completion(false); return }
+            self.application(NSApp, open:[url])
+            guard let shared = self.studies.values.first(where: { $0.documentURL?.standardizedFileURL == url.standardizedFileURL }) else { completion(false); return }
+            shared.check(completion)
+        }
     }
 
     func checkNetworkProject(_ url: URL, completion: @escaping (Bool) -> Void) {
@@ -1594,6 +1625,59 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         } catch { completion(false) }
     }
 
+    @objc private func showStart() {
+        let last = UserDefaults.standard.string(forKey: "NumiLastStudy").map { URL(fileURLWithPath:$0) }
+        let resume: (() -> Void)? = last.flatMap { url in
+            guard FileManager.default.fileExists(atPath:url.path) else { return nil }
+            return { [weak self] in self?.importRobotOrProject(at:url) }
+        }
+        startWindow?.close()
+        startWindow = NumiStartWindow(open: { [weak self] in self?.openRobotProject() },
+            pendulum: { [weak self] in
+                if let folder = numiWindowAppResources()?.appending(path:"Scenes/Bench Pendulum.numiproject") {
+                    self?.compareRobot(folder)
+                }
+            }, heater: { [weak self] in
+                do { self?.presentStudy(try DesignStudy.make(.example(.electrothermal))) }
+                catch { self?.showFailure(error.localizedDescription) }
+            }, resume: resume)
+        startWindow?.present()
+    }
+
+    private func presentStudy(_ study: DesignStudy, url: URL? = nil) {
+        if hasPresentedFrame && !paused && !reconfiguring { togglePause() }
+        let id = UUID(), editor = NumiStudyWindow(study, url: url)
+        editor.onClose = { [weak self] in self?.studies.removeValue(forKey:id) }
+        studies[id] = editor
+        if let url, !CommandLine.arguments.contains("--check") { UserDefaults.standard.set(url.path, forKey:"NumiLastStudy") }
+        editor.present()
+    }
+
+    private func compareRobot(_ folder: URL) {
+        Task { @MainActor in
+          do {
+            let model = try await Task.detached(priority: .userInitiated) { try StudyRobot(folder) }.value
+            var selected: String?
+            if let channels = model.settings.action_channels, channels.count > 1 {
+                let a = NSAlert(), menu = NSPopUpButton()
+                a.messageText = "Which joint position should the comparison track?"
+                menu.addItems(withTitles: channels.map(\.joint)); a.accessoryView = menu
+                a.addButton(withTitle:"Compare"); a.addButton(withTitle:"Cancel")
+                guard a.runModal() == .alertFirstButtonReturn else { return }
+                selected = menu.titleOfSelectedItem
+            }
+            let channel = selected
+            let study = try await Task.detached(priority: .userInitiated) { try model.makeStudy(channel:channel) }.value
+            presentStudy(study)
+          } catch { showFailure(error.localizedDescription) }
+        }
+    }
+
+    @objc private func compareCurrent() {
+        if let networkWindow, networkWindow.isKey { networkWindow.compare() }
+        else if let folder = activeChoice?.projectFolder { compareRobot(folder) }
+    }
+
     @objc private func newHeater() { presentNetwork(.example(.electrothermal)) }
     @objc private func newHeat() { presentNetwork(.example(.thermal)) }
     @objc private func newCircuit() { presentNetwork(.example(.electrical)) }
@@ -1602,13 +1686,14 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         if hasPresentedFrame && !paused && !reconfiguring { togglePause() }
         if let networkWindow { networkWindow.show(project); return }
         let editor = NumiNetworkWindow(project)
+        editor.onStudy = { [weak self] study in self?.presentStudy(study) }
         editor.onClose = { [weak self] in self?.networkWindow = nil }
         networkWindow = editor
         editor.present()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        let supported: Set<String> = ["numinet", "cir", "numiproject", "urdf", "xml"]
+        let supported: Set<String> = Set(["numistudy","numinet","numiproject","urdf","xml"] + NumiSPICE.extensions)
         pendingDocuments.append(contentsOf: urls.filter { supported.contains($0.pathExtension.lowercased()) })
         openPendingDocuments()
     }
@@ -1627,8 +1712,8 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         guard hasPresentedFrame, !importingModel, !reconfiguring, !trainingActive else { return }
         let panel = NSOpenPanel()
         panel.title = "Open Model or Project"
-        panel.message = "Choose a network experiment, SPICE RC netlist (.cir), robot project, URDF, or supported MJCF model."
-        panel.allowedContentTypes = [Self.networkType, UTType(filenameExtension: "cir") ?? .plainText, Self.urdfType, .xml, Self.projectType]
+        panel.message = "Choose a design study, network experiment, SPICE RC netlist (.cir, .sp, .net), robot project, URDF, or supported MJCF model."
+        panel.allowedContentTypes = [.numiStudy, Self.networkType, Self.urdfType, .xml, Self.projectType] + NumiSPICE.extensions.compactMap { UTType(filenameExtension:$0) }
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
             self.importRobotOrProject(at: url)
@@ -1637,7 +1722,11 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
 
     func importRobotOrProject(at url: URL, onError: ((Error) -> Void)? = nil) {
         do {
-            if ["numinet","cir"].contains(url.pathExtension.lowercased()) {
+            openedDocument = true
+            startWindow?.close()
+            if url.pathExtension.lowercased() == "numistudy" {
+                presentStudy(try DesignStudy.read(url), url:url)
+            } else if (["numinet"] + NumiSPICE.extensions).contains(url.pathExtension.lowercased()) {
                 presentNetwork(try NetworkProject.read(url))
             } else if url.pathExtension.lowercased() == "numiproject" {
                 try prepareRobotProject(from: url, settings: NumiRobotProject.read(from: url),
@@ -3604,7 +3693,16 @@ public final class NumiWindowBridge: @unchecked Sendable {
 
     func requestProjectForRuntimeCheck(_ url: URL) {
         DispatchQueue.main.async { [self] in
-            if ["numinet", "cir"].contains(url.pathExtension.lowercased()) {
+            if url.pathExtension.lowercased() == "numistudy" {
+                self.window.checkStudyProject(url) { passed in
+                    if passed {
+                        FileHandle.standardError.write(Data("numi start example and shared study opened, plotted and reproduced\n".utf8))
+                        self.closeAfterRuntimeCheck()
+                    } else { self.window.closeWindow() }
+                }
+                return
+            }
+            if (["numinet"] + NumiSPICE.extensions).contains(url.pathExtension.lowercased()) {
                 self.window.checkNetworkProject(url) { passed in
                     if passed {
                         FileHandle.standardError.write(Data("numi network project opened, plotted and verified\n".utf8))

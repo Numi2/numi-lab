@@ -1,0 +1,404 @@
+import Foundation
+import CryptoKit
+
+struct StudyCurve: Codable {
+    let time: [Double]
+    let value: [Double]
+
+    func validate() throws {
+        guard (2...10001).contains(time.count), time.count == value.count,
+              time.allSatisfy({ $0.isFinite && $0 >= 0 }), value.allSatisfy(\.isFinite),
+              zip(time, time.dropFirst()).allSatisfy({ $0 < $1 }) else {
+            throw NetworkError("A trace needs 2–10,001 finite samples in increasing time order.")
+        }
+    }
+
+    // Compare only observed times within the simulated interval. Never extrapolate.
+    func difference(from observation: Self) throws -> (count: Int, rms: Double, maximum: Double) {
+        try validate()
+        try observation.validate()
+        var j = 0, count = 0
+        var norm = 0.0, maximum = 0.0
+        for (t,y) in zip(observation.time, observation.value) where t >= time[0] && t <= time.last! {
+            while j + 2 < time.count && time[j + 1] < t { j += 1 }
+            let weight = (t - time[j]) / (time[j + 1] - time[j])
+            let error = abs(value[j] + weight * (value[j+1] - value[j]) - y)
+            maximum = max(maximum, error)
+            norm = hypot(norm,error)
+            count += 1
+        }
+        guard count >= 2 else { throw NetworkError("At least two reference samples must overlap the simulated interval.") }
+        guard norm.isFinite else { throw NetworkError("Trace difference exceeds the numerical range.") }
+        return (count, norm / sqrt(Double(count)), maximum)
+    }
+
+    static func measured(_ url: URL, unit: String) throws -> Self {
+        let lines = try String(contentsOf: url, encoding: .utf8).split(whereSeparator: \.isNewline)
+        func fields(_ line: Substring) -> [String] {
+            line.split(separator: ",", omittingEmptySubsequences: false).map {
+                $0.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\"")))
+            }
+        }
+        guard let first = lines.first, fields(first) == ["time (s)", "value (\(unit))"] else {
+            throw NetworkError("Use two CSV columns headed time (s),value (\(unit)).")
+        }
+        var t = [Double](), y = [Double]()
+        for line in lines.dropFirst() {
+            let f = fields(line)
+            guard f.count == 2, let a = Double(f[0]), let b = Double(f[1]) else {
+                throw NetworkError("Invalid measurement on row \(t.count + 2).")
+            }
+            t.append(a); y.append(b)
+        }
+        let curve = Self(time: t, value: y)
+        try curve.validate()
+        return curve
+    }
+}
+
+struct StudyRun: Codable {
+    let setting: Double
+    let curve: StudyCurve
+    let refined: StudyCurve?
+    let reference: StudyCurve?
+    let solver: String
+}
+
+struct DesignStudy: Codable {
+    let version: Int
+    var question: String
+    let network: NetworkProject?
+    let robot: StudyRobot?
+    let link: Int?
+    let channel: String
+    let unit: String
+    let parameter: String
+    let baseline: Double
+    var variants: [Double]
+    var ceiling: Double
+    var usePeak: Bool
+    var runs: [StudyRun] = []
+    var measurement: StudyCurve?
+    var measurementName: String?
+    var externalReference: StudyCurve?
+    var referenceName: String?
+    var applicationBuild: String?
+    var sourceRevision: String?
+    var settings: [Double] { [baseline] + variants }
+
+    static func make(_ p: NetworkProject, link chosen: Int? = nil, channel chosenID: String? = nil) throws -> Self {
+        try p.validate()
+        let k = chosen ?? (p.links.count - 1)
+        guard p.links.indices.contains(k), let n = chosenID.flatMap({ id in p.nodes.first { $0.id == id } }) ??
+              (chosenID == nil ? p.nodes.first(where: { $0.capacity != nil }) : nil) else {
+            throw NetworkError("Choose an existing link and output node.")
+        }
+        let l = p.links[k], base = l.resistance
+        let kind = p.nodes.first(where: { $0.id == l.from })!.domain ?? p.domain
+        let unit = (n.domain ?? p.domain).unit
+        return Self(version: 1, question: "Which resistance keeps \(n.name) below the limit at \(p.duration) s?",
+                    network: p, robot: nil, link: k, channel: n.id, unit: unit,
+                    parameter: "\(l.from)–\(l.to) resistance (\(kind.resistanceUnit))", baseline: base,
+                    variants: [base * 0.875, base * 0.75, base * 0.5], ceiling: unit == "°C" ? 35 : 4.95, usePeak: false)
+    }
+
+    func validate() throws {
+        guard version == 1, (network != nil) != (robot != nil), !question.isEmpty, !channel.isEmpty,
+              !unit.isEmpty, ceiling.isFinite, (1...8).contains(variants.count),
+              settings.allSatisfy(\.isFinite), Set(settings).count == settings.count else {
+            throw NetworkError("Enter a question, a finite limit and 1–8 distinct alternatives to the baseline.")
+        }
+        if let p = network {
+            let original = try Self.make(p, link: link, channel: channel)
+            guard link != nil, baseline == original.baseline, unit == original.unit, settings.allSatisfy({ $0 > 0 }) else {
+                throw NetworkError("Network settings must use positive resistances and the original baseline and unit.")
+            }
+        } else if let robot {
+            try robot.validate()
+            guard baseline == 1, settings.allSatisfy({ (0...1).contains($0) }),
+                  ["m","rad"].contains(unit) else { throw NetworkError("Command scales must be between 0 and 1.") }
+        }
+        guard runs.isEmpty || runs.map(\.setting) == settings else { throw NetworkError("Saved runs do not match the sweep.") }
+        for run in runs { try run.curve.validate(); try run.refined?.validate(); try run.reference?.validate() }
+        if let reference = externalReference {
+            try reference.validate()
+            if let first = runs.first { _ = try first.curve.difference(from: reference) }
+        }
+        if let measurement {
+            try measurement.validate()
+            if let first = runs.first { _ = try first.curve.difference(from: measurement) }
+        }
+    }
+
+    func execute() throws -> Self {
+        var copy = self
+        copy.runs = []
+        copy.applicationBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        copy.sourceRevision = Bundle.main.object(forInfoDictionaryKey: "NumiSourceRevision") as? String
+        try copy.validate()
+        if let robot { copy.runs = try robot.simulate(copy) }
+        else if var p = network, let link, let column = p.nodes.firstIndex(where: { $0.id == channel }) {
+            func curve(_ model: NetworkProject) throws -> StudyCurve {
+                let trace = try model.simulate()
+                return StudyCurve(time: trace.rows.indices.map(trace.time), value: trace.rows.map { $0[column] })
+            }
+            for setting in settings {
+                p.links[link].resistance = setting
+                let coarse = try curve(p)
+                var finer = p
+                finer.steps *= 2
+                copy.runs.append(StudyRun(setting: setting, curve: coarse,
+                                         refined: finer.steps <= 10000 ? try curve(finer) : nil,
+                                         reference: p.studyReference(column, coarse.time), solver: "Backward Euler"))
+            }
+        }
+        try copy.validate()
+        return copy
+    }
+
+    static func read(_ url: URL) throws -> Self {
+        guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 128 * 1024 * 1024 else {
+            throw NetworkError("Study exceeds the 128 MiB document limit.")
+        }
+        let s = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+        try s.validate()
+        return s
+    }
+    func save(_ url: URL) throws {
+        try validate()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(self)
+        guard data.count <= 128 * 1024 * 1024 else { throw NetworkError("Study exceeds the 128 MiB document limit.") }
+        try data.write(to: url, options: .atomic)
+    }
+    func verify() throws {
+        guard !runs.isEmpty else { throw NetworkError("Run the sweep before verifying this study.") }
+        let fresh = try execute()
+        let tolerance = robot == nil ? 1e-10 : 0.0001
+        for (old, new) in zip(runs, fresh.runs) {
+            for (a,b) in [(Optional(old.curve), Optional(new.curve)), (old.refined,new.refined), (old.reference,new.reference)] {
+                if let a, let b, a.time == b.time, zip(a.value,b.value).allSatisfy({ abs($0 - $1) <= tolerance }) { continue }
+                if a == nil && b == nil { continue }
+                throw NetworkError("Reproduction differs for \(parameter) = \(old.setting) beyond \(tolerance) \(unit).")
+            }
+        }
+    }
+}
+
+// Exact solution for a single storage node connected to fixed boundaries. Joule
+// heating is constant only when both resistor terminals have fixed potentials.
+extension NetworkProject {
+    func studyReference(_ column: Int, _ time: [Double]) -> StudyCurve? {
+        let n = nodes[column]
+        guard let capacity = n.capacity, capacity > 0 else { return nil }
+        let byID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
+        var input = n.source, conductance = 0.0
+        for l in links {
+            if l.heatNode == n.id {
+                guard let a = byID[l.from], let b = byID[l.to], a.capacity == nil, b.capacity == nil else { return nil }
+                input += pow(a.initial - b.initial, 2) / l.resistance
+            }
+            if l.from == n.id || l.to == n.id {
+                guard let boundary = byID[l.from == n.id ? l.to : l.from], boundary.capacity == nil else { return nil }
+                conductance += 1 / l.resistance
+                input += boundary.initial / l.resistance
+            }
+        }
+        let values = time.map { t -> Double in
+            if conductance == 0 { return n.initial + t * input / capacity }
+            let steady = input / conductance
+            return steady + (n.initial - steady) * exp(-t * conductance / capacity)
+        }
+        return StudyCurve(time: time, value: values)
+    }
+}
+
+struct StudyRobot: Codable {
+    let settings: NumiRobotProject
+    let files: [String: Data]
+    let actions: Data
+
+    var entry: String {
+        if let name = settings.authored_entry { return "authored/" + name }
+        return settings.source_format == "mjcf" ? "model.xml" : "model.urdf"
+    }
+    static func safePath(_ key: String) -> Bool {
+        !key.isEmpty && !key.contains("\\") && !key.contains("\0") &&
+        key.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+    func validate() throws {
+        guard settings.isValid, files.count <= 1024, files.keys.allSatisfy(Self.safePath), files[entry] != nil,
+              files.values.reduce(0, { $0 + $1.count }) <= 80 << 20,
+              let width = settings.action_count, (1...256).contains(width), actions.count % (width*4) == 0,
+              (2...10000).contains(actions.count / (width*4)) else {
+            throw NetworkError("Unsupported mechanical source bundle or command clip.")
+        }
+    }
+    init(_ project: URL) throws {
+        settings = try NumiRobotProject.read(from: project)
+        let root = project.appending(path: "source", directoryHint: .isDirectory).standardizedFileURL
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isSymbolicLinkKey,.isRegularFileKey,.fileSizeKey]
+        guard let items = fm.enumerator(at: root, includingPropertiesForKeys: keys) else { throw NetworkError("Missing authored model.") }
+        var assets = [String: Data](), total = 0
+        for case let url as URL in items {
+            let relative = String(url.path.dropFirst(root.path.count + 1))
+            // Authored MJCF already carries its mesh dependencies. Cooked mesh and
+            // conversion outputs are rebuilt by the importer on the receiving Mac.
+            if settings.authored_entry != nil && relative != "authored" && !relative.hasPrefix("authored/") {
+                items.skipDescendants()
+                continue
+            }
+            let info = try url.resourceValues(forKeys: Set(keys))
+            guard info.isSymbolicLink != true else { throw NetworkError("Resolve source symlinks before sharing this study.") }
+            if info.isRegularFile == true {
+                total += info.fileSize ?? 0
+                guard total <= 80 << 20, assets.count < 1024 else { throw NetworkError("Authored source exceeds the portable study limit.") }
+                assets[relative] = try Data(contentsOf: url)
+            }
+        }
+        files = assets
+        let clip = project.appending(path: settings.profile == "panda_tabletop" ? "tabletop.actions.f32" : "robot.actions.f32")
+        guard fm.fileExists(atPath: clip.path) else { throw NetworkError("This project needs an authored command clip for a command sweep.") }
+        actions = try Data(contentsOf: clip)
+        try validate()
+    }
+    private func withModel<T>(_ work: (NumiWindowSceneChoice, NumiRobotProject, URL) throws -> T) throws -> T {
+        try validate()
+        guard let resources = numiWindowAppResources() else { throw NetworkError("Run mechanical studies in the Numi Lab app bundle.") }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appending(path: "source")
+        for (path,data) in files {
+            let dest = source.appending(path: path)
+            try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: dest)
+        }
+        let model = try importRobotProject(source: source.appending(path: entry),
+            srdf: files["model.srdf"] == nil ? nil : source.appending(path: "model.srdf"), settings: settings,
+            name: settings.name, library: root.appending(path: "library"), resources: resources)
+        guard let folder = model.projectFolder else { throw NetworkError("Missing compiled project.") }
+        return try work(model, NumiRobotProject.read(from: folder), root)
+    }
+    func makeStudy(channel: String? = nil) throws -> DesignStudy {
+        func study(_ s: NumiRobotProject) throws -> DesignStudy {
+            let ch = s.action_channels?.first(where: { channel == nil || $0.joint == channel })
+            guard let ch, let unit = ch.position_unit, ch.position_coordinate != nil else { throw NetworkError("Choose a supported actuated joint with a position output.") }
+            var design = DesignStudy(version: 1, question: "Which command scale keeps \(ch.joint) below its upper travel limit?",
+                network: nil, robot: self, link: nil, channel: ch.joint, unit: unit, parameter: "Command scale (×)",
+                baseline: 1, variants: [0.875,0.75,0.5], ceiling: unit == "m" ? 0.05 : 0.5, usePeak: true)
+            struct MatchedReference: Decodable {
+                let sourceSHA256: String, clipSHA256: String, gravity: Double, label: String, curve: StudyCurve
+            }
+            if ch.joint == "pivot", unit == "rad", let source = files["model.urdf"],
+               let url = Bundle.main.url(forResource:"bench-pendulum-reference",withExtension:"json"),
+               let data = try? Data(contentsOf:url), let ref = try? JSONDecoder().decode(MatchedReference.self,from:data),
+               ref.gravity == settings.gravity,
+               SHA256.hash(data: source).map({ String(format:"%02x",$0) }).joined() == ref.sourceSHA256,
+               SHA256.hash(data: actions).map({ String(format:"%02x",$0) }).joined() == ref.clipSHA256 {
+                design.externalReference = ref.curve; design.referenceName = ref.label
+            }
+            return design
+        }
+        if settings.action_channels?.first?.position_unit != nil { return try study(settings) }
+        return try withModel { _, s, _ in try study(s) }
+    }
+
+    func simulate(_ s: DesignStudy) throws -> [StudyRun] {
+        try withModel { model, cooked, root in
+            guard let ch = cooked.action_channels?.first(where: { $0.joint == s.channel }),
+                  let column = ch.position_coordinate, column >= 0, ch.position_unit == s.unit,
+                  let width = cooked.action_count, width == settings.action_count,
+                  let executable = Bundle.main.executableURL else { throw NetworkError("Mechanical channel or unit changed on import.") }
+            let ticks = actions.count / (width * 4)
+            let clip = root.appending(path: "scaled.f32")
+            func solve(_ substeps: Int?) throws -> (StudyCurve, Int, String) {
+                let trace = root.appending(path: "state.tsv"), output = root.appending(path: "run.json"), diagnostics = root.appending(path: "log")
+                let proc = Process()
+                try Data().write(to: output); try Data().write(to: diagnostics)
+                let out = try FileHandle(forWritingTo: output), err = try FileHandle(forWritingTo: diagnostics)
+                defer { try? out.close(); try? err.close() }
+                proc.executableURL = executable
+                proc.arguments = ["--headless","--scene-file",model.fileURL.path,"--steps",String(ticks),"--chunk","1",
+                                  "--action-clip",clip.path,"--state-trace",trace.path] +
+                                 (substeps.map { ["--physics-substeps",String($0)] } ?? [])
+                proc.standardOutput = out; proc.standardError = err
+                try proc.run(); proc.waitUntilExit()
+                guard proc.terminationStatus == 0 else {
+                    throw NetworkError(String((try String(contentsOf: diagnostics, encoding: .utf8)).suffix(1000)))
+                }
+                let report = try JSONSerialization.jsonObject(with: Data(contentsOf: output)) as? [String: Any]
+                guard report?["failed_environment_steps"] as? Int == 0, let steps = report?["physics_substeps"] as? Int,
+                      let backend = report?["physics_backend"] as? String, substeps == nil || substeps == steps else {
+                    throw NetworkError("Native mechanical integration failed or used an unexpected substep count.")
+                }
+                let lines = try String(contentsOf: trace, encoding: .utf8).split(whereSeparator: \.isNewline)
+                let header = lines.first?.split(separator: " ") ?? []
+                func field(_ name: String) -> Double? {
+                    header.first(where: { $0.hasPrefix(name + "=") }).flatMap { Double($0.dropFirst(name.count + 1)) }
+                }
+                guard lines.count == ticks + 1, let nq = field("nq"), Double(column) < nq,
+                      let dt = field("timestep"), dt > 0 else { throw NetworkError("Incomplete native position trace.") }
+                var time = [Double](), values = [Double]()
+                for (index,line) in lines.dropFirst().enumerated() {
+                    let fields = line.split(separator: "\t")
+                    guard fields.count > column + 1, Int(fields[0]) == index + 1, let q = Double(fields[column+1]) else {
+                        throw NetworkError("Native state trace is missing a joint sample.")
+                    }
+                    time.append(Double(index+1)*dt); values.append(q)
+                }
+                return (StudyCurve(time: time, value: values), steps, backend)
+            }
+            return try s.settings.map { setting in
+                var scaled = actions
+                try scaled.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+                    for i in stride(from: 0, to: bytes.count, by: 4) {
+                        let v = Float(bitPattern: UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: i, as: UInt32.self)))
+                        guard v.isFinite, abs(v) <= 1 else { throw NetworkError("Invalid normalized command.") }
+                        bytes.storeBytes(of: (v * Float(setting)).bitPattern.littleEndian, toByteOffset: i, as: UInt32.self)
+                    }
+                }
+                try scaled.write(to: clip)
+                let (curve, count, backend) = try solve(nil)
+                let fine = count <= 32 ? try solve(count*2).0 : nil
+                return StudyRun(setting: setting, curve: curve, refined: fine, reference: nil, solver: "\(backend), \(count) substeps")
+            }
+        }
+    }
+}
+
+extension DesignStudy {
+    static func command(_ args: [String]) throws -> Bool {
+        guard let op = args.first, ["--make-study","--verify-study","--study-measurement","--study-reference"].contains(op) else { return false }
+        func url(_ i: Int) -> URL { URL(fileURLWithPath: args[i]) }
+        switch op {
+        case "--make-study":
+            guard (3...4).contains(args.count) else { throw NetworkError("--make-study MODEL STUDY [CHANNEL]") }
+            guard url(2).pathExtension.lowercased() == "numistudy",
+                  url(1).resolvingSymlinksInPath() != url(2).resolvingSymlinksInPath() else {
+                throw NetworkError("Choose a separate .numistudy output.")
+            }
+            let channel = args.count == 4 ? args[3] : nil
+            let s = url(1).pathExtension.lowercased() == "numiproject" ? try StudyRobot(url(1)).makeStudy(channel: channel) :
+                    try DesignStudy.make(NetworkProject.read(url(1)), channel: channel)
+            try s.execute().save(url(2))
+        case "--verify-study":
+            guard args.count == 2 else { throw NetworkError("--verify-study STUDY") }
+            try read(url(1)).verify()
+        default:
+            guard args.count == 4 else { throw NetworkError("--study-measurement STUDY CSV OUTPUT") }
+            guard url(3).pathExtension.lowercased() == "numistudy",
+                  url(3).resolvingSymlinksInPath() != url(2).resolvingSymlinksInPath() else {
+                throw NetworkError("Choose a .numistudy output separate from the CSV.")
+            }
+            var s = try read(url(1))
+            let curve = try StudyCurve.measured(url(2), unit: s.unit)
+            if op == "--study-reference" { s.externalReference = curve; s.referenceName = url(2).lastPathComponent }
+            else { s.measurement = curve; s.measurementName = url(2).lastPathComponent }
+            try s.save(url(3))
+        }
+        print("Study check passed.")
+        return true
+    }
+}

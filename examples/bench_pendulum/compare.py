@@ -2,6 +2,7 @@
 """Compare the authored workbench fixture with a matched MuJoCo CPU model."""
 
 from argparse import ArgumentParser
+import hashlib
 import json
 from pathlib import Path
 import platform
@@ -13,7 +14,6 @@ import mujoco
 from mujoco.rollout import Rollout
 import numpy as np
 
-from metalrobo.experiment import Experiment
 
 MAX_ANGLE_ERROR_RADIANS = 1e-4
 
@@ -70,7 +70,23 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--environments", type=int, nargs="+", default=(1, 64, 512))
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--reference-document", action="store_true", help="Write the input-matched baseline curve as a JSON file")
     args = parser.parse_args()
+    if args.reference_document:
+        project = args.app / "Contents/Resources/Scenes/Bench Pendulum.numiproject"
+        source = (project / "source/model.urdf").read_bytes()
+        clip = (project / "robot.actions.f32").read_bytes()
+        gravity = json.loads((project / "project.json").read_text())["gravity"]
+        substeps = 4
+        ref = reference_model(project, gravity, substeps)
+        values = np.frombuffer(clip, dtype="<f4")
+        angles, _, _ = measure_reference(ref, np.repeat(values, substeps), substeps, 1, 1)
+        record = {"sourceSHA256": hashlib.sha256(source).hexdigest(), "clipSHA256": hashlib.sha256(clip).hexdigest(),
+                  "gravity": gravity, "label": f"MuJoCo {mujoco.__version__}, Euler, {substeps} substeps",
+                  "curve": {"time": [0.02*i for i in range(1,len(values)+1)], "value": angles.tolist()}}
+        args.output.write_text(json.dumps(record, separators=(",",":"), allow_nan=False) + "\n")
+        return
+    from metalrobo.experiment import Experiment
     if args.repeats < 1 or not all(n > 0 for n in args.environments):
         parser.error("Repeat and environment counts must be positive")
     args.output.mkdir(parents=True, exist_ok=True)

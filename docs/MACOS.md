@@ -318,3 +318,15 @@ then channel order. The run report supplies the channel names or width.
 `drive_effort_trace` samples generalized drive terms on the compact solver
 at the final physics substep of each control. Prismatic terms use newtons
 and revolute terms use newton-metres.
+
+### Design comparisons in the build 17 candidate
+
+Open **File → Start Here** to open a model, try a design question or resume a saved study. In an edited network, **Compare designs** lets you choose a resistance and an output node. In an imported mechanical project, **File → Compare Designs** sweeps the scale applied to the entire authored command clip and tracks one actuated joint's position. Position commands are scaled about zero. The pinned baseline stays at its authored setting.
+
+Use the engineering question, alternative values and upper limit to define a decision. The table evaluates the final or maximum signed value with units. The chart overlays the designs, a half-step baseline when available, and a matched reference when available. Each table row reports the maximum change at common sample times under timestep refinement. A single refinement provides a sensitivity estimate. For a single storage node with fixed boundaries and constant input, the network reference solves the linear differential equation analytically. The bundled pendulum baseline includes a separately generated MuJoCo 4.0.1 reference matched by source and command hashes and gravity.
+
+**Add baseline data** accepts a two-column measured or reference CSV. Use headers such as `time (s),value (rad)`. The comparison uses linear interpolation over the common time interval and displays the sample count, RMS and maximum discrepancy. Imported reference data keep their filename and remain separate from measured data in the saved study.
+
+**Save Study** writes a portable `.numistudy` containing the source, settings, curves, imported data and decision criterion. Mechanical studies carry the source assets and control clip, so the recipient can compile the model and rerun it without the sender's project folder. **Reproduce from model** checks all native, refined and analytical samples, with absolute tolerances of 0.0001 in the selected joint unit for mechanics and 1e-10 in the output unit for networks. An imported external reference travels with the study. Rerunning the external tool or instrument is a separate operation.
+
+The [private pilot protocol](../examples/mac_pilot/README.md) records user-owned models, unaided decisions, completion time and independent handoffs before the next public release.

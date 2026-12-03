@@ -1,0 +1,18 @@
+{
+  "participant": "",
+  "domain": "",
+  "model": "",
+  "model_sha256": "",
+  "owns_or_may_share": false,
+  "user_supplied": false,
+  "finished_unaided": false,
+  "seconds_to_first_comparison": null,
+  "decision": "",
+  "study": "",
+  "recipient": "",
+  "recipient_reproduced_unaided": false,
+  "recipient_decision": "",
+  "return_visit": false,
+  "release_blocker": "",
+  "observer_notes": ""
+}

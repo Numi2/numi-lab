@@ -114,7 +114,7 @@ struct NetworkProject: Codable, Equatable {
     }
 
     static func read(_ url: URL) throws -> Self {
-        if url.pathExtension.lowercased() == "cir" { return try NumiSPICE.read(url) }
+        if NumiSPICE.extensions.contains(url.pathExtension.lowercased()) { return try NumiSPICE.read(url) }
         let project = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
         try project.validate()
         return project

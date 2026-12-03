@@ -1,6 +1,6 @@
 set(numi_mac_resources "${CMAKE_CURRENT_BINARY_DIR}/generated/numi-mac")
 set(numi_mac_contents "Numi Lab.app/Contents")
-set(NUMI_MAC_BUILD_NUMBER "16" CACHE STRING "Numi Lab Mac app build number")
+set(NUMI_MAC_BUILD_NUMBER "17" CACHE STRING "Numi Lab Mac app build number")
 configure_file(packaging/macos/Info.plist.in "${numi_mac_resources}/Info.plist" @ONLY)
 
 option(NUMI_MAC_AOT_PIPELINES "Include precompiled Metal pipelines in Numi Lab.app" ON)
@@ -130,7 +130,7 @@ endif()
 install(FILES "${numi_mac_resources}/Info.plist"
     DESTINATION "${numi_mac_contents}"
     COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
-install(FILES "${METALROBO_METALLIB}" "${METALROBO_RESIDENT_METALLIB}" ${numi_mac_optional_pipeline}
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/assets/window/bench-pendulum-reference.json" "${METALROBO_METALLIB}" "${METALROBO_RESIDENT_METALLIB}" ${numi_mac_optional_pipeline}
     "${numi_mac_resources}/NumiLab.icns" THIRD_PARTY_NOTICES.md
     licenses/CISST_LICENSE.txt
     licenses/PX4_X500_BSD_LICENSE.txt
