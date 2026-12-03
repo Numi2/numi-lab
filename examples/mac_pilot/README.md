@@ -20,3 +20,7 @@ Run the assessor on the candidate Mac with the private attempt records and its i
 
 For a baseline measurement, supply a two-column CSV with headers such as
 `time (s),value (°C)` or `time (s),value (rad)`. Record the sensor, units and collection conditions. The app compares observations within the simulated time interval. The pilot uses no automatic telemetry.
+
+### Published hardware check
+
+The [Notre Dame step-test assignment](https://ndcbe.github.io/controls/tclab/01.02-first-order-model-for-a-single-heater.html) documents the physical heater settings and calibration. Download the pinned CSV in [the reproduction script](tclab_holdout.py). Run the script with the candidate executable, the downloaded CSV and an output directory. It fits one thermal storage node to the first 400 seconds, embeds only the later measurements in a portable study and reports held-out temperature error. This check uses published hardware data. Unaided pilot sessions use separate records.
