@@ -162,7 +162,16 @@ void compileNativeMJCF(MJCFImport &result, const std::filesystem::path &source) 
     art.nq = w.nq;
     art.nv = w.nv;
     model.articulations.push_back(art);
-    const mjtNum *initialQ = m.nkey ? m.key_qpos : m.qpos0;
+    // Existing saved studies recook their source and replay from the compiled reference.
+    // Use the authored home only when the reference violates the imported joint limits.
+    const mjtNum *initialQ = m.qpos0;
+    for (int j = 0; m.nkey && j < m.njnt; ++j) {
+        const double q = m.qpos0[m.jnt_qposadr[j]];
+        if (m.jnt_limited[j] && (q < m.jnt_range[2 * j] || q > m.jnt_range[2 * j + 1])) {
+            initialQ = m.key_qpos;
+            break;
+        }
+    }
     model.defaultQ.assign(initialQ, initialQ + m.nq);
     model.defaultV.assign(m.nv, 0);
     result.urdf.reset(xmlNewDoc(BAD_CAST "1.0"));
