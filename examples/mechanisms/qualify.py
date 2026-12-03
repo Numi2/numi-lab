@@ -185,7 +185,7 @@ def qualify(root, app, out, name, entry):
         altered = out / "edited.numibench"
         row = original["mechanism"]
         row.update(
-            body=1, massScale=1.6, rangeEdits="joint 0 -0.1 0.1\\nactuator 0 -0.2 0.2"
+            body=1, massScale=1.6, rangeEdits="joint 0 -0.1 0.1\nactuator 0 -0.2 0.2"
         )
         altered.write_text(json.dumps(original))
         run(exe, "--run-bench", altered, altered)
