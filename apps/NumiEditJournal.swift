@@ -19,9 +19,13 @@ final class RecoverySlot: @unchecked Sendable {
     private init(_ directory:URL,kind:Kind,create:Bool) throws {
         folder=directory;self.kind=kind
         if create { try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true) }
-        fd=Darwin.open(directory.path,O_RDONLY)
-        guard fd >= 0 else { throw CocoaError(.fileReadNoSuchFile) }
-        guard flock(fd,LOCK_EX|LOCK_NB)==0 else { Darwin.close(fd);throw NetworkError("The document is already open in another process.") }
+        let descriptor=Darwin.open(directory.path,O_RDONLY | O_CLOEXEC)
+        guard descriptor>=0 else { throw CocoaError(.fileReadNoSuchFile) }
+        guard flock(descriptor,LOCK_EX|LOCK_NB)==0 else {
+            Darwin.close(descriptor)
+            throw NetworkError("The document is already open in another process.")
+        }
+        fd=descriptor
     }
     convenience init(kind:Kind) throws {
         try self.init(Self.root.appending(path:UUID().uuidString+"."+kind.rawValue),kind:kind,create:true)
