@@ -47,18 +47,20 @@ struct StudyRun: Codable {
     let refined: StudyCurve?
     let reference: StudyCurve?
     let solver: String
+    var signals: [RecordedSignal]?
+    var diagnostics: SolveDiagnostics?
 }
 
 struct DesignStudy: Codable {
     var version: Int
     var question: String
-    let network: NetworkProject?
-    let robot: StudyRobot?
+    var network: NetworkProject?
+    var robot: StudyRobot?
     let link: Int?
-    let channel: String
-    let unit: String
-    let parameter: String
-    let baseline: Double
+    var channel: String
+    var unit: String
+    var parameter: String
+    var baseline: Double
     var variants: [Double]
     var ceiling: Double
     var usePeak: Bool
@@ -71,15 +73,27 @@ struct DesignStudy: Codable {
     var referenceName: String?
     var applicationBuild: String?
     var sourceRevision: String?
+    var sweep: SweepParameter?
+    var selectedSignals: [String]?
+    var observations: [String:StudyCurve]?
+    var commands: [String:TimedInput]?
     var settings: [Double] { [baseline] + variants }
 
     static func make(_ p: NetworkProject, link chosen: Int? = nil, channel chosenID: String? = nil) throws -> Self {
         try p.validate()
         let k = chosen ?? (p.links.count - 1)
-        guard p.links.indices.contains(k), let n = chosenID.flatMap({ id in p.nodes.first { $0.id == id } }) ??
-              (chosenID == nil ? p.nodes.first(where: { $0.capacity != nil }) : nil) else {
-            throw NetworkError("Choose an existing link and output node.")
+        guard let n = chosenID.flatMap({ id in p.nodes.first { $0.id == id } }) ??
+              (chosenID == nil ? p.nodes.first(where: { $0.capacity != nil }) ?? p.nodes.first : nil) else {
+            throw NetworkError("Choose an existing output node.")
         }
+        if p.links.isEmpty, chosen == nil, let param=SweepParameter.choices(p).first {
+            let meta=try param.networkInfo(p)
+            return Self(version:3,question:"How does \(meta.0) affect \(n.name)?",network:p,robot:nil,link:nil,
+                channel:n.id,unit:(n.domain ?? p.domain).unit,parameter:meta.0,baseline:meta.1,
+                variants:SweepParameter.defaults(meta.1),ceiling:(n.domain ?? p.domain) == .thermal ? 35:4.95,
+                usePeak:false,sweep:param,selectedSignals:[])
+        }
+        guard p.links.indices.contains(k) else { throw NetworkError("Choose an existing link.") }
         let l = p.links[k], base = l.resistance
         let kind = p.nodes.first(where: { $0.id == l.from })!.domain ?? p.domain
         let unit = (n.domain ?? p.domain).unit
@@ -90,20 +104,50 @@ struct DesignStudy: Codable {
     }
 
     func validate() throws {
-        guard version == (thermalFit == nil ? 1 : 2), (network != nil) != (robot != nil), !question.isEmpty, !channel.isEmpty,
+        guard version == ((sweep != nil || selectedSignals != nil || commands != nil) ? 3 : (thermalFit == nil ? 1 : 2)), (network != nil) != (robot != nil), !question.isEmpty, !channel.isEmpty,
               !unit.isEmpty, ceiling.isFinite, (1...8).contains(variants.count),
               settings.allSatisfy(\.isFinite), Set(settings).count == settings.count else {
             throw NetworkError("Enter a question, a finite limit and 1–8 distinct alternatives to the baseline.")
         }
         if let p = network {
-            let original = try Self.make(p, link: link, channel: channel)
-            guard link != nil, baseline == original.baseline, unit == original.unit, settings.allSatisfy({ $0 > 0 }) else {
-                throw NetworkError("Network settings must use positive resistances and the original baseline and unit.")
-            }
+            try p.validate()
+            guard let node=p.nodes.first(where: { $0.id==channel }), (node.domain ?? p.domain).unit==unit, commands==nil else { throw NetworkError("Invalid primary network output.") }
+            let param=sweep ?? SweepParameter(kind:.resistance,target:String(link ?? -1))
+            guard try param.networkInfo(p).1==baseline else { throw NetworkError("Saved baseline differs from the authored setting.") }
+            for value in settings { var candidate=p;try param.apply(value,to:&candidate) }
         } else if let robot {
             try robot.validate()
-            guard baseline == 1, settings.allSatisfy({ (0...1).contains($0) }),
-                  ["m","rad"].contains(unit) else { throw NetworkError("Command scales must be between 0 and 1.") }
+            let param=sweep ?? SweepParameter(kind:.commandScale,target:"")
+            guard try robot.info(param).1==baseline,["m","rad"].contains(unit) else { throw NetworkError("Invalid mechanical baseline or position unit.") }
+            for value in settings { _=try robot.configured(param,value) }
+            for (joint,wave) in commands ?? [:] {
+                guard robot.settings.action_channels?.contains(where:{ $0.joint==joint })==true else { throw NetworkError("Unknown actuator \(joint).") }
+                try wave.validate()
+                guard wave.value.allSatisfy({ abs($0*wave.gain)<=1 }), wave.time.last!<=199.98+1e-10,
+                      wave.mode != .hold || wave.events.allSatisfy({ abs($0/0.02-($0/0.02).rounded())<1e-8 }) else {
+                    throw NetworkError("Use normalized commands in [−1, 1], up to 10,000 controls; held changes must land on a 20 ms control tick.")
+                }
+            }
+        }
+        let requested=selectedSignals ?? []
+        guard Set(requested).count==requested.count,requested.count<=64 else { throw NetworkError("Select up to 64 unique output channels.") }
+        if network != nil {
+            guard Set(requested).isSubset(of:Set(availableSignals().map(\.id))) else { throw NetworkError("Unknown network signal.") }
+        }
+        for (id,curve) in observations ?? [:] {
+            guard version==3,availableSignals().contains(where:{ $0.id==id }) else { throw NetworkError("Unknown measured output "+id) }
+            try curve.validate()
+            if let run=runs.first {
+                let values=run.signals?.first(where:{ $0.signal.id==id })?.values
+                if let values { _=try StudyCurve(time:run.curve.time,value:values).difference(from:curve) }
+            }
+        }
+        for run in runs where version==3 {
+            guard (run.signals ?? []).map({ $0.signal.id })==requested,run.diagnostics != nil else { throw NetworkError("Missing signal traces or solver diagnostics.") }
+            for signal in run.signals ?? [] {
+                guard signal.values.count==run.curve.time.count,signal.values.allSatisfy(\.isFinite),
+                      signal.refined?.count==run.refined?.time.count, signal.refined?.allSatisfy(\.isFinite) ?? true else { throw NetworkError("Incomplete signal trace.") }
+            }
         }
         guard runs.isEmpty || runs.map(\.setting) == settings else { throw NetworkError("Saved runs do not match the sweep.") }
         for run in runs { try run.curve.validate(); try run.refined?.validate(); try run.reference?.validate() }
@@ -125,19 +169,23 @@ struct DesignStudy: Codable {
         copy.sourceRevision = Bundle.main.object(forInfoDictionaryKey: "NumiSourceRevision") as? String
         try copy.validate()
         if let robot { copy.runs = try robot.simulate(copy) }
-        else if var p = network, let link, let column = p.nodes.firstIndex(where: { $0.id == channel }) {
-            func curve(_ model: NetworkProject) throws -> StudyCurve {
-                let trace = try model.simulate()
-                return StudyCurve(time: trace.rows.indices.map(trace.time), value: trace.rows.map { $0[column] })
-            }
+        else if let model=network, let column=model.nodes.firstIndex(where:{ $0.id==channel }) {
+            let param=sweep ?? SweepParameter(kind:.resistance,target:String(link ?? -1))
             for setting in settings {
-                p.links[link].resistance = setting
-                let coarse = try curve(p)
-                var finer = p
-                finer.steps *= 2
-                copy.runs.append(StudyRun(setting: setting, curve: coarse,
-                                         refined: finer.steps <= 10000 ? try curve(finer) : nil,
-                                         reference: p.studyReference(column, coarse.time), solver: "Backward Euler"))
+                var p=model;try param.apply(setting,to:&p)
+                let trace=try p.simulate()
+                let coarse=StudyCurve(time:trace.rows.indices.map(trace.time),value:trace.rows.map { $0[column] })
+                var finer=p;finer.steps *= 2
+                let fine=finer.steps<=10000 ? try finer.simulate():nil
+                let selected=try (selectedSignals ?? []).map { id -> RecordedSignal in
+                    guard let i=p.nodes.firstIndex(where:{ $0.id==id }) else { throw NetworkError("Unknown output.") }
+                    let n=p.nodes[i], spec=SignalSpec(id:id,label:n.name,unit:(n.domain ?? p.domain).unit)
+                    return RecordedSignal(signal:spec,values:trace.rows.map { $0[i] },refined:fine?.rows.map { $0[i] })
+                }
+                copy.runs.append(StudyRun(setting:setting,curve:coarse,
+                    refined:fine.map { t in StudyCurve(time:t.rows.indices.map(t.time),value:t.rows.map { $0[column] }) },
+                    reference:p.studyReference(column,coarse.time),solver:"Backward Euler",
+                    signals:version==3 ? selected:nil,diagnostics:trace.diagnostics))
             }
         }
         try copy.validate()
@@ -166,6 +214,22 @@ struct DesignStudy: Codable {
         let fresh = try execute()
         let tolerance = robot == nil ? 1e-10 : 0.0001
         for (old, new) in zip(runs, fresh.runs) {
+            if version==3 {
+                guard let a=old.diagnostics,let b=new.diagnostics,a.solver==b.solver,a.steps==b.steps,
+                      a.minimumStep==b.minimumStep,a.maximumStep==b.maximumStep,a.inputEvents==b.inputEvents,
+                      a.iterations==b.iterations,a.finalIterations==b.finalIterations,a.failedSteps==b.failedSteps,
+                      (a.maximumRelativeResidual == nil)==(b.maximumRelativeResidual == nil),
+                      abs((a.maximumRelativeResidual ?? 0)-(b.maximumRelativeResidual ?? 0))<=1e-13 else {
+                    throw NetworkError("Replay differs in solver diagnostics for "+parameter+".")
+                }
+            }
+            for (a,b) in zip(old.signals ?? [],new.signals ?? []) {
+                guard a.signal==b.signal, a.values.count==b.values.count,
+                      zip(a.values,b.values).allSatisfy({ abs($0-$1)<=tolerance }),
+                      zip(a.refined ?? [],b.refined ?? []).allSatisfy({ abs($0-$1)<=tolerance }) else {
+                    throw NetworkError("Replay differs for signal \(a.signal.label) (\(a.signal.unit)).")
+                }
+            }
             for (a,b) in [(Optional(old.curve), Optional(new.curve)), (old.refined,new.refined), (old.reference,new.reference)] {
                 if let a, let b, a.time == b.time, zip(a.value,b.value).allSatisfy({ abs($0 - $1) <= tolerance }) { continue }
                 if a == nil && b == nil { continue }
@@ -179,6 +243,7 @@ struct DesignStudy: Codable {
 // heating is constant only when both resistor terminals have fixed potentials.
 extension NetworkProject {
     func studyReference(_ column: Int, _ time: [Double]) -> StudyCurve? {
+        guard nodes.allSatisfy({ $0.input == nil }) else { return nil }
         let n = nodes[column]
         guard let capacity = n.capacity, capacity > 0 else { return nil }
         let byID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
@@ -204,7 +269,7 @@ extension NetworkProject {
 }
 
 struct StudyRobot: Codable {
-    let settings: NumiRobotProject
+    var settings: NumiRobotProject
     let files: [String: Data]
     let actions: Data
 
@@ -253,7 +318,7 @@ struct StudyRobot: Codable {
         actions = try Data(contentsOf: clip)
         try validate()
     }
-    private func withModel<T>(_ work: (NumiWindowSceneChoice, NumiRobotProject, URL) throws -> T) throws -> T {
+    private func withModel<T>(using override:NumiRobotProject?=nil, _ work: (NumiWindowSceneChoice, NumiRobotProject, URL) throws -> T) throws -> T {
         try validate()
         guard let resources = numiWindowAppResources() else { throw NetworkError("Run mechanical studies in the Numi Lab app bundle.") }
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -265,7 +330,7 @@ struct StudyRobot: Codable {
             try data.write(to: dest)
         }
         let model = try importRobotProject(source: source.appending(path: entry),
-            srdf: files["model.srdf"] == nil ? nil : source.appending(path: "model.srdf"), settings: settings,
+            srdf: files["model.srdf"] == nil ? nil : source.appending(path: "model.srdf"), settings: override ?? settings,
             name: settings.name, library: root.appending(path: "library"), resources: resources)
         guard let folder = model.projectFolder else { throw NetworkError("Missing compiled project.") }
         return try work(model, NumiRobotProject.read(from: folder), root)
@@ -274,8 +339,9 @@ struct StudyRobot: Codable {
         func study(_ s: NumiRobotProject) throws -> DesignStudy {
             let ch = s.action_channels?.first(where: { channel == nil || $0.joint == channel })
             guard let ch, let unit = ch.position_unit, ch.position_coordinate != nil else { throw NetworkError("Choose a supported actuated joint with a position output.") }
+            var embedded=self;embedded.settings=s
             var design = DesignStudy(version: 1, question: "Which command scale keeps \(ch.joint) below its upper travel limit?",
-                network: nil, robot: self, link: nil, channel: ch.joint, unit: unit, parameter: "Command scale (×)",
+                network: nil, robot: embedded, link: nil, channel: ch.joint, unit: unit, parameter: "Command scale (×)",
                 baseline: 1, variants: [0.875,0.75,0.5], ceiling: unit == "m" ? 0.05 : 0.5, usePeak: true)
             struct MatchedReference: Decodable {
                 let sourceSHA256: String, clipSHA256: String, gravity: Double, label: String, curve: StudyCurve
@@ -295,14 +361,26 @@ struct StudyRobot: Codable {
     }
 
     func simulate(_ s: DesignStudy) throws -> [StudyRun] {
-        try withModel { model, cooked, root in
+        let parameter=s.sweep ?? SweepParameter(kind:.commandScale,target:"")
+        func simulateSettings(_ settingsToRun:[Double], _ modified:NumiRobotProject?) throws -> [StudyRun] {
+          try withModel(using:modified) { model, cooked, root in
             guard let ch = cooked.action_channels?.first(where: { $0.joint == s.channel }),
                   let column = ch.position_coordinate, column >= 0, ch.position_unit == s.unit,
                   let width = cooked.action_count, width == settings.action_count,
                   let executable = Bundle.main.executableURL else { throw NetworkError("Mechanical channel or unit changed on import.") }
-            let ticks = actions.count / (width * 4)
+            let authoredTicks = actions.count / (width*4)
+            let last=s.commands?.values.compactMap { $0.time.last }.max()
+            let ticks=last.map { max(2,Int(ceil($0/0.02-1e-9))+1) } ?? authoredTicks
+            let channels=cooked.action_channels ?? []
+            guard channels.count==width else { throw NetworkError("Incorrect actuator channel count.") }
+            let specs=try (s.selectedSignals ?? []).map { id -> SignalSpec in
+                guard let spec=signals(cooked).first(where:{ $0.id==id }) else { throw NetworkError("Unsupported mechanical output \(id).") }
+                return spec
+            }
+            var commands=[[Double]]()
+            let driveFile=root.appending(path:"drive.f32"), contactFile=root.appending(path:"contact.tsv")
             let clip = root.appending(path: "scaled.f32")
-            func solve(_ substeps: Int?) throws -> (StudyCurve, Int, String) {
+            func solve(_ substeps: Int?) throws -> (StudyCurve, Int, SolveDiagnostics, [RecordedSignal]) {
                 let trace = root.appending(path: "state.tsv"), output = root.appending(path: "run.json"), diagnostics = root.appending(path: "log")
                 let proc = Process()
                 try Data().write(to: output); try Data().write(to: diagnostics)
@@ -312,6 +390,8 @@ struct StudyRobot: Codable {
                 proc.arguments = ["--headless","--scene-file",model.fileURL.path,"--steps",String(ticks),"--chunk","1",
                                   "--action-clip",clip.path,"--state-trace",trace.path] +
                                  (substeps.map { ["--physics-substeps",String($0)] } ?? [])
+                if specs.contains(where:{ $0.id.hasPrefix("drive:") }) { proc.arguments! += ["--drive-effort-trace",driveFile.path] }
+                if specs.contains(where:{ $0.id=="contact:peak" }) { proc.arguments! += ["--contact-trace",contactFile.path] }
                 proc.standardOutput = out; proc.standardError = err
                 try proc.run(); proc.waitUntilExit()
                 guard proc.terminationStatus == 0 else {
@@ -329,36 +409,81 @@ struct StudyRobot: Codable {
                 }
                 guard lines.count == ticks + 1, let nq = field("nq"), Double(column) < nq,
                       let dt = field("timestep"), dt > 0 else { throw NetworkError("Incomplete native position trace.") }
-                var time = [Double](), values = [Double]()
+                var time = [Double](), values = [Double](), positions=[[Double]]()
                 for (index,line) in lines.dropFirst().enumerated() {
                     let fields = line.split(separator: "\t")
                     guard fields.count > column + 1, Int(fields[0]) == index + 1, let q = Double(fields[column+1]) else {
                         throw NetworkError("Native state trace is missing a joint sample.")
                     }
                     time.append(Double(index+1)*dt); values.append(q)
-                }
-                return (StudyCurve(time: time, value: values), steps, backend)
-            }
-            return try s.settings.map { setting in
-                var scaled = actions
-                try scaled.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
-                    for i in stride(from: 0, to: bytes.count, by: 4) {
-                        let v = Float(bitPattern: UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: i, as: UInt32.self)))
-                        guard v.isFinite, abs(v) <= 1 else { throw NetworkError("Invalid normalized command.") }
-                        bytes.storeBytes(of: (v * Float(setting)).bitPattern.littleEndian, toByteOffset: i, as: UInt32.self)
+                    if specs.contains(where:{ $0.id.hasPrefix("q:") }) {
+                        let row=fields.dropFirst().prefix(Int(nq)).compactMap { Double($0) }
+                        guard row.count==Int(nq) else { throw NetworkError("Invalid joint-position output.") }
+                        positions.append(row)
                     }
                 }
-                try scaled.write(to: clip)
-                let (curve, count, backend) = try solve(nil)
-                let fine = count <= 32 ? try solve(count*2).0 : nil
-                return StudyRun(setting: setting, curve: curve, refined: fine, reference: nil, solver: "\(backend), \(count) substeps")
+                let recorded=try specs.map { spec -> RecordedSignal in
+                    if spec.id=="contact:peak" {
+                        let lines=try String(contentsOf:contactFile,encoding:.utf8).split(whereSeparator:\.isNewline).dropFirst()
+                        let forces=try lines.enumerated().map { i,line -> Double in
+                            let f=line.split(separator:"\t",omittingEmptySubsequences:false)
+                            guard f.count>=3,Int(f[0])==i+1,let v=Double(f[2]) else { throw NetworkError("Invalid contact trace.") };return v
+                        }
+                        guard forces.count==ticks else { throw NetworkError("Incomplete contact-force trace.") }
+                        return RecordedSignal(signal:spec,values:forces)
+                    }
+                    let parts=spec.id.split(separator:":",maxSplits:1)
+                    guard parts.count==2,let j=channels.firstIndex(where: { $0.joint==parts[1] }) else { throw NetworkError("Unknown joint output.") }
+                    if parts[0]=="u" { return RecordedSignal(signal:spec,values:commands.map { $0[j] }) }
+                    if parts[0]=="q",let k=channels[j].position_coordinate,k>=0,k<Int(nq) { return RecordedSignal(signal:spec,values:positions.map { $0[k] }) }
+                    guard parts[0]=="drive",let k=channels[j].drive_coordinate,let stride=report?["drive_effort_count"] as? Int,k>=0,k<stride else { throw NetworkError("Native drive readback unavailable.") }
+                    let data=try Data(contentsOf:driveFile)
+                    guard data.count==ticks*stride*4 else { throw NetworkError("Incomplete native drive trace.") }
+                    return RecordedSignal(signal:spec,values:data.withUnsafeBytes { bytes in
+                        (0..<ticks).map { Double(Float(bitPattern:UInt32(littleEndian:bytes.loadUnaligned(fromByteOffset:($0*stride+k)*4,as:UInt32.self)))) }
+                    })
+                }
+                let diag=SolveDiagnostics(solver:backend,steps:ticks*steps,minimumStep:dt/Double(steps),maximumStep:dt/Double(steps),
+                    inputEvents:Set((s.commands ?? [:]).values.flatMap(\.events)).count,
+                    iterations:report?["velocity_iterations"] as? Int,finalIterations:report?["final_velocity_iterations"] as? Int)
+                return (StudyCurve(time:time,value:values),steps,diag,recorded)
             }
+            return try settingsToRun.map { setting in
+                commands=[]; var packed=Data()
+                try actions.withUnsafeBytes { bytes in
+                    for i in 0..<ticks {
+                        var row=[Double]()
+                        for j in 0..<width {
+                            let pos=(min(i,authoredTicks-1)*width+j)*4
+                            let authored=Double(Float(bitPattern:UInt32(littleEndian:bytes.loadUnaligned(fromByteOffset:pos,as:UInt32.self))))
+                            let wave=s.commands?[channels[j].joint]
+                            let v=wave?.sample(Double(i)*0.02,fallback:authored) ?? authored
+                            let scale=parameter.kind == .commandScale || (parameter.kind == .jointScale && channels[j].joint==parameter.target) ? setting:1
+                            let actual=Float(v)*Float(scale)
+                            guard actual.isFinite,abs(actual)<=1 else { throw NetworkError("Invalid normalized actuator command.") }
+                            var bits=actual.bitPattern.littleEndian
+                            withUnsafeBytes(of:&bits) { packed.append(contentsOf:$0) };row.append(Double(actual))
+                        }
+                        commands.append(row)
+                    }
+                }
+                try packed.write(to:clip)
+                let (curve,count,diag,recorded)=try solve(nil)
+                let finer=count<=32 ? try solve(count*2):nil
+                let extras=recorded.enumerated().map { i,signal in RecordedSignal(signal:signal.signal,values:signal.values,refined:finer?.3[i].values) }
+                return StudyRun(setting:setting,curve:curve,refined:finer?.0,reference:nil,solver:"\(diag.solver), \(count) substeps",
+                    signals:s.version==3 ? extras:nil,diagnostics:diag)
+            }
+          }
         }
+        if parameter.kind == .jointScale || parameter.kind == .commandScale { return try simulateSettings(s.settings,nil) }
+        return try s.settings.flatMap { try simulateSettings([$0],configured(parameter,$0)) }
     }
 }
 
 extension DesignStudy {
     static func command(_ args: [String]) throws -> Bool {
+        if try configuredCommand(args) { return true }
         if args.first == "--fit-thermal-step" {
             guard args.count == 7, let power = Double(args[4]), let cutoff = Double(args[5]),
                   URL(fileURLWithPath:args[6]).pathExtension.lowercased() == "numistudy" else {

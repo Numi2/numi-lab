@@ -342,3 +342,15 @@ The portable study includes the observations, cutoff, power, both native models 
 ```
 
 Any design study can use a multi-column measured or reference CSV through **Add baseline data**. Select the time and signal columns and confirm their units. Existing two-column files with the canonical time and value headers open directly.
+
+### Recorded inputs and design sweeps on Mac
+
+In **Compare Designs**, choose **Configure…**. Map a CSV time column in seconds and a command column to each input. Specify a gain in the target units and choose held or linearly interpolated samples. Each network node accepts a source in W or A, or a fixed boundary temperature or voltage. The network solver takes an internal step at each input change, even between plotted frames. Passive RC netlists also accept grounded voltage and independent current sources with seven-argument PULSE and piecewise-linear PWL waveforms. Robot commands use normalized values from −1 to 1. Held changes must align with the 20 ms control clock.
+
+Choose the quantity to vary, enter up to eight alternatives and select the outputs to record. Each sweep varies one quantity while retaining the baseline. Networks support resistance, capacity, initial or boundary value, source level and input gain. Robot projects expose applicable command scales and physical model settings. **Inspect run…** shows a common time cursor with each output in its own units. Attach measured CSV columns to individual outputs to compare them at their observed times. Robot studies record joint positions, effective commands, available actuator efforts and peak normal force across contacts.
+
+The inspector shows the integration backend, internal step count and timestep range. Networks report the maximum normalized linear-system residual. Mechanics reports the iteration settings exposed by the native solver. A half-step rerun measures output sensitivity and flags a design decision that changes at the finer timestep. A small numerical residual measures the solve of the discrete equations. Accuracy against hardware is measured separately.
+
+Use **Edit → Undo** and **Redo** in network and study windows. Removing a network node and its connections is one edit. Incomplete text fields are recoverable as well. After an interruption, launch normally or choose **File → Recover Unsaved Experiments**. Recovered documents can be edited, saved and replayed. Clean closes retire their recovery copies.
+
+For repeatable batch work, run the bundled executable with `--configure-study MODEL RECIPE.json OUTPUT.numistudy`, then `--verify-study OUTPUT.numistudy`. The [two-heater example](../examples/mac_pilot/two_heater_experiment.py) generates two networks and a recipe with both recorded heater commands and two held-out sensor channels.

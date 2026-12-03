@@ -7,9 +7,31 @@ extension UTType { static let numiStudy = UTType(exportedAs: "com.numilab.study"
 
 @MainActor
 private final class StudySession: ObservableObject {
-    @Published var study: DesignStudy
-    @Published var alternatives: String
-    @Published var limit: String
+    struct Snapshot:Codable {
+        let study:DesignStudy
+        let alternatives:String
+        let limit:String
+        let url:URL?
+    }
+    private var restoring=false
+    let history=EditorHistory<Snapshot>()
+    var slot:RecoverySlot?
+    var snapshot:Snapshot { Snapshot(study:study,alternatives:alternatives,limit:limit,url:url) }
+    @Published var study: DesignStudy { didSet {
+        if !restoring { changed(Snapshot(study:oldValue,alternatives:alternatives,limit:limit,url:url)) }
+    } }
+    @Published var alternatives: String { didSet {
+        if !restoring && oldValue != alternatives {
+            let old=Snapshot(study:study,alternatives:oldValue,limit:limit,url:url)
+            restoring=true;study.runs=[];restoring=false;changed(old)
+        }
+    } }
+    @Published var limit: String { didSet {
+        if !restoring && oldValue != limit { changed(Snapshot(study:study,alternatives:alternatives,limit:oldValue,url:url)) }
+    } }
+    var setupDraft:DesignStudy?
+    @Published var setup = false
+    @Published var inspector = false
     @Published var busy = false
     @Published var message = ""
     @Published var dirty = false
@@ -20,6 +42,40 @@ private final class StudySession: ObservableObject {
         limit = s.evaluateLimit == false ? "" : String(s.ceiling)
         dirty = url == nil
     }
+    func checkpoint() {
+        do {
+            if slot==nil { slot=try RecoverySlot(kind:.study) }
+            slot?.save(snapshot) { [weak self] error in self?.message="Recovery save failed · "+error.localizedDescription }
+        } catch { message="Recovery save failed · "+error.localizedDescription }
+    }
+    private func changed(_ old:Snapshot) { history.record(old);dirty=true;checkpoint() }
+    func restore(_ record:Snapshot, keepURL:Bool=false) {
+        restoring=true
+        study=record.study;alternatives=record.alternatives;limit=record.limit
+        if !keepURL { url=record.url }
+        restoring=false;dirty=true
+    }
+    func moveHistory(redo:Bool) {
+        guard let next=(redo ? history.redo(snapshot):history.undo(snapshot)) else { return }
+        restore(next,keepURL:true);checkpoint()
+    }
+    func openSetup() async {
+        guard !busy else { return }
+        busy=true
+        defer { busy=false }
+        do {
+            let current=try inputs()
+            setupDraft=try await Task.detached { try current.preparedForConfiguration() }.value
+            setup=true
+        } catch { message=error.localizedDescription }
+    }
+    func configure(_ next:DesignStudy) {
+        let old=snapshot
+        restore(Snapshot(study:next,alternatives:next.variants.map{String($0)}.joined(separator:", "),
+                         limit:next.evaluateLimit == false ? "":String(next.ceiling),url:url))
+        changed(old)
+    }
+    func finish() { do { try slot?.retire();slot=nil } catch { message=error.localizedDescription } }
     func inputs() throws -> DesignStudy {
         var copy = study
         if copy.thermalFit != nil && limit.trimmingCharacters(in: .whitespaces).isEmpty { copy.evaluateLimit = false }
@@ -74,6 +130,10 @@ private final class StudySession: ObservableObject {
             study = updated; dirty = true; message = "Added \(url.lastPathComponent)."
         } catch { message = error.localizedDescription }
     }
+    func persist(_ s:DesignStudy, at dest:URL) throws {
+        try s.save(dest)
+        restoring=true;study=s;url=dest;restoring=false;try slot?.clear();dirty=false
+    }
     @discardableResult func save() -> Bool {
         do {
             let s = try inputs()
@@ -81,8 +141,7 @@ private final class StudySession: ObservableObject {
             panel.allowedContentTypes = [.numiStudy]; panel.nameFieldStringValue = url?.lastPathComponent ?? "Design comparison.numistudy"
             panel.directoryURL = url?.deletingLastPathComponent()
             guard panel.runModal() == .OK, let dest = panel.url else { return false }
-            try s.save(dest)
-            study = s; url = dest; dirty = false; message = "Saved \(dest.lastPathComponent)."
+            try persist(s,at:dest); message = "Saved \(dest.lastPathComponent)."
             UserDefaults.standard.set(dest.path, forKey: "NumiLastStudy")
             return true
         } catch { message = error.localizedDescription; return false }
@@ -92,19 +151,7 @@ private final class StudySession: ObservableObject {
 private struct StudySeries: Identifiable {
     let id: String
     let curve: StudyCurve
-    var points: [Int] {
-        let step = max(1, (curve.time.count + 199) / 200)
-        if step == 1 { return Array(curve.time.indices) }
-        var result = Set([0,curve.time.count-1])
-        for start in stride(from:0,to:curve.time.count,by:step) {
-            let range = start..<min(curve.time.count,start+step)
-            if let low = range.min(by:{curve.value[$0] < curve.value[$1]}),
-               let high = range.max(by:{curve.value[$0] < curve.value[$1]}) {
-                result.insert(low); result.insert(high)
-            }
-        }
-        return result.sorted()
-    }
+    var points: [Int] { chartSampleIndices(curve.value) }
 }
 
 private struct StudyWorkbench: View {
@@ -134,6 +181,8 @@ private struct StudyWorkbench: View {
             HStack {
                 Text("Design comparison").font(.title2.bold())
                 Spacer()
+                Button("Configure…") { Task { await session.openSetup() } }
+                Button("Inspect run…") { session.inspector=true }.disabled(s.runs.isEmpty)
                 Menu("Add baseline data") {
                     Button("Measured CSV…") { session.measure() }
                     Button("Reference CSV…") { session.measure(reference:true) }
@@ -141,7 +190,7 @@ private struct StudyWorkbench: View {
                 Button("Save Study…") { session.save() }.keyboardShortcut("s")
             }
             TextField("Engineering question", text: $session.study.question).textFieldStyle(.roundedBorder)
-                .accessibilityLabel("Engineering question").onChange(of: s.question) { session.dirty = true }
+                .accessibilityLabel("Engineering question")
             HStack {
                 VStack(alignment: .leading) {
                     Text(s.parameter).font(.headline)
@@ -151,15 +200,15 @@ private struct StudyWorkbench: View {
                 VStack(alignment: .leading) {
                     Text("Alternative settings").font(.caption)
                     TextField("Comma-separated values", text: $session.alternatives).frame(width: 160)
-                        .onChange(of: session.alternatives) { session.dirty = true; session.study.runs = [] }
+
                 }
                 VStack(alignment: .leading) {
                     Text("Upper limit (\(s.unit))").font(.caption)
                     TextField(s.thermalFit == nil ? "Limit" : "Optional", text: $session.limit).frame(width: 90)
-                        .onChange(of: session.limit) { session.dirty = true }
+
                 }
                 Picker("Evaluate", selection: $session.study.usePeak) { Text("Final value").tag(false); Text("Peak value").tag(true) }
-                    .fixedSize().onChange(of: s.usePeak) { session.dirty = true }
+                    .fixedSize()
                 Button("Run comparison") { Task { await session.run() } }.buttonStyle(.borderedProminent)
             }
             Divider()
@@ -192,7 +241,11 @@ private struct StudyWorkbench: View {
                         GridRow {
                             Text("\(index == 0 ? "Baseline" : "Variant") · \(number(r.setting))")
                             Text(number(v))
-                            Text(Double(session.limit).flatMap { $0.isFinite ? (v <= $0 ? "Within limit" : "Exceeds limit") : nil } ?? (s.thermalFit == nil ? "Set limit" : "—"))
+                            if let limit=Double(session.limit),limit.isFinite {
+                                let refined=s.usePeak ? r.refined?.value.max():r.refined?.value.last
+                                if let refined,(v<=limit) != (refined<=limit) { Text("Changes at half step").foregroundStyle(.orange) }
+                                else { Text(v<=limit ? "Within limit":"Exceeds limit") }
+                            } else { Text(s.thermalFit == nil ? "Set limit":"—") }
                             Text(delta(r.curve, r.refined)); Text(delta(r.curve, r.reference))
                         }
                     }
@@ -218,6 +271,8 @@ private struct StudyWorkbench: View {
             }
             if !session.message.isEmpty { Text(session.message).textSelection(.enabled).font(.callout) }
         }.padding(18).frame(minWidth: 800,minHeight: 510).disabled(session.busy)
+        .sheet(isPresented:$session.setup) { ExperimentSetupView(session.setupDraft ?? s) { session.configure($0) } }
+        .sheet(isPresented:$session.inspector) { StudyRunInspector(study:s) }
     }
     private func delta(_ coarse: StudyCurve, _ other: StudyCurve?) -> String {
         guard let other, let d = try? other.difference(from: coarse) else { return "Unavailable" }
@@ -239,9 +294,22 @@ final class NumiStudyWindow: NSObject, NSWindowDelegate {
         window.contentView = NSHostingView(rootView: StudyWorkbench(session:session))
         window.center()
     }
-    func present() { window.makeKeyAndOrderFront(nil) }
+    static func recovered(_ slot:RecoverySlot) throws -> NumiStudyWindow {
+        let record=try slot.read(StudySession.Snapshot.self)
+        let editor=NumiStudyWindow(record.study,url:record.url)
+        editor.session.restore(record);editor.session.slot=slot;editor.window.title="Recovered · "+(record.url?.lastPathComponent ?? record.study.question)
+        return editor
+    }
+    var canUndo:Bool { session.history.canUndo && !session.busy }
+    var canRedo:Bool { session.history.canRedo && !session.busy }
+    func editHistory(redo:Bool) { session.moveHistory(redo:redo) }
+    func finish() { session.finish() }
+    func present() { window.makeKeyAndOrderFront(nil);if session.dirty { session.checkpoint() } }
     var documentURL: URL? { session.url }
-    var isKey: Bool { window.isKeyWindow }
+    var isKey: Bool {
+        if let key=NSApp.keyWindow { return key === window }
+        return NSApp.orderedWindows.first(where:{ $0.isVisible && $0.canBecomeKey }) === window
+    }
     func close() { window.performClose(nil) }
     func check(_ completion: @escaping (Bool) -> Void) {
         Task { @MainActor in
@@ -249,11 +317,39 @@ final class NumiStudyWindow: NSObject, NSWindowDelegate {
             let visible = window.isVisible && (window.contentView?.bounds.width ?? 0) >= 800
             if session.study.runs.isEmpty { await session.run() }
             await session.run(verify: true)
-            let passed = visible && session.study.runs.count >= 3 && session.message.hasPrefix("Reproduced all")
+            var sheetsVisible=true
+            if session.study.version==3 {
+                for key in [\StudySession.setup,\StudySession.inspector] {
+                    if key == \StudySession.setup { await session.openSetup() }
+                    else { session[keyPath:key]=true }
+                    for _ in 0..<50 where window.attachedSheet?.isVisible != true { try? await Task.sleep(for:.milliseconds(100)) }
+                    sheetsVisible = sheetsVisible && window.attachedSheet?.isVisible==true
+                    session[keyPath:key]=false
+                    for _ in 0..<50 where window.attachedSheet != nil { try? await Task.sleep(for:.milliseconds(100)) }
+                    sheetsVisible = sheetsVisible && window.attachedSheet==nil
+                }
+                if sheetsVisible { FileHandle.standardError.write(Data("Experiment setup and synchronized signal inspector displayed and dismissed\n".utf8)) }
+            }
+            let passed = sheetsVisible && visible && session.study.runs.count >= 3 && session.message.hasPrefix("Reproduced all")
             session.dirty = false
             window.close()
             completion(passed)
         }
+    }
+    func prepareJournalCheck(undo:()->Void,redo:()->Void) throws {
+        let initial=session.study.question
+        session.study.question="Recovery verification question"
+        undo();guard session.study.question==initial else { throw NetworkError("Study undo failed.") }
+        redo();guard session.study.question=="Recovery verification question" else { throw NetworkError("Study redo failed.") }
+        session.alternatives="0.5, incomplete";session.slot?.flush()
+    }
+    func verifyRecoveredCheck(at output:URL) throws {
+        guard session.study.question=="Recovery verification question",session.alternatives=="0.5, incomplete",
+              session.dirty else { throw NetworkError("Recovered study differs from its last edit.") }
+        session.alternatives=session.study.variants.map{ String($0) }.joined(separator:", ")
+        let complete=try session.inputs().execute()
+        try session.persist(complete,at:output)
+        try DesignStudy.read(output).verify()
     }
     func mayClose() -> Bool {
         guard !session.busy else { return false }
@@ -265,7 +361,7 @@ final class NumiStudyWindow: NSObject, NSWindowDelegate {
         return answer == .alertThirdButtonReturn || (answer == .alertFirstButtonReturn && session.save())
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { mayClose() }
-    func windowWillClose(_ notification: Notification) { onClose?() }
+    func windowWillClose(_ notification: Notification) { finish();onClose?() }
 }
 
 @MainActor

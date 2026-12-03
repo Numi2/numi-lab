@@ -5,8 +5,8 @@ import UniformTypeIdentifiers
 
 private let networkType = UTType(exportedAs: "com.numilab.network", conformingTo: .json)
 
-private struct NetworkDraft: Equatable {
-    struct Node: Identifiable, Equatable {
+private struct NetworkDraft: Equatable, Codable {
+    struct Node: Identifiable, Equatable, Codable {
         var id = UUID().uuidString
         var name: String
         var domain: NetworkDomain
@@ -14,8 +14,9 @@ private struct NetworkDraft: Equatable {
         var fixed: Bool
         var capacity: String
         var source: String
+        var input: TimedInput?
     }
-    struct Link: Identifiable, Equatable {
+    struct Link: Identifiable, Equatable, Codable {
         var id = UUID()
         var from: String
         var to: String
@@ -33,7 +34,7 @@ private struct NetworkDraft: Equatable {
         duration = String(model.duration)
         steps = String(model.steps)
         nodes = model.nodes.map { Node(id: $0.id, name: $0.name, domain: $0.domain ?? model.domain, initial: String($0.initial),
-                                       fixed: $0.capacity == nil, capacity: String($0.capacity ?? 1), source: String($0.source)) }
+                                       fixed: $0.capacity == nil, capacity: String($0.capacity ?? 1), source: String($0.source), input:$0.input) }
         links = model.links.map { Link(from: $0.from, to: $0.to, resistance: String($0.resistance), heatNode: $0.heatNode ?? "") }
     }
     func project() throws -> NetworkProject {
@@ -45,11 +46,11 @@ private struct NetworkDraft: Equatable {
             return parsed
         }
         guard let count = Int(steps) else { throw NetworkError("Enter a whole number of steps.") }
-        let model = try NetworkProject(domain: domain, duration: number(duration,"duration"), steps: count,
+        let model = try NetworkProject(version:nodes.contains(where:{ $0.input != nil }) ? 2:1, domain: domain, duration: number(duration,"duration"), steps: count,
             nodes: nodes.map { node in
                 try .init(id: node.id, name: node.name, initial: number(node.initial,"initial value"),
                           capacity: node.fixed ? nil : number(node.capacity, "capacity"),
-                          source: node.fixed ? 0 : number(node.source,"source"), domain: domain == .electrothermal ? node.domain : nil)
+                          source: node.fixed ? 0 : number(node.source,"source"), domain: domain == .electrothermal ? node.domain : nil,input:node.input)
             }, links: links.map { try .init(from: $0.from, to: $0.to, resistance: number($0.resistance,"resistance"), heatNode: $0.heatNode.isEmpty ? nil : $0.heatNode) })
         try model.validate()
         return model
@@ -59,9 +60,42 @@ private struct NetworkDraft: Equatable {
 @MainActor
 private final class NetworkSession: ObservableObject {
     @Published var draft: NetworkDraft {
-        didSet { trace = nil; status = ""; revision += 1 }
+        didSet {
+            guard draft != oldValue else { return }
+            trace=nil;status="";revision+=1
+            guard !restoring else { return }
+            history.record(oldValue);checkpoint()
+        }
     }
     private var saved: NetworkDraft
+    let history=EditorHistory<NetworkDraft>()
+    var slot:RecoverySlot?
+    private var restoring=false
+    struct Snapshot:Codable { let draft:NetworkDraft;let saved:NetworkDraft }
+    func checkpoint() {
+        do {
+            if slot==nil { slot=try RecoverySlot(kind:.network) }
+            if dirty { slot?.save(Snapshot(draft:draft,saved:saved)) { [weak self] error in self?.status="Recovery save failed · "+error.localizedDescription } }
+            else { try slot?.clear() }
+        } catch { status="Recovery save failed · "+error.localizedDescription }
+    }
+    func restore(_ recovery:RecoverySlot) throws {
+        let snapshot=try recovery.read(Snapshot.self)
+        restoring=true;draft=snapshot.draft;saved=snapshot.saved;restoring=false
+        slot=recovery;history.reset();status="Recovered unsaved experiment"
+    }
+    func moveHistory(redo:Bool) {
+        guard let next=(redo ? history.redo(draft):history.undo(draft)) else { return }
+        restoring=true;draft=next;restoring=false;checkpoint()
+    }
+    func finish() { do { try slot?.retire();slot=nil } catch { status=error.localizedDescription } }
+    func importInput(_ id:String) {
+        do {
+            guard let i=draft.nodes.firstIndex(where:{ $0.id==id }) else { return }
+            let node=draft.nodes[i],unit=node.fixed ? node.domain.unit:node.domain.sourceUnit
+            if let input=try InputPanel.pick(unit:unit,target:node.name) { draft.nodes[i].input=input }
+        } catch { status=error.localizedDescription }
+    }
     @Published var trace: NetworkTrace?
     @Published var status = ""
     @Published var busy = false
@@ -119,8 +153,7 @@ private final class NetworkSession: ObservableObject {
     }
     func replace(_ model: NetworkProject) {
         let next = NetworkDraft(model)
-        draft = next
-        saved = next
+        restoring=true;draft=next;saved=next;restoring=false;history.reset();finish()
         channel = next.nodes.firstIndex { !$0.fixed } ?? 0
         runInitialSettings()
     }
@@ -133,6 +166,7 @@ private final class NetworkSession: ObservableObject {
             guard panel.runModal() == .OK, let url = panel.url else { return false }
             try project.save(url)
             saved = draft
+            try slot?.clear()
             status = "Saved \(url.lastPathComponent)"
             return true
         } catch { status = error.localizedDescription; return false }
@@ -177,9 +211,11 @@ private final class NetworkSession: ObservableObject {
         } catch { status = error.localizedDescription }
     }
     func removeNode(_ id: String) {
-        draft.links.removeAll { $0.from == id || $0.to == id }
-        for i in draft.links.indices where draft.links[i].heatNode == id { draft.links[i].heatNode = "" }
-        draft.nodes.removeAll { $0.id == id }
+        var next=draft
+        next.links.removeAll { $0.from==id || $0.to==id }
+        for i in next.links.indices where next.links[i].heatNode==id { next.links[i].heatNode="" }
+        next.nodes.removeAll { $0.id==id }
+        draft=next
     }
 }
 
@@ -238,6 +274,10 @@ private struct NetworkWorkbench: View {
                             GroupBox {
                                 VStack(alignment: .leading, spacing: 8) {
                                     HStack {
+                                        Menu(node.input?.name ?? "Input…") {
+                                            Button("Map recorded CSV…") { session.importInput(node.id) }
+                                            if node.input != nil { Button("Use constant") { node.input=nil } }
+                                        }.fixedSize()
                                         TextField("Node name", text: $node.name).font(.headline)
                                         Button { session.removeNode(node.id) } label: { Image(systemName: "minus.circle") }
                                             .help("Remove node and its connections").accessibilityLabel("Remove \(node.name)")
@@ -298,22 +338,8 @@ private struct NetworkWorkbench: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let trace = session.trace {
                         let channel = min(session.channel,trace.project.nodes.count-1)
-                        let sample = min(session.sample,trace.rows.count-1)
-                        let quantity = trace.project.nodes[channel].domain ?? domain
-                        Picker("Plot", selection: $session.channel) {
-                            ForEach(trace.project.nodes.indices, id: \.self) { i in Text(trace.project.nodes[i].name).tag(i) }
-                        }
-                        let points = Array(stride(from: 0, to: trace.project.steps, by: max(1,trace.project.steps/600))) + [trace.project.steps]
-                        Chart {
-                            ForEach(points, id: \.self) { i in
-                                LineMark(x: .value("Time", trace.time(i)), y: .value(quantity.quantity, trace.rows[i][channel]))
-                            }
-                            PointMark(x: .value("Time",trace.time(sample)), y: .value(quantity.quantity, trace.rows[sample][channel]))
-                        }.chartXAxisLabel("Time (s)").chartYAxisLabel("\(quantity.quantity) (\(quantity.unit))")
-                        Slider(value: Binding(get: { Double(sample) }, set: { session.sample = Int($0.rounded()) }),
-                               in: 0...Double(trace.project.steps)).accessibilityLabel("Inspect sample")
-                        Text("\(trace.time(sample).formatted()) s     \(trace.rows[sample][channel].formatted(.number.precision(.significantDigits(1...8)))) \(quantity.unit)")
-                            .font(.body.monospacedDigit())
+                        NetworkSignalsView(trace:trace,primary:channel,sample:$session.sample)
+                        Text(trace.diagnostics.summary).font(.caption).textSelection(.enabled)
                     } else {
                         ContentUnavailableView("Run the experiment", systemImage: "chart.xyaxis.line",
                             description: Text("Plot a node over time and inspect individual samples."))
@@ -365,9 +391,33 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
         get { session.onStudy }
         set { session.onStudy = newValue }
     }
+    func prepareJournalCheck(undo:()->Void,redo:()->Void) throws {
+        let before=session.draft
+        session.removeNode("heater")
+        let after=session.draft
+        guard after.nodes.count==before.nodes.count-1,after.links.allSatisfy({ $0.heatNode != "heater" }) else { throw NetworkError("Incomplete topology edit.") }
+        undo();guard session.draft==before else { throw NetworkError("Undo did not restore the deleted node and all connections.") }
+        redo();guard session.draft==after else { throw NetworkError("Redo did not restore the edited topology.") }
+        session.draft.duration="incomplete duration";session.slot?.flush()
+    }
+    func verifyRecoveredCheck() throws {
+        guard session.dirty,session.draft.duration=="incomplete duration",!session.draft.nodes.contains(where:{ $0.id=="heater" }),
+              session.draft.links.allSatisfy({ $0.heatNode != "heater" }) else { throw NetworkError("The network draft changed during recovery.") }
+        session.draft.duration="200"
+        _=try session.draft.project().simulate()
+        session.replace(.example(.thermal))
+    }
     func compare() { session.compare() }
+    var canUndo:Bool { session.history.canUndo && !session.busy }
+    var canRedo:Bool { session.history.canRedo && !session.busy }
+    func editHistory(redo:Bool) { session.moveHistory(redo:redo) }
+    func restore(_ slot:RecoverySlot) throws { try session.restore(slot) }
+    func finish() { session.finish() }
     var onClose: (() -> Void)?
-    var isKey: Bool { window.isKeyWindow }
+    var isKey: Bool {
+        if let key=NSApp.keyWindow { return key === window }
+        return NSApp.orderedWindows.first(where:{ $0.isVisible && $0.canBecomeKey }) === window
+    }
     func present() {
         window.makeKeyAndOrderFront(nil)
         session.runInitialSettings()
@@ -391,5 +441,5 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
         }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { session.confirmDiscard() }
-    func windowWillClose(_ notification: Notification) { onClose?() }
+    func windowWillClose(_ notification: Notification) { finish();onClose?() }
 }

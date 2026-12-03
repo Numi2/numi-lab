@@ -31,6 +31,7 @@ struct NetworkProject: Codable, Equatable {
         var capacity: Double?
         var source: Double
         var domain: NetworkDomain? = nil
+        var input: TimedInput? = nil
     }
     struct Link: Codable, Equatable {
         var from: String
@@ -65,7 +66,7 @@ struct NetworkProject: Codable, Equatable {
     }
 
     func validate() throws {
-        guard version == 1 else { throw NetworkError("This project needs a different network format version.") }
+        guard version == (nodes.contains(where:{ $0.input != nil }) ? 2:1) else { throw NetworkError("This project needs a different network format version.") }
         guard (1...64).contains(nodes.count), links.count <= 512 else {
             throw NetworkError("Use 1–64 nodes and up to 512 connections.")
         }
@@ -74,6 +75,7 @@ struct NetworkProject: Codable, Equatable {
         let ids = Set(nodes.map(\.id))
         guard ids.count == nodes.count else { throw NetworkError("Each node needs a unique ID.") }
         for node in nodes {
+            try node.input?.validate()
             let name = node.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !node.id.isEmpty, !name.isEmpty, !node.name.contains(where: \.isNewline),
                   node.initial.isFinite, node.source.isFinite else {
@@ -137,35 +139,66 @@ struct NetworkProject: Codable, Equatable {
             guard let target = link.heatNode else { return nil }
             return (byID[link.from]!, byID[link.to]!, byID[target]!, link.resistance)
         }
-        func blocks(junctionsOnly: Bool) throws -> [NetworkBlock] {
+        func blocks(_ h: Double, junctionsOnly: Bool = false) throws -> [NetworkBlock] {
             try [NetworkDomain.electrical, .thermal].map { kind in
                 let variables = nodes.indices.filter { i in
                     (nodes[i].domain ?? domain) == kind && nodes[i].capacity != nil &&
                     (!junctionsOnly || nodes[i].capacity == 0)
                 }
-                return try NetworkBlock(self, variables, byID, dt)
+                return try NetworkBlock(self,variables,byID,h)
             }
         }
-        let advance = try blocks(junctionsOnly: false)
-        var state = nodes.map(\.initial)
-        var added = Array(repeating: 0.0, count: nodes.count)
-        func step(_ blocks: [NetworkBlock]) throws {
-            try blocks[0].solve(state: &state, added: added)
-            for (_, _, target, _) in heaters { added[target] = 0 }
-            for (a, b, target, resistance) in heaters {
-                let voltage = state[a] - state[b]
-                added[target] += (voltage / resistance) * voltage
+        let advance = try blocks(dt)
+        let scheduled = nodes.indices.filter { nodes[$0].input != nil }
+        let events = Set(scheduled.flatMap { nodes[$0].input!.events }.filter { $0 > 0 && $0 <= duration }).sorted()
+        guard events.count <= 100000 else { throw NetworkError("Use up to 100,000 distinct input knots per experiment.") }
+        var diagnostics = SolveDiagnostics(solver:"Backward Euler / Cholesky",steps:0,minimumStep:.infinity,maximumStep:0,
+                                           inputEvents:events.count,maximumRelativeResidual:0)
+        var residual = 0.0, state = nodes.map(\.initial), sources = nodes.map(\.source)
+        var added = Array(repeating:0.0,count:nodes.count)
+        func inputs(_ time:Double, before:Bool) {
+            for i in scheduled {
+                let n=nodes[i], fixed=n.capacity == nil
+                let v=n.input!.sample(time,before:before,fallback:fixed ? n.initial : n.source)
+                if fixed { state[i]=v } else { sources[i]=v }
             }
-            try blocks[1].solve(state: &state, added: added)
         }
-        if nodes.contains(where: { $0.capacity == 0 }) { try step(blocks(junctionsOnly: true)) }
-        var rows = [state]
-        rows.reserveCapacity(steps + 1)
-        for _ in 0..<steps {
-            try step(advance)
+        func step(_ blocks:[NetworkBlock]) throws {
+            try blocks[0].solve(state:&state,sources:sources,added:added,residual:&residual)
+            for (_,_,target,_) in heaters { added[target]=0 }
+            for (a,b,target,r) in heaters {
+                let voltage=state[a]-state[b]; added[target] += (voltage/r)*voltage
+            }
+            try blocks[1].solve(state:&state,sources:sources,added:added,residual:&residual)
+        }
+        let algebraic = nodes.contains { $0.capacity == 0 } ? try blocks(dt,junctionsOnly:true) : []
+        inputs(0,before:false)
+        if !algebraic.isEmpty { try step(algebraic) }
+        var rows = [state], cursor=0
+        rows.reserveCapacity(steps+1)
+        for i in 0..<steps {
+            let start=duration*(Double(i)/Double(steps)), end=duration*(Double(i+1)/Double(steps))
+            var from=start
+            func advanceTo(_ to:Double, whole:Bool) throws {
+                let h=whole ? dt : to-from
+                guard h>0 else { return }
+                inputs(to,before:true)
+                try step(whole ? advance : blocks(h))
+                diagnostics.steps += 1
+                diagnostics.minimumStep=min(diagnostics.minimumStep,h); diagnostics.maximumStep=max(diagnostics.maximumStep,h)
+                from=to
+            }
+            while cursor<events.count && events[cursor]<=end {
+                let event=events[cursor];cursor += 1
+                try advanceTo(event,whole:from==start && event==end)
+                inputs(event,before:false)
+                if !algebraic.isEmpty { try step(algebraic) }
+            }
+            if from<end { try advanceTo(end,whole:from==start) }
             rows.append(state)
         }
-        return NetworkTrace(project: self, rows: rows)
+        diagnostics.maximumRelativeResidual=residual
+        return NetworkTrace(project:self,rows:rows,diagnostics:diagnostics)
     }
 }
 
@@ -173,7 +206,7 @@ private struct NetworkBlock {
     let indices: [Int]
     let capacity: [Double]
     let factor: [Double]
-    let source: [Double]
+    let coefficients: [Double]
     let boundaries: [(row: Int, node: Int, weight: Double)]
     let dt: Double
 
@@ -182,7 +215,7 @@ private struct NetworkBlock {
         self.dt = dt
         let n = indices.count
         capacity = indices.map { model.nodes[$0].capacity! }
-        source = indices.map { model.nodes[$0].source }
+
         let variable = Dictionary(uniqueKeysWithValues: indices.enumerated().map { ($1, $0) })
         var matrix = Array(repeating: 0.0, count: n*n)
         var fixed: [(Int, Int, Double)] = []
@@ -197,6 +230,7 @@ private struct NetworkBlock {
                 else { fixed.append((i,there,weight)) }
             }
         }
+        coefficients=matrix
         for i in 0..<n {
             for j in 0...i {
                 var value = matrix[i*n+j]
@@ -211,11 +245,12 @@ private struct NetworkBlock {
         boundaries = fixed
     }
 
-    func solve(state: inout [Double], added: [Double]) throws {
+    func solve(state: inout [Double], sources: [Double], added: [Double], residual: inout Double) throws {
         let n = indices.count
         guard n > 0 else { return }
-        var rhs = indices.enumerated().map { i, node in capacity[i] * state[node] + dt * (source[i] + added[node]) }
+        var rhs = indices.enumerated().map { i, node in capacity[i] * state[node] + dt * (sources[node] + added[node]) }
         for (row,node,weight) in boundaries { rhs[row] += weight * state[node] }
+        let original=rhs
         for i in 0..<n {
             for j in 0..<i { rhs[i] -= factor[i*n+j] * rhs[j] }
             rhs[i] /= factor[i*n+i]
@@ -226,12 +261,18 @@ private struct NetworkBlock {
             guard rhs[i].isFinite else { throw NetworkError("The calculated state exceeded numerical range.") }
             state[indices[i]] = rhs[i]
         }
+        for i in 0..<n {
+            var delta = -original[i], scale = abs(original[i])
+            for j in 0..<n { let term=coefficients[i*n+j]*rhs[j]; delta+=term;scale+=abs(term) }
+            if scale>0 { residual=max(residual,abs(delta)/scale) }
+        }
     }
 }
 
 struct NetworkTrace {
     let project: NetworkProject
     let rows: [[Double]]
+    let diagnostics: SolveDiagnostics
     func time(_ index: Int) -> Double { project.duration * (Double(index) / Double(project.steps)) }
     var csv: String {
         let labels = project.nodes.map { node in

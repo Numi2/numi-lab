@@ -1119,6 +1119,10 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation, NSApplicationDelegate
 {
     private var studies: [UUID: NumiStudyWindow] = [:]
+    private var recoveredNetworks:[UUID:NumiNetworkWindow]=[:]
+    private var networks:[NumiNetworkWindow] { Array(recoveredNetworks.values)+[networkWindow].compactMap { $0 } }
+    private var activeNetwork:NumiNetworkWindow? { networks.first(where:{ $0.isKey }) }
+    private var activeStudy:NumiStudyWindow? { studies.values.first(where:{ $0.isKey }) }
     private var startWindow: NumiStartWindow?
     private var checkedWelcome = false
     private var openedDocument = false
@@ -1401,7 +1405,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             checkedWelcome = true
             let plainLaunch = CommandLine.arguments.dropFirst().allSatisfy { $0.hasPrefix("-psn_") }
             if packaged && plainLaunch && !openingDocument {
-                DispatchQueue.main.async { [weak self] in if self?.openedDocument == false { self?.showStart() } }
+                DispatchQueue.main.async { [weak self] in if !RecoverySlot.available().isEmpty { self?.recoverExperiments() } else if self?.openedDocument == false { self?.showStart() } }
             }
         }
         if configurationChanged || !packaged { updateChrome(force: true) }
@@ -1451,6 +1455,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         let fileMenu = NSMenu(title: "File")
         for (title, action, key) in [
             ("Start Here…", #selector(showStart), ""),
+            ("Recover Unsaved Experiments", #selector(recoverExperiments), ""),
             ("Fit Heater Step from CSV…", #selector(fitThermalCSV), ""),
             ("Compare Designs…", #selector(compareCurrent), ""),
             ("New Heat Transfer Experiment", #selector(newHeat), "n"),
@@ -1475,6 +1480,10 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         mainMenu.addItem(fileItem)
 
         let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle:"Undo",action:#selector(undoExperiment),keyEquivalent:"z").target=self
+        let redo=editMenu.addItem(withTitle:"Redo",action:#selector(redoExperiment),keyEquivalent:"z")
+        redo.keyEquivalentModifierMask=[.command,.shift];redo.target=self
+        editMenu.addItem(.separator())
         for (name, selector, key) in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
                                       ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
             editMenu.addItem(withTitle: name, action: Selector(selector), keyEquivalent: key)
@@ -1522,9 +1531,32 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         NSApplication.shared.mainMenu = mainMenu
     }
 
+    @objc private func undoExperiment() { activeNetwork?.editHistory(redo:false);activeStudy?.editHistory(redo:false) }
+    @objc private func redoExperiment() { activeNetwork?.editHistory(redo:true);activeStudy?.editHistory(redo:true) }
+    @objc private func recoverExperiments() {
+        for url in RecoverySlot.available() {
+            do {
+                let slot=try RecoverySlot.claim(url), id=UUID()
+                switch slot.kind {
+                case .network:
+                    let editor=NumiNetworkWindow(.example(.thermal));try editor.restore(slot)
+                    editor.onClose={ [weak self] in self?.recoveredNetworks.removeValue(forKey:id) }
+                    editor.onStudy={ [weak self] study in self?.presentStudy(study) }
+                    recoveredNetworks[id]=editor;editor.present()
+                case .study:
+                    let editor=try NumiStudyWindow.recovered(slot)
+                    editor.onClose={ [weak self] in self?.studies.removeValue(forKey:id) }
+                    studies[id]=editor;editor.present()
+                }
+            } catch { showFailure("Could not restore \(url.lastPathComponent) · \(error.localizedDescription)") }
+        }
+    }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(compareCurrent) { return networkWindow?.isKey == true || activeChoice?.projectFolder != nil }
-        if (networkWindow?.isKey == true || studies.values.contains(where: { $0.isKey })),
+        if item.action == #selector(undoExperiment) { return activeNetwork?.canUndo==true || activeStudy?.canUndo==true }
+        if item.action == #selector(redoExperiment) { return activeNetwork?.canRedo==true || activeStudy?.canRedo==true }
+        if item.action == #selector(recoverExperiments) { return !RecoverySlot.available().isEmpty }
+        if item.action == #selector(compareCurrent) { return activeNetwork != nil || activeChoice?.projectFolder != nil }
+        if (activeNetwork != nil || studies.values.contains(where: { $0.isKey })),
            [#selector(togglePause), #selector(singleStep), #selector(restartSimulation), #selector(resetCameraAction),
             #selector(editRobotProject), #selector(exportRobotProject), #selector(openRecordedReplay),
             #selector(recordAuthoredReplay), #selector(toggleStateInspector), #selector(exportStateSamples)].contains(item.action) {
@@ -1579,18 +1611,58 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     @objc private func closeFromMenu() {
         if startWindow?.isKey == true { startWindow?.close() }
         else if let study = studies.values.first(where: { $0.isKey }) { study.close() }
-        else if let networkWindow, networkWindow.isKey { networkWindow.close() }
+        else if let editor=activeNetwork { editor.close() }
         else { closeWindow() }
     }
 
     @objc private func quitFromMenu() { closeWindow() }
-    private func mayQuitWorkspace() -> Bool { studies.values.allSatisfy { $0.mayClose() } && (networkWindow?.mayQuit() ?? true) }
+    private func mayQuitWorkspace() -> Bool { studies.values.allSatisfy { $0.mayClose() } && networks.allSatisfy { $0.mayQuit() } }
     func windowShouldClose(_ sender: NSWindow) -> Bool { mayQuitWorkspace() }
+    func applicationWillTerminate(_ notification:Notification) {
+        for editor in studies.values { editor.finish() };for editor in networks { editor.finish() }
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         mayQuitWorkspace() ? .terminateNow : .terminateCancel
     }
 
     func checkStudyProject(_ url: URL, completion: @escaping (Bool) -> Void) {
+        if let stage=ProcessInfo.processInfo.environment["NUMI_CHECK_EDITOR_STAGE"],
+           ProcessInfo.processInfo.environment["NUMI_RECOVERY_DIRECTORY"] != nil {
+            Task { @MainActor in
+                do {
+                    @MainActor func invoke(_ action:Selector) {
+                        let item=NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] }.first(where: { $0.action==action })
+                        if let item, self.validateMenuItem(item) { _=NSApp.sendAction(action,to:item.target,from:item) }
+                    }
+                    if stage=="checkpoint" {
+                        self.presentNetwork(.example(.electrothermal))
+                        for _ in 0..<30 where self.activeNetwork == nil { try await Task.sleep(for:.milliseconds(100)) }
+                        guard let net=self.activeNetwork else { throw NetworkError("Network window did not become key.") }
+                        try net.prepareJournalCheck(undo:{ invoke(#selector(self.undoExperiment)) },redo:{ invoke(#selector(self.redoExperiment)) })
+                        self.application(NSApp,open:[url])
+                        for _ in 0..<30 where self.activeStudy == nil { try await Task.sleep(for:.milliseconds(100)) }
+                        guard let editor=self.activeStudy else { throw NetworkError("Study window did not become key.") }
+                        try editor.prepareJournalCheck(undo:{ invoke(#selector(self.undoExperiment)) },redo:{ invoke(#selector(self.redoExperiment)) })
+                        guard RecoverySlot.available().isEmpty else { throw NetworkError("A live editor's recovery slot could be claimed.") }
+                        try Data("ready".utf8).write(to:RecoverySlot.root.appending(path:"checkpoint-ready"),options:.atomic)
+                        return  // External harness terminates this isolated test process.
+                    }
+                    guard stage=="restore",RecoverySlot.available().count==2 else { throw NetworkError("Expected both interrupted documents.") }
+                    self.recoverExperiments()
+                    guard let editor=self.studies.values.first,let net=self.recoveredNetworks.values.first else { throw NetworkError("Failed to restore both editor windows.") }
+                    try net.verifyRecoveredCheck()
+                    try editor.verifyRecoveredCheck(at:RecoverySlot.root.appending(path:"recovered.numistudy"))
+                    editor.close();net.close()
+                    FileHandle.standardError.write(Data("network and study undo, redo, interrupted-session restore, save and replay passed\n".utf8))
+                    completion(true)
+                } catch {
+                    FileHandle.standardError.write(Data("editor check failed: \(error)\n".utf8))
+                    completion(false)
+                }
+            }
+            return
+        }
+
         showStart()
         guard startWindow?.checkHeaterButton() == true, let example = studies.values.first else { completion(false); return }
         example.check { [weak self] examplePassed in
@@ -1680,7 +1752,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     @objc private func compareCurrent() {
-        if let networkWindow, networkWindow.isKey { networkWindow.compare() }
+        if let editor=activeNetwork { editor.compare() }
         else if let folder = activeChoice?.projectFolder { compareRobot(folder) }
     }
 
@@ -3372,6 +3444,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     func windowWillClose(_ notification: Notification) {
+        for editor in studies.values { editor.finish() };for editor in networks { editor.finish() }
         closed = true
         pending?.discard()
         pending = nil

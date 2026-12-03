@@ -9,6 +9,7 @@ enum NumiSPICE {
         var order = ["0"]
         var fixed = ["0": 0.0], capacity = [String:Double](), initial = [String:Double]()
         var sources = [String:Double](), links = [NetworkProject.Link]()
+        var waves: [(id:String, voltage:Bool, sign:Double, pulse:Bool, numbers:[Double], name:String)] = []
         var stop = 0.0, steps = 0, uic = false, ended = false
         for (offset, text) in lines.enumerated().dropFirst() { // The first line is the SPICE title.
             let line = text.prefix(while: { $0 != "$" && $0 != ";" }).lowercased()
@@ -67,6 +68,23 @@ enum NumiSPICE {
                 if let old = initial[id], old != voltage { throw error("Parallel capacitors specify conflicting initial voltages.") }
                 initial[id] = voltage
             default:
+                let expr=words.dropFirst(3).joined(separator:" ")
+                if expr.hasPrefix("pulse(") || expr.hasPrefix("pwl(") {
+                    guard expr.last == ")", let bracket=expr.firstIndex(of:"(") else { throw error("Incomplete source waveform.") }
+                    let numbers=try expr[expr.index(after:bracket)..<expr.index(before:expr.endIndex)].split { $0.isWhitespace || $0 == "," }.map { try number(String($0)) }
+                    let pulse=expr.hasPrefix("pulse(")
+                    guard let first=numbers.first, pulse ? numbers.count==7 : numbers.count>=4 && numbers.count%2==0 else { throw error("Use PULSE(V1 V2 TD TR TF PW PER) or PWL(time value ...).") }
+                    if type == "v" {
+                        guard a == "0" || b == "0" else { throw error("Voltage sources need a grounded terminal.") }
+                        let id=a=="0" ? b:a, sign=a=="0" ? -1.0:1.0
+                        guard fixed[id]==nil else { throw error("Multiple voltage sources at \(id).") }
+                        fixed[id]=sign*(pulse ? first:numbers[1])
+                        waves.append((id,true,sign,pulse,numbers,op))
+                    } else {
+                        for (id,sign) in [(a,-1.0),(b,1.0)] where id != "0" { waves.append((id,false,sign,pulse,numbers,op)) }
+                    }
+                    continue
+                }
                 guard words.count == 4 || (words.count == 5 && words[3] == "dc") else {
                     throw error("Only independent constant DC sources are supported.")
                 }
@@ -91,9 +109,35 @@ enum NumiSPICE {
             return .init(id: id, name: id, initial: initial[id] ?? 0, capacity: capacity[id] ?? 0, source: sources[id] ?? 0)
         }
         var model = NetworkProject(domain: .electrical, duration: stop, steps: steps, nodes: nodes, links: links)
+        for (id, group) in Dictionary(grouping:waves,by: { $0.id }) {
+            let voltages=group.filter { $0.voltage }
+            // An ideal voltage source fixes this node. Current sources there
+            // change supply current, which is outside this nodal voltage model.
+            let used=fixed[id] == nil ? group : voltages
+            guard !used.isEmpty else { continue }
+            let components=try used.map { try waveform($0.numbers,pulse:$0.pulse,stop:stop,scale:$0.sign,name:$0.name) }
+            let knots=Set(components.flatMap { $0.time }).sorted()
+            guard knots.count<=10001 else { throw NetworkError("Too many waveform knots on "+id) }
+            let bias=fixed[id] == nil ? sources[id,default:0]:0
+            func value(_ time:Double, left:Bool)->Double {
+                components.reduce(bias) { sum,wave in
+                    sum+wave.sample(time,before:left,fallback:wave.left?.first ?? wave.value[0])
+                }
+            }
+            try model.setInput(TimedInput(time:knots,value:knots.map { value($0,left:false) },mode:.linear,
+                name:used.map { $0.name }.joined(separator:" + "),left:knots.map { value($0,left:true) }),target:id)
+        }
         try model.validate()
         if !uic {
             var dc = model
+            for i in dc.nodes.indices {
+                if let input=dc.nodes[i].input {
+                    let v=input.left?.first ?? input.value[0]
+                    if dc.nodes[i].capacity == nil { dc.nodes[i].initial=v } else { dc.nodes[i].source=v }
+                    dc.nodes[i].input=nil
+                }
+            }
+            dc.version = 1
             dc.steps = 1
             dc.duration = 1
             for i in dc.nodes.indices where dc.nodes[i].capacity != nil { dc.nodes[i].capacity = 0 }
@@ -102,4 +146,37 @@ enum NumiSPICE {
         }
         return model
     }
+    private static func waveform(_ n:[Double],pulse:Bool,stop:Double,scale:Double,name:String) throws -> TimedInput {
+        var times=[Double](), right=[Double](), left=[Double]()
+        func point(_ time:Double,_ value:Double) throws {
+            let last=times.last
+            if pulse,let last,time<last,last-time<=4*last.ulp {
+                right[right.count-1]=scale*value
+                return
+            }
+            guard time.isFinite, time>=0, last.map({ $0<=time }) ?? true else { throw NetworkError("Invalid waveform timing for \(name).") }
+            if time==times.last { right[right.count-1]=scale*value;return }
+            guard times.count<10001 else { throw NetworkError("Waveform \(name) exceeds 10,001 knots.") }
+            times.append(time);right.append(value*scale);left.append(value*scale)
+        }
+        if pulse {
+            let (v1,v2,delay,rise,fall,width,period)=(n[0],n[1],n[2],n[3],n[4],n[5],n[6])
+            guard delay>=0,rise>=0,fall>=0,width>=0,period>0,rise+width+fall<=period,
+                  (stop-delay)/period<10001 else { throw NetworkError("Invalid or excessively long PULSE schedule for \(name).") }
+            try point(0,v1)
+            var cycle=0
+            while true {
+                let start=delay+Double(cycle)*period
+                if start>stop { break }
+                try point(start,v1);try point(start+rise,v2);try point(start+(rise+width),v2);try point(start+(rise+width+fall),v1)
+                cycle+=1
+            }
+        } else {
+            if n[0]>0 { try point(0,n[1]) }
+            for i in stride(from:0,to:n.count,by:2) { try point(n[i],n[i+1]) }
+        }
+        let result=TimedInput(time:times,value:right,mode:.linear,name:name,left:left)
+        try result.validate();return result
+    }
+
 }
