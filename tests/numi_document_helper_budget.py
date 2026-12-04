@@ -1,0 +1,56 @@
+"""Exercise the public document commands and count actual mechanism helper launches."""
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+cli, helper = (Path(arg).resolve() for arg in sys.argv[1:])
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    contents = root / "Numi Test.app/Contents"
+    macos, helpers = contents / "MacOS", contents / "Helpers"
+    macos.mkdir(parents=True)
+    helpers.mkdir()
+    (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
+        CFBundleExecutable=cli.name, CFBundleIdentifier="com.numi.document-budget-test",
+        CFBundlePackageType="APPL", CFBundleVersion="1")))
+    app = macos / cli.name
+    shutil.copy2(cli, app)
+    for directory in ("lib", "Frameworks"):
+        (contents / directory).symlink_to(cli.parent.parent / directory)
+    recorder = helpers / "metalrobo_mechanism"
+    recorder.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$NUMI_TEST_LOG"\nexec "$NUMI_TEST_HELPER" "$@"\n')
+    recorder.chmod(0o755)
+    log = root / "calls"
+    env = dict(os.environ, NUMI_TEST_LOG=str(log), NUMI_TEST_HELPER=str(helper))
+    xml = root / "mechanism.xml"
+    xml.write_text('<mujoco><worldbody><body><joint type="slide"/><geom type="sphere" '
+                   'size=".05" mass="1"/></body></worldbody></mujoco>')
+    doc = root / "model.numibench"
+    run = "--run-mechanism"
+    for arguments, expected in [
+        (["--make-mechanism", xml, doc], ["--compile-mechanism", run]),
+        (["--run-bench", doc, doc], [run]),
+        (["--compare-bench", doc, doc], [run, run]),
+        (["--compare-bench", doc, doc], [run, run]),
+        (["--verify-bench", doc], [run, run]),
+        (["--export-bench", doc, root / "result.csv"], [run, run]),
+    ]:
+        log.write_text("")
+        subprocess.run([app, *arguments], env=env, check=True, capture_output=True)
+        calls = log.read_text().splitlines()
+        assert calls == expected, (arguments[0], calls, expected)
+        print(arguments[0], len(calls))
+    saved = json.loads(doc.read_text())
+    rows = saved["mechanism"]["referenceTrace"].splitlines()
+    fields = rows[1].split(",")
+    fields[1] = str(float(fields[1]) + 1)
+    rows[1] = ",".join(fields)
+    saved["mechanism"]["referenceTrace"] = "\\n".join(rows) + "\\n"
+    doc.write_text(json.dumps(saved))
+    result = subprocess.run([app, "--compare-bench", doc, doc], env=env, capture_output=True)
+    assert result.returncode != 0, "comparison accepted a corrupted saved reference"

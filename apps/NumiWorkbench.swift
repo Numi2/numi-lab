@@ -120,7 +120,7 @@ struct MechanismRecord: Codable {
     try reference.run(recordPoses: false)
     referenceTrace = reference.trace
   }
-  func verify() throws {
+  @discardableResult func verify() throws -> String? {
     var new = self
     try new.run()
     try Self.match(trace, new.trace)
@@ -142,7 +142,9 @@ struct MechanismRecord: Codable {
     if let ref = referenceTrace {
       try new.compare()
       try Self.match(ref, new.referenceTrace!)
+      return new.referenceTrace
     }
+    return nil
   }
   private static func match(_ trace: String, _ reproduced: String) throws {
     if trace.utf8.elementsEqual(reproduced.utf8) { return }
@@ -293,8 +295,11 @@ struct BenchProject: Codable {
       guard args.count == 3 else { throw NetworkError("--compare-bench MECHANISM OUTPUT") }
       var doc = try read(url(1))
       guard doc.mechanism != nil else { throw NetworkError("Choose a mechanism.") }
-      try doc.verify()
-      try doc.mechanism!.compare()
+      if let reproduced = try doc.mechanism!.verify() {
+        doc.mechanism!.referenceTrace = reproduced
+      } else {
+        try doc.mechanism!.compare()
+      }
       try doc.write(url(2))
     default: return false
     }
