@@ -66,14 +66,46 @@ class MechanismSolver {
     }
   }
 
+  // Directional derivative of the convex, piecewise-quadratic objective.
+  // A bracketed minimum crosses switching faces without cycling between them.
+  void dampStep(const mjData *d, const double *J, const Vec &start, double *target) {
+    Vec direction(n), slopes(d->nefc), intercepts(d->nefc);
+    for (int i = 0; i < n; ++i) direction[i] = target[i] - start[i];
+    double slope = 0, intercept = 0;
+    for (int i = 0; i < n; ++i) {
+      const double *row = mass.data() + i*n;
+      slope += direction[i] * dot(row, direction.data(), n);
+      intercept += direction[i] * (dot(row, start.data(), n) - d->qfrc_smooth[i]);
+    }
+    for (int i = 0; i < d->nefc; ++i) {
+      slopes[i] = dot(J + i*n, direction.data(), n);
+      intercepts[i] = d->efc_aref[i] - dot(J + i*n, start.data(), n);
+    }
+    auto derivative = [&](double t) {
+      double value = intercept + t*slope;
+      for (int i = 0; i < d->nefc; ++i) {
+        const double raw = (intercepts[i] - t*slopes[i]) * d->efc_D[i];
+        value -= slopes[i] * force(d, i, classify(d, i, raw), raw);
+      }
+      return value;
+    };
+    if (derivative(1) <= 0) return;
+    double lo = 0, hi = 1;
+    for (int i = 0; i < 40; ++i) {
+      const double t = (lo + hi) * .5;
+      if (derivative(t) <= 0) lo = t;
+      else hi = t;
+    }
+    for (int i = 0; i < n; ++i) target[i] = start[i] + ((lo + hi) * .5) * direction[i];
+  }
+
 public:
-  int iterations = 0, fallbacks = 0;
+  int iterations = 0, fallbacks = 0, dampedSteps = 0;
   explicit MechanismSolver(const mjModel *model)
       : m(model), n(model->nv), mass(n * n), hessian(n * n), rhs(n),
         response(n), sparse(mj_isSparse(model)) {}
-  // Returns false when active faces cycle. The caller retains the general row
-  // solver.
-  bool solve(mjData *d, bool observe, double &normal) {
+  // New runs safeguard cycling faces. Historical replays retain their iteration budget.
+  bool solve(mjData *d, bool observe, double &normal, bool safeguard = false) {
     const int count = d->nefc;
     if (count > maxRows)
       throw std::runtime_error(
@@ -108,7 +140,13 @@ public:
       }
       mj_fullM(m, d, mass.data());
       bool converged = false;
-      for (int iter = 1; iter <= 12; ++iter) {
+      Vec previous;
+      std::array<Region, maxRows> previousFace;
+      bool cycling = false;
+      const int budget = safeguard ? 32 : 12;
+      for (int iter = 1; iter <= budget; ++iter) {
+        const bool damped = safeguard && (cycling || iter > 12);
+        if (damped) previous.assign(d->qacc, d->qacc + n);
         std::copy(mass.begin(), mass.end(), hessian.begin());
         std::copy_n(d->qfrc_smooth, n, rhs.data());
         for (int i = 0; i < count; ++i) {
@@ -133,15 +171,33 @@ public:
         if (mju_cholFactor(hessian.data(), n, 0) != n)
           break;
         mju_cholSolve(d->qacc, hessian.data(), rhs.data(), n);
-        converged = true;
+        bool shortened = false;
+        if (damped) {
+          for (int i = 0; i < count; ++i) {
+            const double raw = (d->efc_aref[i] - dot(J + i*n, d->qacc, n)) * d->efc_D[i];
+            if (classify(d, i, raw) != region[i]) {
+              dampStep(d, J, previous, d->qacc);
+              ++dampedSteps;
+              shortened = true;
+              break;
+            }
+          }
+        }
+        converged = !shortened;
+        bool revisited = safeguard && iter > 1;
         for (int i = 0; i < count; ++i) {
           double raw =
               (d->efc_aref[i] - dot(J + i * n, d->qacc, n)) * d->efc_D[i];
           Region next = classify(d, i, raw);
           converged &= next == region[i];
+          if (safeguard) {
+            revisited = revisited && next == previousFace[i];
+            previousFace[i] = region[i];
+          }
           region[i] = next;
           forces[i] = force(d, i, next, raw);
         }
+        cycling = cycling || revisited;
         iterations = std::max(iterations, iter);
         if (converged)
           break;

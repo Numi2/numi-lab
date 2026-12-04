@@ -15,6 +15,25 @@ struct MechanismRecord: Codable {
   var poses: Data?
   var trace = ""
   var diagnostics = ""
+  var executableBackend: String {
+    guard backend == "projected" else { return backend }
+    switch solverRevision {
+    case nil: return "projected-v1"
+    case 2: return "projected-v2"
+    default: return "projected"
+    }
+  }
+  var solverName: String {
+    switch executableBackend {
+    case "mujoco": return "MuJoCo"
+    case "projected-v1": return "Numi projected (build 26)"
+    case "projected-v2", "active-set": return "Numi active-set"
+    default:
+      let usedSharedConstraints = diagnostics.split(whereSeparator: { $0.isWhitespace })
+        .contains { $0.hasPrefix("compatible_stages=") && $0 != "compatible_stages=0" }
+      return usedSharedConstraints ? "Numi + MuJoCo constraints" : "Numi active-set"
+    }
+  }
   static func scratch<T>(_ action: (URL) throws -> T) throws -> T {
     let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -32,10 +51,7 @@ struct MechanismRecord: Codable {
     defer { try? file.close() }
     process.standardError = file
     process.standardOutput = file
-    let finished = DispatchSemaphore(value: 0)
-    process.terminationHandler = { _ in finished.signal() }
-    try process.run()
-    finished.wait()
+    try NumiChildProcess.run(process)
     let text = try String(contentsOf: path, encoding: .utf8)
     guard process.terminationStatus == 0 else {
       throw NetworkError(
@@ -54,14 +70,14 @@ struct MechanismRecord: Codable {
       else { throw NetworkError("Embedded model exceeds 48 MiB.") }
       return Self(
         name: xml.lastPathComponent, packed: try Data(contentsOf: model), inventory: info,
-        solverRevision: 2)
+        solverRevision: 3)
     }
   }
   mutating func run(recordPoses: Bool = true) throws {
-    guard solverRevision == nil || solverRevision == 2 else {
+    guard solverRevision == nil || [2, 3].contains(solverRevision ?? 0) else {
       throw NetworkError("Unknown mechanism solver revision.")
     }
-    guard packed.count <= 48 << 20, ["projected", "mujoco"].contains(backend),
+    guard packed.count <= 48 << 20, ["projected", "active-set", "mujoco"].contains(backend),
       (1...10000).contains(steps), abs(drive) <= 1, massScale >= 0.05, massScale <= 20
     else { throw NetworkError("Invalid mechanism run settings.") }
     let output = try Self.scratch { dir in
@@ -70,8 +86,6 @@ struct MechanismRecord: Codable {
       try packed.write(to: model)
       let index = dir.appending(path: "inventory.tsv")
       let poseFile = dir.appending(path: "poses")
-      let executableBackend =
-        backend == "projected" && solverRevision == nil ? "projected-v1" : backend
       var args = [
         "--run-mechanism", model.path, file.path, executableBackend, String(steps), String(drive),
         String(body), String(massScale), recordPoses ? poseFile.path : "-",
@@ -98,7 +112,7 @@ struct MechanismRecord: Codable {
     referenceTrace = nil
   }
   mutating func compare() throws {
-    guard backend == "projected" else {
+    guard backend != "mujoco" else {
       throw NetworkError("Select the Numi projected solver to compare it with MuJoCo.")
     }
     var reference = self
@@ -190,10 +204,10 @@ struct BenchProject: Codable {
     if lift != nil {
       try lift!.run()
     } else {
-      guard mechanism!.solverRevision == nil || mechanism!.solverRevision == 2 else {
+      guard mechanism!.solverRevision == nil || [2, 3].contains(mechanism!.solverRevision ?? 0) else {
         throw NetworkError("Unknown mechanism solver revision.")
       }
-      mechanism!.solverRevision = 2
+      mechanism!.solverRevision = 3
       try mechanism!.run()
     }
   }

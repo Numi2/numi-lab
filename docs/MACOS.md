@@ -395,7 +395,11 @@ To reproduce the ten-model comparison and an additional closed-loop linkage, run
 uv run --with mujoco==4.1.0 python examples/mechanisms/qualify.py "/Applications/Numi Lab.app" /tmp/numi-models /tmp/numi-results
 ~~~
 
-Build 27 uses the active-set solver for newly imported mechanisms and fresh runs. **Replay saved results** and the verification command honor the solver revision stored with the recording. Build 26 files retain their original numerical path on replay. Running one again and saving the result records the new solver revision.
+Build 28 defaults to **Numi automatic**. Constrained RK4 stages with a free or ball joint use the bundled MuJoCo constraint solve, including its warm start and rotation convention. Other supported stages use Numi's active-set solver. When friction bounds cycle, Numi searches along the Newton direction using the assembled inertia and Jacobian. Automatic mode can use the bundled constraint solve if that bounded search fails. **Numi active-set (independent constraints)** always uses Numi's constraint solve and reports a convergence error if its budget is exhausted. The graph and run diagnostics identify which solver ran.
+
+**Replay saved results** uses the solver revision saved in each document. Fresh runs record revision 3. Build 26 and 27 documents retain their original replay paths.
+
+The Mac CI workflow checks an uninterrupted ten-second ant trajectory against a separate MuJoCo process using the original XML and exact recorded drive inputs. It checks three drives, a perturbed pose, the car's integration time relative to MuJoCo, a cycling friction case and short-lived helper latency. Use event-driven child completion for app helpers and convergence or an exact fixed point for new contact sweeps. Run the world-contact, rod and unified-quality Metal probes when changing those kernels.
 
 For comparative timings use the bundled helper with `--run-mechanism MODEL.mjb TRACE.csv projected 100 .08 0 1`. Substitute `mujoco` for the reference. Both report time inside the steps and time for the complete recorded rollout. Use `--time-mechanism` with the same arguments to step without intermediate observations and write the final state. The external-model benchmark alternates both backends on the same compiled models.
 

@@ -132,6 +132,8 @@ typedef struct MR_ALIGN16 MRResidentTaskFrameGPU {
     // Episode step after physics, last reset index plus one, reset flag, episode index.
     mr_uint4 task;
     float filtered[MR_RESIDENT_DOF_CAPACITY];
+    // Maximum sweeps across islands on the reported substep. Uses existing alignment padding.
+    mr_u32 solverIterations;
     // Step code, number of contacts, completed substeps, active pairs.
     mr_uint4 result;
     float q[MR_RESIDENT_DOF_CAPACITY];

@@ -412,6 +412,7 @@ inline bool projectConeBlock(
                 bestAbsoluteValue = abs(value);
                 bestTrial = trial;
             }
+            if (value == 0.0f) break;
             if (!isfinite(value)) {
                 lower = trial;
             } else if (value > 0.0f) {
@@ -531,6 +532,7 @@ inline bool projectConeBlock(
                     bestAbsoluteValue = abs(value);
                     bestTrial = trial;
                 }
+                if (value == 0.0f) break;
                 if (value > 0.0f) {
                     lower = trial;
                 } else {

@@ -26,6 +26,11 @@ jobs:
           cmake --version
           ninja --version
           xcrun --sdk macosx metal --version
+      - name: Check solver loops and helper completion
+        run: |
+          python3 tests/numi_solver_work_guard.py
+          swiftc -O apps/NumiChildProcess.swift tests/numi_process_completion_test.swift -o "$RUNNER_TEMP/check-children"
+          "$RUNNER_TEMP/check-children"
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -47,6 +52,22 @@ jobs:
           build/bin/metalrobo_robot_description_cooker_probe
           tests/numi_mac_mjcf_test.sh build/bin/metalrobo_numi_window_catalog_compile
           ctest --test-dir build --output-on-failure
+      - name: Exercise contact work budgets on Metal-capable runners
+        run: |
+          if swift -e 'import Metal; import Darwin; exit(MTLCreateSystemDefaultDevice() == nil ? 1 : 0)'; then
+            cmake --build build --parallel 2 --target metalrobo_metal_world_contact_probe metalrobo_metal_discrete_elastic_rod_probe metalrobo_metal_unified_quality_probe
+            for probe in world_contact discrete_elastic_rod unified_quality; do
+              "build/bin/metalrobo_metal_${probe}_probe"
+            done
+          fi
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Check continuous contact trajectories and car solver budgets
+        run: |
+          python3 -m venv "$RUNNER_TEMP/numi-mechanism"
+          "$RUNNER_TEMP/numi-mechanism/bin/pip" install mujoco==4.1.0
+          "$RUNNER_TEMP/numi-mechanism/bin/python" tests/numi_mechanism_regression.py build/bin/metalrobo_mechanism
       - name: Exercise CLI and training dispatch
         run: |
           python3 -m venv "$RUNNER_TEMP/numi-cli"

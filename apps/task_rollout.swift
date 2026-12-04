@@ -1645,7 +1645,7 @@ private enum TaskRolloutMain {
             active: true,
             artifactsURL: runDirectory
         )
-        try process.run()
+        let completion = try NumiChildProcess(launching: process)
         var lastSummary: String?
         while process.isRunning {
             if window.isClosed {
@@ -1659,9 +1659,9 @@ private enum TaskRolloutMain {
                 lastSummary = summary
                 window.reportTrainingStatus(summary, active: true)
             }
-            Thread.sleep(forTimeInterval: 0.5)
+            if completion.wait(for: .milliseconds(500)) { break }
         }
-        process.waitUntilExit()
+        completion.wait()
         guard process.terminationStatus == 0 else {
             throw MetalRoboTaskRolloutError.native(
                 "training exited with status \(process.terminationStatus); artifacts: \(runDirectory.path)"
@@ -3831,8 +3831,7 @@ private enum TaskRolloutMain {
                 let process=Process()
                 process.executableURL=resources.deletingLastPathComponent().appending(path:"Helpers/metalrobo_numi_window_catalog_compile")
                 process.arguments=args
-                try process.run()
-                process.waitUntilExit()
+                try NumiChildProcess.run(process)
                 if process.terminationStatus != 0 { exit(process.terminationStatus) }
                 return
             }

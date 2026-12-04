@@ -97,8 +97,7 @@ struct JointEffortRecord: Codable {
       if scheduled { args.append("--payload-schedule") }
       process.arguments = args
       process.standardError = errors
-      try process.run()
-      process.waitUntilExit()
+      try NumiChildProcess.run(process)
       guard process.terminationStatus == 0 else {
         throw NetworkError(String(decoding: try Data(contentsOf: log).suffix(2000), as: UTF8.self))
       }

@@ -1,6 +1,7 @@
 """Exercise complementarity, saved final state, and dense and sparse Jacobians."""
 
 import csv
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -10,7 +11,7 @@ helper = Path(sys.argv[1]).resolve()
 
 
 def run(*args):
-    subprocess.run([helper, *map(str, args)], check=True, capture_output=True)
+    return subprocess.run([helper, *map(str, args)], check=True, capture_output=True, text=True).stdout
 
 
 def read(path):
@@ -55,6 +56,25 @@ with tempfile.TemporaryDirectory() as dirname:
         compare(native, reference)
         run("--time-mechanism", packed, a, "projected", 300, 0.9, 0, 1)
         compare(read(a), native[-1:])
+    # A preloaded friction row alternates between its two force bounds.
+    src.write_text("""<mujoco><option timestep=".002" gravity="0 0 0"/>
+        <default><joint type="slide" frictionloss="2" solimpfriction=".99 .99 .001"/>
+        <geom type="sphere" size=".03" mass="1" contype="0" conaffinity="0"/></default>
+        <worldbody><body><joint name="slide"/><geom/></body>
+          <body pos="1 0 0"><joint/><geom/></body></worldbody>
+        <actuator><motor joint="slide"/></actuator><keyframe><key ctrl=".9"/></keyframe>
+        </mujoco>""")
+    run("--compile-mechanism", src, packed)
+    run("--run-mechanism", packed, b, "mujoco", 32, .9, 0, 1)
+    for backend in ("active-set", "projected", "projected-v2"):
+        log = run("--run-mechanism", packed, a, backend, 32, .9, 0, 1)
+        work = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)\b", log)}
+        if backend == "projected-v2":
+            assert work["legacy_fallbacks"] > 0
+        else:
+            assert work["legacy_fallbacks"] == work["compatible_stages"] == 0
+            assert work["damped_steps"] > 0 and work["max_iterations"] <= 5
+            compare(read(a), read(b))
 print(
-    "General solver passed dense/sparse equality, dry friction, contact transitions and final-state timing checks."
+    "Dense/sparse constraints, contact transitions, cycling friction and final-state checks passed."
 )

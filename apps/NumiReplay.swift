@@ -236,9 +236,9 @@ enum NumiReplay {
         let output = Pipe()
         process.standardOutput = output
         process.standardError = errorFile
-        try process.run()
+        let completion = try NumiChildProcess(launching: process)
         let result = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        completion.wait()
         guard process.terminationStatus == 0 else {
             let error = (try? String(contentsOf: diagnostics, encoding: .utf8).split(whereSeparator: \.isNewline).last)
                 .map(String.init) ?? "Numi Lab could not complete the recorded rollout."

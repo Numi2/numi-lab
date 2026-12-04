@@ -264,7 +264,10 @@ kernel void mr_resident_task_record_physics(
         const uint pair = lane < count ? hit.pair : MR_INVALID_INDEX;
         const uint lower = simd_or(pair < 32u ? (1u << pair) : 0u);
         const uint upper = simd_or(pair >= 32u && pair < 64u ? (1u << (pair-32u)) : 0u);
-        if (lane == 0u) frame.result = uint4(code, count, substep, popcount(lower) + popcount(upper));
+        if (lane == 0u) {
+            frame.result = uint4(code, count, substep, popcount(lower) + popcount(upper));
+            frame.solverIterations = max(scratch.islandSweeps[0], max(scratch.islandSweeps[1], scratch.islandSweeps[2]));
+        }
         if (activeDof) {
             frame.q[lane] = scratch.q[lane];
             frame.v[lane] = scratch.velocity[lane];
@@ -523,7 +526,7 @@ void publishRecordedPhysics(
         contacts.requiredRawContacts = result.y;
         contacts.requiredConstraints = result.y;
         contacts.activeContacts = accepted ? result.y : 0u;
-        contacts.solverIterations = accepted ? program.schedule.z : 0u;
+        contacts.solverIterations = accepted ? frame.solverIterations : 0u;
         contacts.firstFailingPair = MR_INVALID_INDEX;
         contacts.firstFailingConstraint = MR_INVALID_INDEX;
         contacts.firstFailingEventKeyLow = MR_INVALID_INDEX;

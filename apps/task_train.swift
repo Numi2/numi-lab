@@ -970,8 +970,7 @@ private func initializePolicyIfRequested(
     process.environment = mlxEnvironment(options: options)
     process.standardOutput = output
     process.standardError = FileHandle.standardError
-    try process.run()
-    process.waitUntilExit()
+    try NumiChildProcess.run(process)
     guard process.terminationStatus == 0 else {
         throw MetalRoboTaskRolloutError.native(
             "MLX policy initialization exited with status "
@@ -992,6 +991,7 @@ private func initializePolicyIfRequested(
 
 private final class MLXLearnerWorker {
     private let process = Process()
+    private let completion: NumiChildProcess
     private let input = Pipe()
     private let output = Pipe()
     private var pendingOutput = Data()
@@ -1121,7 +1121,7 @@ private final class MLXLearnerWorker {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.standardError
-        try process.run()
+        completion = try NumiChildProcess(launching: process)
 
         revision = 0
         actorObservationCount = 0
@@ -1213,7 +1213,7 @@ private final class MLXLearnerWorker {
         }
         closed = true
         try input.fileHandleForWriting.close()
-        process.waitUntilExit()
+        completion.wait()
         guard process.terminationStatus == 0 else {
             throw MetalRoboTaskRolloutError.native(
                 "MLX learner exited with status \(process.terminationStatus)."

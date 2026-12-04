@@ -398,7 +398,7 @@ struct StudyRobot: Codable {
                 if specs.contains(where:{ $0.id.hasPrefix("drive:") }) { proc.arguments! += ["--drive-effort-trace",driveFile.path] }
                 if specs.contains(where:{ $0.id=="contact:peak" }) { proc.arguments! += ["--contact-trace",contactFile.path] }
                 proc.standardOutput = out; proc.standardError = err
-                try proc.run(); proc.waitUntilExit()
+                try NumiChildProcess.run(proc)
                 guard proc.terminationStatus == 0 else {
                     throw NetworkError(String((try String(contentsOf: diagnostics, encoding: .utf8)).suffix(1000)))
                 }

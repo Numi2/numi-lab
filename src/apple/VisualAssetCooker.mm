@@ -2675,6 +2675,8 @@ bool readUsdStageMetadata(
     task.standardOutput = pipe;
     task.standardError = pipe;
     NSError* error = nil;
+    dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+    task.terminationHandler = ^(NSTask*) { dispatch_semaphore_signal(finished); };
     if (![task launchAndReturnError:&error]) {
         message =
             "Apple OpenUSD metadata query could not launch: " +
@@ -2683,7 +2685,7 @@ bool readUsdStageMetadata(
     }
     NSData* bytes =
         [pipe.fileHandleForReading readDataToEndOfFile];
-    [task waitUntilExit];
+    dispatch_semaphore_wait(finished, DISPATCH_TIME_FOREVER);
     if (task.terminationStatus != 0 || bytes.length == 0u) {
         message =
             "Apple OpenUSD could not read stage metadata";

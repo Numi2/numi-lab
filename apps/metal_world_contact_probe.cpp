@@ -237,7 +237,7 @@ int main() {
                     environmentCount &&
                 first.contactEvidence.manifoldCounts.size() ==
                     environmentCount &&
-                first.contactStatuses.back().solverIterations ==
+                first.contactStatuses.back().solverIterations <=
                     config.velocityIterations +
                         config.finalVelocityIterations,
             "contact result dimensions or accounting are invalid"
@@ -252,6 +252,17 @@ int main() {
             ),
             "resting sphere never produced a device contact"
         );
+        auto settlingConfig = config;
+        settlingConfig.velocityIterations = 32u;
+        metalrobo::MetalWorldResult settling;
+        require(context.run(world, batch, settlingConfig, settling).succeeded(),
+                "contact fixed-point run failed");
+        require(std::any_of(settling.contactStatuses.begin(), settling.contactStatuses.end(),
+                [](const auto& status) {
+                    return status.activeContacts > 0u && status.solverIterations > 0u &&
+                           status.solverIterations < 32u;
+                }), "settled contact islands exhausted the sweep budget");
+
         auto qualityConfig = config;
         qualityConfig.solverMode =
             metalrobo::MetalWorldSolverMode::qualityNewton;

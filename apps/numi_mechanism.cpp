@@ -1,5 +1,5 @@
 // The compiler, collision geometry, inertia and constraint Jacobians come from
-// MuJoCo. Numi solves constraint forces and preserves its first solver for replay.
+// MuJoCo. Numi selects active-set or runtime-compatible constraints per stage.
 #include "NumiMechanismSolver.hpp"
 #include <algorithm>
 #include <array>
@@ -92,6 +92,8 @@ struct Diagnostics {
   double violation = 0;
   double normal = 0;
   int contacts = 0;
+  bool revision3 = false, independent = false, compatibleRotation = false;
+  unsigned compatibleStages = 0, activeSetStages = 0, legacyFallbacks = 0;
 };
 V acceleration(const mjModel *m, mjData *d, Diagnostics &stats) {
   mj_fwdPosition(m, d);
@@ -244,8 +246,9 @@ void legacyStep(const mjModel *m, mjData *d, Diagnostics &stats) {
 void acceleratedForward(const mjModel *m, mjData *d,
                         numi::MechanismSolver &solver, Diagnostics &stats,
                         bool observe) {
-  if ((m->opt.enableflags & mjENBL_SLEEP) ||
-      m->opt.integrator == mjINT_IMPLICITFAST) {
+  const bool fullPosition = (m->opt.enableflags & mjENBL_SLEEP) ||
+                            m->opt.integrator == mjINT_IMPLICITFAST;
+  if (fullPosition) {
     mj_fwdPosition(m, d);
   } else {
     // A rigid, awake workbench only samples geometry poses. Its primal solve
@@ -269,7 +272,41 @@ void acceleratedForward(const mjModel *m, mjData *d,
   stats.rows = std::max(stats.rows, d->nefc);
   if (!d->nefc)
     mju_zero(d->qfrc_constraint, m->nv);
-  if (!solver.solve(d, observe, stats.normal)) {
+  // Floating rotations in constrained RK4 amplify rounding and warm-start
+  // differences. Preserve the pinned constraint convention on those stages.
+  const auto compatibleConstraint = [&] {
+    if (!fullPosition) {
+      mj_island(m, d);
+      mj_projectConstraint(m, d);
+    }
+    mj_fwdConstraint(m, d);
+    ++stats.compatibleStages;
+    for (int i = 0; i < std::clamp(d->nisland, 1, int(mjNISLAND)); ++i)
+      stats.iterations = std::max(stats.iterations, d->solver_niter[i]);
+    stats.normal = 0;
+    if (observe) {
+      for (int i = 0; i < d->ncon; ++i) {
+        mjtNum force[6]{};
+        mj_contactForce(m, d, i, force);
+        stats.normal += force[0];
+      }
+    }
+  };
+  if (stats.compatibleRotation && d->nefc) {
+    mj_fwdAcceleration(m, d);
+    compatibleConstraint();
+    return;
+  }
+  ++stats.activeSetStages;
+  if (!solver.solve(d, observe, stats.normal, stats.revision3)) {
+    if (stats.independent)
+      throw std::runtime_error("Numi active-set exhausted its safeguarded iteration budget.");
+    if (stats.revision3) {
+      // solve() already assembled smooth acceleration. Reuse that state.
+      compatibleConstraint();
+      return;
+    }
+    ++stats.legacyFallbacks;
     V a = acceleration(m, d, stats);
     std::copy(a.begin(), a.end(), d->qacc);
     mj_mulM(m, d, d->qfrc_constraint, d->qacc);
@@ -277,9 +314,59 @@ void acceleratedForward(const mjModel *m, mjData *d,
       d->qfrc_constraint[i] -= d->qfrc_smooth[i];
   }
 }
+// MuJoCo 4.1.0 exports its SO(3) differential from engine_util_spatial.c.
+static_assert(mjVERSION_HEADER == 4001000, "Review the RK4 convention on runtime upgrade");
+extern "C" void mju_derivExpmap(mjtNum result[3], const mjtNum rotation[3], const mjtNum velocity[3]);
+
+void rotationCompatibleStep(const mjModel *m, mjData *d, numi::MechanismSolver &solver,
+                            Diagnostics &stats) {
+  const int n = m->nv;
+  const double h = m->opt.timestep, time = d->time;
+  std::array<double, 128 + 128/3> initialPosition;
+  std::array<double, 128> initialVelocity, rate, stageVelocity, stageAcceleration;
+  std::array<double, 128> weightedVelocity{}, weightedAcceleration{};
+  mju_copy(initialPosition.data(), d->qpos, m->nq);
+  mju_copy(initialVelocity.data(), d->qvel, n);
+  mju_copy(rate.data(), d->qvel, n);
+  for (int k = 0; k < 4; ++k) {
+    if (k) acceleratedForward(m, d, solver, stats, false);
+    const double weight = (k == 0 || k == 3) ? 1./6 : 1./3;
+    mju_addToScl(weightedVelocity.data(), rate.data(), weight, n);
+    mju_addToScl(weightedAcceleration.data(), d->qacc, weight, n);
+    if (k == 3) break;
+    const double abscissa = k == 2 ? 1.0 : 0.5;
+    mju_scl(stageVelocity.data(), rate.data(), abscissa, n);
+    mju_scl(stageAcceleration.data(), d->qacc, abscissa, n);
+    mju_copy(d->qpos, initialPosition.data(), m->nq);
+    mj_integratePos(m, d->qpos, stageVelocity.data(), h);
+    mju_copy(d->qvel, initialVelocity.data(), n);
+    mju_addToScl(d->qvel, stageAcceleration.data(), h, n);
+    mju_copy(rate.data(), d->qvel, n);
+    for (int j = 0; j < m->njnt; ++j) {
+      int address = m->jnt_dofadr[j];
+      if (m->jnt_type[j] == mjJNT_FREE) address += 3;
+      else if (m->jnt_type[j] != mjJNT_BALL) continue;
+      double rotation[3];
+      mju_scl3(rotation, stageVelocity.data() + address, h);
+      mju_derivExpmap(rate.data() + address, rotation, rate.data() + address);
+    }
+    d->time = time + h * abscissa;
+  }
+  mju_copy(d->qacc_warmstart, d->qacc, n);
+  mju_copy(d->qpos, initialPosition.data(), m->nq);
+  mju_copy(d->qvel, initialVelocity.data(), n);
+  mju_addToScl(d->qvel, weightedAcceleration.data(), h, n);
+  mj_integratePos(m, d->qpos, weightedVelocity.data(), h);
+  mju_copy(d->qacc, weightedAcceleration.data(), n);
+  d->time = time + h;
+}
 void acceleratedStep(const mjModel *m, mjData *d, numi::MechanismSolver &solver,
                      Diagnostics &stats) {
   acceleratedForward(m, d, solver, stats, false);
+  if (stats.compatibleRotation) {
+    rotationCompatibleStep(m, d, solver, stats);
+    return;
+  }
   if (m->opt.integrator == mjINT_EULER) {
     mj_Euler(m, d);
     return;
@@ -365,6 +452,13 @@ void writeInventoryFile(const char *path, const mjModel *model) {
 }
 } // namespace
 int numiMechanism(int argc, const char *const *argv) {
+  // Export the exact applied inputs for verification by external simulators.
+  std::ofstream controls;
+  if (argc >= 11 && std::string_view(argv[argc - 2]) == "--controls-out") {
+    controls.exceptions(std::ios::badbit | std::ios::failbit);
+    controls.open(argv[argc - 1], std::ios::binary);
+    argc -= 2;
+  }
   const char *inventory = nullptr;
   if (argc >= 5 && std::string_view(argv[argc - 2]) == "--inventory-out") {
     inventory = argv[argc - 1];
@@ -406,7 +500,7 @@ int numiMechanism(int argc, const char *const *argv) {
   const std::string backend = argv[4];
   const int steps = std::stoi(argv[5]), body = std::stoi(argv[7]);
   const double drive = std::stod(argv[6]), scale = std::stod(argv[8]);
-  const bool current = backend == "projected";
+  const bool current = backend == "projected" || backend == "active-set" || backend == "projected-v2";
   const bool native = current || backend == "projected-v1";
   check(native || backend == "mujoco", "Choose projected or mujoco.");
   check(m->nv > 0 && m->nv <= 128 && steps >= 1 && steps <= 10000 &&
@@ -479,6 +573,12 @@ int numiMechanism(int argc, const char *const *argv) {
   }
   const int stride = std::max(1, (steps + 99) / 100);
   Diagnostics stats;
+  stats.independent = backend == "active-set";
+  stats.revision3 = stats.independent || backend == "projected";
+  stats.compatibleRotation = backend == "projected" && m->opt.integrator == mjINT_RK4 &&
+      std::any_of(m->jnt_type, m->jnt_type + m->njnt, [](int type) {
+        return type == mjJNT_FREE || type == mjJNT_BALL;
+      });
   numi::MechanismSolver solver(m.get());
   double stepSeconds = 0;
   const auto rolloutStart = std::chrono::steady_clock::now();
@@ -550,6 +650,8 @@ int numiMechanism(int argc, const char *const *argv) {
                     m->actuator_ctrlrange[2 * j + 1])
               : f;
     }
+    if (controls.is_open())
+      controls.write(reinterpret_cast<const char *>(d->ctrl), m->nu * sizeof(mjtNum));
     auto start = std::chrono::steady_clock::now();
     if (current)
       acceleratedStep(m.get(), d.get(), solver, stats);
@@ -571,6 +673,10 @@ int numiMechanism(int argc, const char *const *argv) {
                    .count()
             << " max_constraint_rows=" << stats.rows << " max_iterations="
             << std::max(stats.iterations, solver.iterations)
+            << " active_set_stages=" << stats.activeSetStages
+            << " compatible_stages=" << stats.compatibleStages
+            << " damped_steps=" << solver.dampedSteps
+            << " legacy_fallbacks=" << stats.legacyFallbacks
             << " fallbacks=" << solver.fallbacks << "\n";
   return 0;
 }

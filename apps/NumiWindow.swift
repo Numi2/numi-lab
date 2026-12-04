@@ -723,9 +723,9 @@ private func runNumiCatalogCompiler(resources: URL, arguments: [String]) throws 
     let diagnostics = Pipe()
     process.standardError = diagnostics
     process.standardOutput = diagnostics
-    try process.run()
+    let completion = try NumiChildProcess(launching: process)
     let data = diagnostics.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
+    completion.wait()
     guard process.terminationStatus == 0 else {
         let reason = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
             .last.map(String.init) ?? "The scene could not be compiled."

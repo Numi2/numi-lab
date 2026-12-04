@@ -1970,6 +1970,7 @@ kernel void mr_solve_rod_tool_contacts(
     for (uint iteration = 0u;
          valid && iteration < dispatch.toolContactIterations;
          ++iteration) {
+        bool changed = false;
         for (uint pairIndex = 0u;
              pairIndex < dispatch.toolPairCount;
              ++pairIndex) {
@@ -2192,6 +2193,8 @@ kernel void mr_solve_rod_tool_contacts(
                     dynamicFriction
                 );
                 delta = candidate - previous;
+                changed = changed || any(delta != float3(0.0f)) ||
+                    (witness.featuresAndFlags.w & MR_ROD_TOOL_WITNESS_NEW_IMPACT) != 0u;
                 if (!finite3(delta) ||
                     !applyRodToolImpulse(
                         dispatch,
@@ -2222,6 +2225,7 @@ kernel void mr_solve_rod_tool_contacts(
                 break;
             }
         }
+        if (!changed) break;
     }
 
     if (!valid) {

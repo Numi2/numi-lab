@@ -1103,6 +1103,7 @@ if(METALROBO_HAS_SWIFT)
         apps/task_rollout.swift
         apps/NumiWindow.swift
         apps/NumiLift.swift
+        apps/NumiChildProcess.swift
         apps/NumiWorkbench.swift
         apps/NumiMechanismPreview.swift
         apps/NumiWorkbenchWindow.swift
@@ -1131,6 +1132,7 @@ if(METALROBO_HAS_SWIFT)
         apps/numi_window_check.swift
         apps/NumiWindow.swift
         apps/NumiLift.swift
+        apps/NumiChildProcess.swift
         apps/NumiWorkbench.swift
         apps/NumiMechanismPreview.swift
         apps/NumiWorkbenchWindow.swift
@@ -1198,6 +1200,7 @@ if(METALROBO_HAS_SWIFT)
         apps/task_train.swift
         apps/NumiWindow.swift
         apps/NumiLift.swift
+        apps/NumiChildProcess.swift
         apps/NumiWorkbench.swift
         apps/NumiMechanismPreview.swift
         apps/NumiWorkbenchWindow.swift

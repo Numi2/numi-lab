@@ -52,6 +52,7 @@ struct ResidentContact {
 };
 
 struct ResidentScratch {
+    uint islandSweeps[3];
     ResidentPose pose[kResidentBodies];
     ResidentBodyMass mass[kResidentBodies];
     ResidentMotion screw[kResidentDofs];
@@ -935,6 +936,7 @@ uint residentSweepContacts(
     uint contacts,
     uint component,
     uint warmWrite,
+    thread uint& sweeps,
     uint lane
 ) {
     const uint node = lane < kResidentDofs ? 1u : 2u << ((lane - kResidentDofs) / 6u);
@@ -949,7 +951,9 @@ uint residentSweepContacts(
         const float3 impulse = simd_shuffle(ownedImpulse, ushort(i));
         if (coordinate) velocity += dot(float3(scratch.response[i][lane]), impulse);
     }
-    for (uint sweep = 0; sweep < program.schedule.z; ++sweep) {
+    for (uint sweep = 0; contacts != 0u && sweep < program.schedule.z; ++sweep) {
+        ++sweeps;
+        bool changed = false;
         for (uint remaining = contacts; remaining != 0u; remaining &= remaining - 1u) {
             const uint i = ctz(remaining);
             const float3 jac = coordinate ? float3(scratch.jacobian[i][lane]) : float3(0.0f);
@@ -968,9 +972,11 @@ uint residentSweepContacts(
                 next.yz *= contact.dynamicFriction * next.x * rsqrt(max(lengthSquared, 1.0e-24f));
             }
             const float3 delta = next - original;
+            changed = changed || any(next != original);
             if (coordinate) velocity += dot(float3(scratch.response[i][lane]), delta);
             if (ownsContact && lane == i) ownedImpulse = next;
         }
+        if (!simd_any(changed)) break;
     }
     if (!simd_all(isfinite(velocity))) return MR_STEP_NONFINITE_RESULT;
     if (coordinate) scratch.velocity[lane] = velocity;
@@ -1288,6 +1294,7 @@ uint residentSubstep(constant MRResidentProgramGPU &program, threadgroup Residen
     const bool ownsContact = ownsIsland && (contactNodes & component) != 0u;
     const uint contacts = simd_or(ownsContact ? 1u << lane : 0u);
     uint status = MR_STEP_SUCCESS;
+    uint sweeps = 0u;
     if (ownsIsland && !residentRestingBoxSupport(program, scratch, hit, contacts, component, 1u - warm, lane)) {
         // Use the retained witnesses at the unchanged input pose, then
         // expire them before integration if any new contact wakes the island.
@@ -1296,13 +1303,16 @@ uint residentSubstep(constant MRResidentProgramGPU &program, threadgroup Residen
         }
         if (ownsContact) residentBuildContactOperator(program, scratch, hit, previousCount, warm, component, lane);
         simdgroup_barrier(mem_flags::mem_threadgroup);
-        status = residentSweepContacts(program, scratch, hit, contacts, component, 1u - warm, lane);
+        status = residentSweepContacts(program, scratch, hit, contacts, component, 1u - warm, sweeps, lane);
         simdgroup_barrier(mem_flags::mem_threadgroup);
         if (status == MR_STEP_SUCCESS) {
             status = residentIntegrate(program, scratch, component, lane);
         }
     }
-    if (lane == 0u) islandStatus[wave] = status;
+    if (lane == 0u) {
+        islandStatus[wave] = status;
+        scratch.islandSweeps[wave] = sweeps;
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint solved = max(islandStatus[0], max(islandStatus[1], islandStatus[2]));
     if (solved == MR_STEP_SUCCESS) warm = 1u - warm;
@@ -1479,7 +1489,7 @@ void residentControl(
         contactStatus.requiredRawContacts = count;
         contactStatus.requiredConstraints = count;
         contactStatus.activeContacts = count;
-        contactStatus.solverIterations = program.schedule.z;
+        contactStatus.solverIterations = max(scratch.islandSweeps[0], max(scratch.islandSweeps[1], scratch.islandSweeps[2]));
     }
     if (lane < program.sizes.y) {
         q[lane] = scratch.q[lane];

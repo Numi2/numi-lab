@@ -76,12 +76,7 @@ private struct BenchView: View {
       }
     } else if let mech = doc.mechanism {
       for (source, text) in [
-        (
-          mech.backend == "mujoco"
-            ? "MuJoCo"
-            : (mech.solverRevision == nil ? "Numi projected (build 26)" : "Numi active-set"),
-          mech.trace
-        ), ("MuJoCo reference", mech.referenceTrace ?? ""),
+        (mech.solverName, mech.trace), ("MuJoCo reference", mech.referenceTrace ?? ""),
       ] {
         let lines = text.split(separator: "\n").dropFirst()
         for (i, l) in lines.enumerated()
@@ -403,7 +398,8 @@ private struct BenchView: View {
           }
           HStack {
             Picker("Solver", selection: $backend) {
-              Text("Numi active-set").tag("projected")
+              Text("Numi automatic").tag("projected")
+              Text("Numi active-set (independent constraints)").tag("active-set")
               Text("MuJoCo reference").tag("mujoco")
             }
             Stepper("\(durationSteps) steps", value: $durationSteps, in: 10...2000, step: 10)
@@ -414,7 +410,7 @@ private struct BenchView: View {
                 try d.mechanism!.compare()
                 return d
               }
-            }.disabled(changed || backend != "projected")
+            }.disabled(changed || backend == "mujoco")
           }
           if let header = mech.trace.split(separator: "\n").first {
             let columns = header.split(separator: ",").dropFirst().map(String.init)
