@@ -1,6 +1,9 @@
 // The compiler, collision geometry, inertia and constraint Jacobians come from
-// MuJoCo. The dense projected solver below owns its factor, impulses and steps.
+// MuJoCo. Numi solves constraint forces and preserves its first solver for replay.
+#include "NumiMechanismSolver.hpp"
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -12,13 +15,14 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
 using V = std::vector<double>;
 using Model = std::unique_ptr<mjModel, decltype(&mj_deleteModel)>;
 using State = std::unique_ptr<mjData, decltype(&mj_deleteData)>;
-void check(bool ok, const std::string &message) {
+void check(bool ok, const char *message) {
   if (!ok)
     throw std::runtime_error(message);
 }
@@ -164,7 +168,8 @@ V acceleration(const mjModel *m, mjData *d, Diagnostics &stats) {
   return a;
 }
 // Convert body angular velocity to the derivative of the stage rotation vector.
-void rotationRates(const mjModel *m, const V &stage, double dt, V &velocity) {
+void rotationRates(const mjModel *m, const double *stage, double dt,
+                   double *velocity) {
   for (int joint = 0; joint < m->njnt; ++joint) {
     int k = m->jnt_dofadr[joint];
     if (m->jnt_type[joint] == mjJNT_FREE)
@@ -189,7 +194,7 @@ void rotationRates(const mjModel *m, const V &stage, double dt, V &velocity) {
       velocity[k + j] += .5 * cross[j] + coeff * twice[j];
   }
 }
-void projectedStep(const mjModel *m, mjData *d, Diagnostics &stats) {
+void legacyStep(const mjModel *m, mjData *d, Diagnostics &stats) {
   const double h = m->opt.timestep;
   const int n = m->nv;
   if (m->opt.integrator == mjINT_RK4) {
@@ -210,7 +215,7 @@ void projectedStep(const mjModel *m, mjData *d, Diagnostics &stats) {
         V previous = s;
         for (int j = 0; j < n; ++j)
           s[j] = d->qvel[j] = v[j] + dt * a[j];
-        rotationRates(m, previous, dt, s);
+        rotationRates(m, previous.data(), dt, s.data());
         d->time = t + dt;
       }
     }
@@ -236,6 +241,86 @@ void projectedStep(const mjModel *m, mjData *d, Diagnostics &stats) {
     d->time += h;
   }
 }
+void acceleratedForward(const mjModel *m, mjData *d,
+                        numi::MechanismSolver &solver, Diagnostics &stats,
+                        bool observe) {
+  if ((m->opt.enableflags & mjENBL_SLEEP) ||
+      m->opt.integrator == mjINT_IMPLICITFAST) {
+    mj_fwdPosition(m, d);
+  } else {
+    // A rigid, awake workbench only samples geometry poses. Its primal solve
+    // uses J and the row regularization directly, without a dual projection
+    // or an upstream solver-island layout.
+    d->flg_energypos = 0;
+    mj_kinematics(m, d);
+    mj_comPos(m, d);
+    if (m->ntendon)
+      mj_tendon(m, d);
+    mj_makeM(m, d);
+    mj_factorM(m, d);
+    mj_collision(m, d);
+    mj_makeConstraint(m, d);
+    if (m->nu)
+      mj_transmission(m, d);
+  }
+  mj_fwdVelocity(m, d);
+  mj_fwdActuation(m, d);
+  stats.contacts = d->ncon;
+  stats.rows = std::max(stats.rows, d->nefc);
+  if (!d->nefc)
+    mju_zero(d->qfrc_constraint, m->nv);
+  if (!solver.solve(d, observe, stats.normal)) {
+    V a = acceleration(m, d, stats);
+    std::copy(a.begin(), a.end(), d->qacc);
+    mj_mulM(m, d, d->qfrc_constraint, d->qacc);
+    for (int i = 0; i < m->nv; ++i)
+      d->qfrc_constraint[i] -= d->qfrc_smooth[i];
+  }
+}
+void acceleratedStep(const mjModel *m, mjData *d, numi::MechanismSolver &solver,
+                     Diagnostics &stats) {
+  acceleratedForward(m, d, solver, stats, false);
+  if (m->opt.integrator == mjINT_EULER) {
+    mj_Euler(m, d);
+    return;
+  }
+  if (m->opt.integrator == mjINT_IMPLICITFAST) {
+    mj_implicit(m, d);
+    return;
+  }
+  const int n = m->nv;
+  const double h = m->opt.timestep, time = d->time;
+  // Every ball joint adds one quaternion component per three velocities.
+  std::array<double, 128 + 128 / 3> q;
+  std::array<double, 128> v, rate, stage, sumV{}, sumA{};
+  std::copy_n(d->qpos, m->nq, q.data());
+  std::copy_n(d->qvel, n, v.data());
+  std::copy_n(d->qvel, n, rate.data());
+  for (int k = 0; k < 4; ++k) {
+    if (k)
+      acceleratedForward(m, d, solver, stats, false);
+    const double weight = k == 0 || k == 3 ? 1. / 6 : 1. / 3;
+    for (int i = 0; i < n; ++i) {
+      sumV[i] += weight * rate[i];
+      sumA[i] += weight * d->qacc[i];
+    }
+    if (k == 3)
+      break;
+    const double dt = k == 2 ? h : h / 2;
+    std::copy_n(q.data(), m->nq, d->qpos);
+    mj_integratePos(m, d->qpos, rate.data(), dt);
+    std::copy_n(rate.data(), n, stage.data());
+    for (int i = 0; i < n; ++i)
+      rate[i] = d->qvel[i] = v[i] + dt * d->qacc[i];
+    rotationRates(m, stage.data(), dt, rate.data());
+    d->time = time + dt;
+  }
+  std::copy_n(q.data(), m->nq, d->qpos);
+  mj_integratePos(m, d->qpos, sumV.data(), h);
+  for (int i = 0; i < n; ++i)
+    d->qvel[i] = v[i] + h * sumA[i];
+  d->time = time + h;
+}
 std::string label(const mjModel *m, mjtObj kind, int i) {
   const char *name = mj_id2name(m, kind, i);
   std::string value = name ? name : "";
@@ -244,8 +329,47 @@ std::string label(const mjModel *m, mjtObj kind, int i) {
       c = ' ';
   return value;
 }
+void writeInventory(std::ostream &out, const mjModel *m) {
+  out << std::setprecision(17) << "model\t" << m->nq << '\t' << m->nv << '\t'
+      << m->nu << '\t' << m->opt.timestep << "\n";
+  for (int i = 0; i < m->nbody; ++i)
+    out << "body\t" << i << '\t' << label(m, mjOBJ_BODY, i) << '\t'
+        << m->body_parentid[i] << '\t' << m->body_mass[i] << '\t'
+        << m->body_inertia[3 * i] << '\t' << m->body_inertia[3 * i + 1] << '\t'
+        << m->body_inertia[3 * i + 2] << "\n";
+  for (int i = 0; i < m->njnt; ++i)
+    out << "joint\t" << i << '\t' << label(m, mjOBJ_JOINT, i) << '\t'
+        << m->jnt_bodyid[i] << '\t' << m->jnt_type[i] << '\t'
+        << m->jnt_limited[i] + 0 << '\t' << m->jnt_range[2 * i] << '\t'
+        << m->jnt_range[2 * i + 1] << "\n";
+  for (int i = 0; i < m->nu; ++i)
+    out << "actuator\t" << i << '\t' << label(m, mjOBJ_ACTUATOR, i) << '\t'
+        << m->actuator_ctrllimited[i] + 0 << '\t'
+        << m->actuator_ctrlrange[2 * i] << '\t'
+        << m->actuator_ctrlrange[2 * i + 1] << "\n";
+  for (int i = 0; i < m->ngeom; ++i)
+    out << "geom\t" << i << '\t' << label(m, mjOBJ_GEOM, i) << '\t'
+        << m->geom_bodyid[i] << '\t' << m->geom_type[i] << '\t'
+        << m->geom_contype[i] << '\t' << m->geom_conaffinity[i] << '\t'
+        << m->geom_size[3 * i] << '\t' << m->geom_size[3 * i + 1] << '\t'
+        << m->geom_size[3 * i + 2] << '\t' << m->geom_rgba[4 * i] << '\t'
+        << m->geom_rgba[4 * i + 1] << '\t' << m->geom_rgba[4 * i + 2] << '\t'
+        << m->geom_rgba[4 * i + 3] << "\n";
+}
+void writeInventoryFile(const char *path, const mjModel *model) {
+  std::ofstream out;
+  out.exceptions(std::ios::badbit | std::ios::failbit);
+  out.open(path);
+  writeInventory(out, model);
+  out.close();
+}
 } // namespace
 int numiMechanism(int argc, const char *const *argv) {
+  const char *inventory = nullptr;
+  if (argc >= 5 && std::string_view(argv[argc - 2]) == "--inventory-out") {
+    inventory = argv[argc - 1];
+    argc -= 2;
+  }
   if (std::string(argv[1]) == "--compile-mechanism") {
     check(argc == 4, "--compile-mechanism SOURCE.xml OUTPUT.mjb");
     char error[2048] = {};
@@ -258,6 +382,8 @@ int numiMechanism(int argc, const char *const *argv) {
                  mj_deleteModel);
     check(bool(frozen), error);
     mj_saveModel(frozen.get(), argv[3], nullptr, 0);
+    if (inventory)
+      writeInventoryFile(inventory, frozen.get());
     check(std::filesystem::file_size(argv[3]) ==
               static_cast<size_t>(mj_sizeModel(frozen.get())),
           "Incomplete compiled model.");
@@ -269,35 +395,10 @@ int numiMechanism(int argc, const char *const *argv) {
   Model m(mj_loadModel(argv[2], nullptr), mj_deleteModel);
   check(bool(m), "Cannot open this compiled mechanism.");
   check(!m->nplugin, "External plugins are unsupported.");
+  if (inventory)
+    writeInventoryFile(inventory, m.get());
   if (std::string(argv[1]) == "--inspect-mechanism") {
-    std::cout << std::setprecision(17) << "model\t" << m->nq << '\t' << m->nv
-              << '\t' << m->nu << '\t' << m->opt.timestep << "\n";
-    for (int i = 0; i < m->nbody; ++i)
-      std::cout << "body\t" << i << '\t' << label(m.get(), mjOBJ_BODY, i)
-                << '\t' << m->body_parentid[i] << '\t' << m->body_mass[i]
-                << '\t' << m->body_inertia[3 * i] << '\t'
-                << m->body_inertia[3 * i + 1] << '\t'
-                << m->body_inertia[3 * i + 2] << "\n";
-    for (int i = 0; i < m->njnt; ++i)
-      std::cout << "joint\t" << i << '\t' << label(m.get(), mjOBJ_JOINT, i)
-                << '\t' << m->jnt_bodyid[i] << '\t' << m->jnt_type[i] << '\t'
-                << m->jnt_limited[i] + 0 << '\t' << m->jnt_range[2 * i] << '\t'
-                << m->jnt_range[2 * i + 1] << "\n";
-    for (int i = 0; i < m->nu; ++i)
-      std::cout << "actuator\t" << i << '\t'
-                << label(m.get(), mjOBJ_ACTUATOR, i) << '\t'
-                << m->actuator_ctrllimited[i] + 0 << '\t'
-                << m->actuator_ctrlrange[2 * i] << '\t'
-                << m->actuator_ctrlrange[2 * i + 1] << "\n";
-    for (int i = 0; i < m->ngeom; ++i)
-      std::cout << "geom\t" << i << '\t' << label(m.get(), mjOBJ_GEOM, i)
-                << '\t' << m->geom_bodyid[i] << '\t' << m->geom_type[i] << '\t'
-                << m->geom_contype[i] << '\t' << m->geom_conaffinity[i] << '\t'
-                << m->geom_size[3 * i] << '\t' << m->geom_size[3 * i + 1]
-                << '\t' << m->geom_size[3 * i + 2] << '\t'
-                << m->geom_rgba[4 * i] << '\t' << m->geom_rgba[4 * i + 1]
-                << '\t' << m->geom_rgba[4 * i + 2] << '\t'
-                << m->geom_rgba[4 * i + 3] << "\n";
+    writeInventory(std::cout, m.get());
     return 0;
   }
   check(argc == 9 || argc == 10 || argc == 11,
@@ -305,7 +406,8 @@ int numiMechanism(int argc, const char *const *argv) {
   const std::string backend = argv[4];
   const int steps = std::stoi(argv[5]), body = std::stoi(argv[7]);
   const double drive = std::stod(argv[6]), scale = std::stod(argv[8]);
-  const bool native = backend == "projected";
+  const bool current = backend == "projected";
+  const bool native = current || backend == "projected-v1";
   check(native || backend == "mujoco", "Choose projected or mujoco.");
   check(m->nv > 0 && m->nv <= 128 && steps >= 1 && steps <= 10000 &&
             body >= 0 && body < m->nbody && scale >= 0.05 && scale <= 20 &&
@@ -360,6 +462,7 @@ int numiMechanism(int argc, const char *const *argv) {
   mj_resetData(m.get(), d.get());
   if (m->nkey)
     mj_resetDataKeyframe(m.get(), d.get(), 0);
+  const bool stepOnly = std::string_view(argv[1]) == "--time-mechanism";
   std::ofstream out(argv[3]);
   out.exceptions(std::ios::badbit | std::ios::failbit);
   out << std::setprecision(17) << "time_s";
@@ -369,52 +472,71 @@ int numiMechanism(int argc, const char *const *argv) {
     out << ",v" << j;
   out << ",contact_normal_N,contacts\n";
   std::ofstream poses;
-  if (argc >= 10) {
+  if (argc >= 10 && std::string_view(argv[9]) != "-") {
     check(m->ngeom <= 1024, "Preview supports up to 1024 geoms.");
     poses.open(argv[9], std::ios::binary);
     poses.exceptions(std::ios::badbit | std::ios::failbit);
   }
   const int stride = std::max(1, (steps + 99) / 100);
   Diagnostics stats;
+  numi::MechanismSolver solver(m.get());
   double stepSeconds = 0;
+  const auto rolloutStart = std::chrono::steady_clock::now();
   for (int i = 0; i <= steps; ++i) {
-    if (native) {
-      acceleration(m.get(), d.get(), stats);
-    } else {
-      mj_forward(m.get(), d.get());
-      stats.normal = 0;
-      stats.contacts = d->ncon;
-      for (int c = 0; c < d->ncon; ++c) {
-        double f[6]{};
-        mj_contactForce(m.get(), d.get(), c, f);
-        stats.normal += f[0];
+    if (!stepOnly || i == steps) {
+      if (current)
+        acceleratedForward(m.get(), d.get(), solver, stats, true);
+      else if (native) {
+        acceleration(m.get(), d.get(), stats);
+      } else {
+        mj_forward(m.get(), d.get());
+        stats.normal = 0;
+        stats.contacts = d->ncon;
+        for (int c = 0; c < d->ncon; ++c) {
+          double f[6]{};
+          mj_contactForce(m.get(), d.get(), c, f);
+          stats.normal += f[0];
+        }
       }
-    }
-    if (poses.is_open() && (i % stride == 0 || i == steps)) {
-      float stamp = static_cast<float>(d->time);
-      poses.write(reinterpret_cast<const char *>(&stamp), sizeof(stamp));
-      for (int g = 0; g < m->ngeom; ++g) {
-        double quat[4];
-        mju_mat2Quat(quat, d->geom_xmat + 9 * g);
-        float pose[7];
-        for (int k = 0; k < 3; ++k)
-          pose[k] = d->geom_xpos[3 * g + k];
-        for (int k = 0; k < 4; ++k)
-          pose[3 + k] = quat[k];
-        poses.write(reinterpret_cast<const char *>(pose), sizeof(pose));
+      if (poses.is_open() && (i % stride == 0 || i == steps)) {
+        float stamp = static_cast<float>(d->time);
+        poses.write(reinterpret_cast<const char *>(&stamp), sizeof(stamp));
+        for (int g = 0; g < m->ngeom; ++g) {
+          double quat[4];
+          mju_mat2Quat(quat, d->geom_xmat + 9 * g);
+          float pose[7];
+          for (int k = 0; k < 3; ++k)
+            pose[k] = d->geom_xpos[3 * g + k];
+          for (int k = 0; k < 4; ++k)
+            pose[3 + k] = quat[k];
+          poses.write(reinterpret_cast<const char *>(pose), sizeof(pose));
+        }
       }
+      // Format a complete row without a locale lookup for each coordinate.
+      std::array<char, 16384> buffer;
+      char *cursor = buffer.data();
+      auto field = [&](double value) {
+        auto result = std::to_chars(cursor, buffer.data() + buffer.size() - 1,
+                                    value, std::chars_format::general, 17);
+        check(result.ec == std::errc{}, "CSV row exceeded its supported size.");
+        cursor = result.ptr;
+        *cursor++ = ',';
+      };
+      field(d->time);
+      for (int j = 0; j < m->nq; ++j) {
+        check(std::isfinite(d->qpos[j]), "Nonfinite position.");
+        field(d->qpos[j]);
+      }
+      for (int j = 0; j < m->nv; ++j) {
+        check(std::isfinite(d->qvel[j]) && std::abs(d->qvel[j]) < 1e7,
+              "Unstable velocity.");
+        field(d->qvel[j]);
+      }
+      field(stats.normal);
+      field(stats.contacts);
+      cursor[-1] = '\n';
+      out.write(buffer.data(), cursor - buffer.data());
     }
-    out << d->time;
-    for (int j = 0; j < m->nq; ++j) {
-      check(std::isfinite(d->qpos[j]), "Nonfinite position.");
-      out << ',' << d->qpos[j];
-    }
-    for (int j = 0; j < m->nv; ++j) {
-      check(std::isfinite(d->qvel[j]) && std::abs(d->qvel[j]) < 1e7,
-            "Unstable velocity.");
-      out << ',' << d->qvel[j];
-    }
-    out << ',' << stats.normal << ',' << stats.contacts << "\n";
     if (i == steps)
       break;
     for (int j = 0; j < m->nu; ++j) {
@@ -429,8 +551,10 @@ int numiMechanism(int argc, const char *const *argv) {
               : f;
     }
     auto start = std::chrono::steady_clock::now();
-    if (native)
-      projectedStep(m.get(), d.get(), stats);
+    if (current)
+      acceleratedStep(m.get(), d.get(), solver, stats);
+    else if (native)
+      legacyStep(m.get(), d.get(), stats);
     else
       mj_step(m.get(), d.get());
     stepSeconds +=
@@ -441,9 +565,13 @@ int numiMechanism(int argc, const char *const *argv) {
   }
   out.close();
   std::cout << backend << " steps=" << steps
-            << " step_ms=" << stepSeconds * 1000
-            << " max_constraint_rows=" << stats.rows
-            << " max_iterations=" << stats.iterations << "\n";
+            << " step_ms=" << stepSeconds * 1000 << " rollout_ms="
+            << std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - rolloutStart)
+                   .count()
+            << " max_constraint_rows=" << stats.rows << " max_iterations="
+            << std::max(stats.iterations, solver.iterations)
+            << " fallbacks=" << solver.fallbacks << "\n";
   return 0;
 }
 
@@ -452,7 +580,8 @@ int main(int argc, const char *const *argv) {
     check(
         argc >= 3 && (std::string(argv[1]) == "--compile-mechanism" ||
                       std::string(argv[1]) == "--inspect-mechanism" ||
-                      std::string(argv[1]) == "--run-mechanism"),
+                      std::string(argv[1]) == "--run-mechanism" ||
+                      std::string(argv[1]) == "--time-mechanism"),
         "Choose --compile-mechanism, --inspect-mechanism or --run-mechanism.");
     return numiMechanism(argc, argv);
   } catch (const std::exception &error) {

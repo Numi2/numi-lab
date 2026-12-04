@@ -10,6 +10,7 @@ struct MechanismRecord: Codable {
   var body = 0
   var massScale = 1.0
   var backend = "projected"
+  var solverRevision: Int?
   var referenceTrace: String?
   var poses: Data?
   var trace = ""
@@ -31,8 +32,10 @@ struct MechanismRecord: Codable {
     defer { try? file.close() }
     process.standardError = file
     process.standardOutput = file
+    let finished = DispatchSemaphore(value: 0)
+    process.terminationHandler = { _ in finished.signal() }
     try process.run()
-    process.waitUntilExit()
+    finished.wait()
     let text = try String(contentsOf: path, encoding: .utf8)
     guard process.terminationStatus == 0 else {
       throw NetworkError(
@@ -43,14 +46,21 @@ struct MechanismRecord: Codable {
   static func load(_ xml: URL) throws -> Self {
     try scratch { dir in
       let model = dir.appending(path: "model.mjb")
-      try helper(["--compile-mechanism", xml.path, model.path], dir)
-      let info = try helper(["--inspect-mechanism", model.path], dir)
+      let inventory = dir.appending(path: "inventory.tsv")
+      try helper(
+        ["--compile-mechanism", xml.path, model.path, "--inventory-out", inventory.path], dir)
+      let info = try String(contentsOf: inventory, encoding: .utf8)
       guard let size = try model.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 48 << 20
       else { throw NetworkError("Embedded model exceeds 48 MiB.") }
-      return Self(name: xml.lastPathComponent, packed: try Data(contentsOf: model), inventory: info)
+      return Self(
+        name: xml.lastPathComponent, packed: try Data(contentsOf: model), inventory: info,
+        solverRevision: 2)
     }
   }
-  mutating func run() throws {
+  mutating func run(recordPoses: Bool = true) throws {
+    guard solverRevision == nil || solverRevision == 2 else {
+      throw NetworkError("Unknown mechanism solver revision.")
+    }
     guard packed.count <= 48 << 20, ["projected", "mujoco"].contains(backend),
       (1...10000).contains(steps), abs(drive) <= 1, massScale >= 0.05, massScale <= 20
     else { throw NetworkError("Invalid mechanism run settings.") }
@@ -58,13 +68,13 @@ struct MechanismRecord: Codable {
       let model = dir.appending(path: "model.mjb")
       let file = dir.appending(path: "trace.csv")
       try packed.write(to: model)
-      let actual = try Self.helper(["--inspect-mechanism", model.path], dir)
-      guard actual == inventory else {
-        throw NetworkError("The embedded body and joint inventory changed.")
-      }
+      let index = dir.appending(path: "inventory.tsv")
+      let poseFile = dir.appending(path: "poses")
+      let executableBackend =
+        backend == "projected" && solverRevision == nil ? "projected-v1" : backend
       var args = [
-        "--run-mechanism", model.path, file.path, backend, String(steps), String(drive),
-        String(body), String(massScale), dir.appending(path: "poses").path,
+        "--run-mechanism", model.path, file.path, executableBackend, String(steps), String(drive),
+        String(body), String(massScale), recordPoses ? poseFile.path : "-",
       ]
       if let edits = rangeEdits, !edits.isEmpty {
         guard edits.utf8.count <= 16384 else { throw NetworkError("Too many mechanism edits.") }
@@ -72,10 +82,14 @@ struct MechanismRecord: Codable {
         try edits.write(to: url, atomically: true, encoding: .utf8)
         args.append(url.path)
       }
+      args += ["--inventory-out", index.path]
       let message = try Self.helper(args, dir)
+      guard try String(contentsOf: index, encoding: .utf8) == inventory else {
+        throw NetworkError("The embedded body and joint inventory changed.")
+      }
       return (
         try String(contentsOf: file, encoding: .utf8), message,
-        try Data(contentsOf: dir.appending(path: "poses"))
+        recordPoses ? try Data(contentsOf: poseFile) : nil
       )
     }
     trace = output.0
@@ -89,7 +103,7 @@ struct MechanismRecord: Codable {
     }
     var reference = self
     reference.backend = "mujoco"
-    try reference.run()
+    try reference.run(recordPoses: false)
     referenceTrace = reference.trace
   }
   func verify() throws {
@@ -117,6 +131,7 @@ struct MechanismRecord: Codable {
     }
   }
   private static func match(_ trace: String, _ reproduced: String) throws {
+    if trace.utf8.elementsEqual(reproduced.utf8) { return }
     let a = trace.split(separator: "\n")
     let b = reproduced.split(separator: "\n")
     guard a.count == b.count, a.first == b.first else {
@@ -172,7 +187,15 @@ struct BenchProject: Codable {
   static func example() -> Self { Self(lift: .example()) }
   mutating func run() throws {
     try check()
-    if lift != nil { try lift!.run() } else { try mechanism!.run() }
+    if lift != nil {
+      try lift!.run()
+    } else {
+      guard mechanism!.solverRevision == nil || mechanism!.solverRevision == 2 else {
+        throw NetworkError("Unknown mechanism solver revision.")
+      }
+      mechanism!.solverRevision = 2
+      try mechanism!.run()
+    }
   }
   func check() throws {
     guard version == 1, (lift == nil) != (mechanism == nil) else {

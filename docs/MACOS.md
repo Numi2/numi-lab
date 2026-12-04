@@ -387,10 +387,18 @@ Start Here offers a motor-driven lift and a recorded elevator run. Import sensor
 
 Choose **Inspect a mechanism** to compile an MJCF file with its assets, inspect its bodies, joints, actuators and collision geometry, and run a controlled motion. The workbench can change a moving body's mass and principal inertias together, control amplitude, actuator ranges and hinge/slide limits. It plots a selected state or total normal contact force, displays sampled geometry poses and can overlay a MuJoCo reference. Primitive geometry uses the compiled dimensions. Complex mesh previews currently use a marker. A saved study embeds the compiled model and recorded results.
 
-The mechanical workbench uses MuJoCo 4.1.0 for compilation, model assembly and collision geometry. Its Numi CPU solver factors the generalized inertia, projects equality and unilateral constraints, and integrates the state. It supports rigid, stateless drives, pyramidal friction, and Euler, RK4 and implicitfast stepping within its documented size limits of 128 velocities and 512 active rows. Unsupported cases return an error. The **MuJoCo reference** runs the packaged upstream stepper. The existing Panda and UR5e task workflows retain their specialized backends.
+The mechanical workbench uses MuJoCo 4.1.0 for compilation, model assembly and collision geometry. Its Numi CPU solver identifies the active contact and friction bounds, solves the resulting system, and checks every bound before accepting the forces. It reuses the assembled inertia factor for unconstrained and single-row problems. Euler and implicitfast advance the solved forces through MuJoCo’s integrators. RK4 uses the workbench stage integrator. It supports rigid, stateless drives, pyramidal friction, and Euler, RK4 and implicitfast stepping within its documented size limits of 128 velocities and 512 active rows. Unsupported cases return an error. The **MuJoCo reference** runs the packaged upstream stepper. The existing Panda and UR5e task workflows retain their specialized backends.
 
 To reproduce the ten-model comparison and an additional closed-loop linkage, run the following from the repository root. The script verifies original file hashes, compiled topology and parameters, compares against a separate load of each original in MuJoCo, exercises model edits and checks replay. Timings sum 100 simulation steps and exclude import, plotting and CSV output.
 
 ~~~sh
 uv run --with mujoco==4.1.0 python examples/mechanisms/qualify.py "/Applications/Numi Lab.app" /tmp/numi-models /tmp/numi-results
+~~~
+
+Build 27 uses the active-set solver for newly imported mechanisms and fresh runs. **Replay saved results** and the verification command honor the solver revision stored with the recording. Build 26 files retain their original numerical path on replay. Running one again and saving the result records the new solver revision.
+
+For comparative timings use the bundled helper with `--run-mechanism MODEL.mjb TRACE.csv projected 100 .08 0 1`. Substitute `mujoco` for the reference. Both report time inside the steps and time for the complete recorded rollout. Use `--time-mechanism` with the same arguments to step without intermediate observations and write the final state. The external-model benchmark alternates both backends on the same compiled models.
+
+~~~sh
+python3 examples/mechanisms/benchmark.py "/Applications/Numi Lab.app" /tmp/numi-results /tmp/numi-timing.json --blocks 31
 ~~~

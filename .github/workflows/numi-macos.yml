@@ -40,6 +40,7 @@ jobs:
         run: |
           build/bin/metalrobo_numi_window_check
           python3 tests/numi_mac_network_test.py build/bin/metalrobo_task_rollout
+          python3 tests/numi_mechanism_solver_test.py build/bin/metalrobo_mechanism
           python3 tests/numi_mac_lift_test.py build/bin/metalrobo_task_rollout
           python3 tests/numi_mac_study_test.py build/bin/metalrobo_task_rollout
           python3 tests/numi_mac_workbench19_test.py build/bin/metalrobo_task_rollout

@@ -1,0 +1,172 @@
+// Numerical solver for rigid, pyramid-cone workbench models.
+// Each row force is the projection of (reference - J*a)/R onto its force
+// bounds.
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <mujoco/mujoco.h>
+#include <stdexcept>
+#include <vector>
+
+namespace numi {
+class MechanismSolver {
+  using Vec = std::vector<double>;
+  enum Region : unsigned char { zero, elastic, lower, upper };
+  static constexpr int maxRows = 512;
+  const mjModel *m;
+  int n;
+  Vec mass, hessian, rhs, denseRows, response;
+  std::array<Region, maxRows> region{};
+  std::array<double, maxRows> forces{};
+  int previousRows = -1;
+  bool sparse;
+
+  static double dot(const double *x, const double *y, int size) {
+    double sum = 0;
+    for (int i = 0; i < size; ++i)
+      sum += x[i] * y[i];
+    return sum;
+  }
+  const double *rows(const mjData *d) {
+    if (!sparse)
+      return d->efc_J;
+    denseRows.assign(d->nefc * n, 0);
+    for (int i = 0; i < d->nefc; ++i)
+      for (int j = d->efc_J_rowadr[i];
+           j < d->efc_J_rowadr[i] + d->efc_J_rownnz[i]; ++j)
+        denseRows[i * n + d->efc_J_colind[j]] = d->efc_J[j];
+    return denseRows.data();
+  }
+  Region classify(const mjData *d, int i, double raw) const {
+    switch (d->efc_type[i]) {
+    case mjCNSTR_EQUALITY:
+      return elastic;
+    case mjCNSTR_FRICTION_DOF:
+    case mjCNSTR_FRICTION_TENDON:
+      if (raw < -d->efc_frictionloss[i])
+        return lower;
+      if (raw > d->efc_frictionloss[i])
+        return upper;
+      return elastic;
+    default:
+      return raw > 0 ? elastic : zero;
+    }
+  }
+  double force(const mjData *d, int i, Region r, double raw) const {
+    switch (r) {
+    case lower:
+      return -d->efc_frictionloss[i];
+    case upper:
+      return d->efc_frictionloss[i];
+    case elastic:
+      return raw;
+    default:
+      return 0;
+    }
+  }
+
+public:
+  int iterations = 0, fallbacks = 0;
+  explicit MechanismSolver(const mjModel *model)
+      : m(model), n(model->nv), mass(n * n), hessian(n * n), rhs(n),
+        response(n), sparse(mj_isSparse(model)) {}
+  // Returns false when active faces cycle. The caller retains the general row
+  // solver.
+  bool solve(mjData *d, bool observe, double &normal) {
+    const int count = d->nefc;
+    if (count > maxRows)
+      throw std::runtime_error(
+          "Projected solver supports up to 512 active constraint rows.");
+    mj_fwdAcceleration(m, d);
+    std::copy_n(d->qacc_smooth, n, d->qacc);
+    normal = 0;
+    if (!count) {
+      previousRows = 0;
+      return true;
+    }
+    const double *J = rows(d);
+    for (int i = 0; i < count; ++i) {
+      if (d->efc_type[i] == mjCNSTR_CONTACT_ELLIPTIC)
+        throw std::runtime_error(
+            "Elliptic friction requires the MuJoCo reference solver.");
+    }
+    if (count == 1) {
+      mj_solveM(m, d, response.data(), J, 1);
+      double raw = (d->efc_aref[0] - dot(J, d->qacc, n)) /
+                   (d->efc_R[0] + dot(J, response.data(), n));
+      forces[0] = force(d, 0, classify(d, 0, raw), raw);
+      for (int j = 0; j < n; ++j)
+        d->qacc[j] += response[j] * forces[0];
+      iterations = std::max(iterations, 1);
+    } else {
+      if (previousRows != count) {
+        for (int i = 0; i < count; ++i)
+          region[i] = classify(d, i,
+                               (d->efc_aref[i] - dot(J + i * n, d->qacc, n)) *
+                                   d->efc_D[i]);
+      }
+      mj_fullM(m, d, mass.data());
+      bool converged = false;
+      for (int iter = 1; iter <= 12; ++iter) {
+        std::copy(mass.begin(), mass.end(), hessian.begin());
+        std::copy_n(d->qfrc_smooth, n, rhs.data());
+        for (int i = 0; i < count; ++i) {
+          const auto r = region[i];
+          if (r == zero)
+            continue;
+          const double *row = J + n * i;
+          const double gain = d->efc_D[i];
+          const double load = force(d, i, r, gain * d->efc_aref[i]);
+          for (int j = 0; j < n; ++j) {
+            double value = row[j];
+            if (!value)
+              continue;
+            rhs[j] += value * load;
+            if (r == elastic) {
+              double scale = value * gain;
+              for (int k = 0; k <= j; ++k)
+                hessian[j * n + k] += scale * row[k];
+            }
+          }
+        }
+        if (mju_cholFactor(hessian.data(), n, 0) != n)
+          break;
+        mju_cholSolve(d->qacc, hessian.data(), rhs.data(), n);
+        converged = true;
+        for (int i = 0; i < count; ++i) {
+          double raw =
+              (d->efc_aref[i] - dot(J + i * n, d->qacc, n)) * d->efc_D[i];
+          Region next = classify(d, i, raw);
+          converged &= next == region[i];
+          region[i] = next;
+          forces[i] = force(d, i, next, raw);
+        }
+        iterations = std::max(iterations, iter);
+        if (converged)
+          break;
+      }
+      if (!converged) {
+        previousRows = -1;
+        ++fallbacks;
+        return false;
+      }
+    }
+    previousRows = count;
+    if (observe)
+      for (int c = 0; c < d->ncon; ++c) {
+        const auto &contact = d->contact[c];
+        if (contact.efc_address < 0)
+          continue;
+        int width = contact.dim == 1 ? 1 : 2 * (contact.dim - 1);
+        for (int i = 0; i < width; ++i)
+          normal += forces[contact.efc_address + i];
+      }
+    // The public velocity integrators consume both generalized constraint
+    // forces and accelerations. Preserve both representations of this solution.
+    if (!observe && m->opt.integrator != mjINT_RK4)
+      mj_mulJacTVec(m, d, d->qfrc_constraint, forces.data());
+    return true;
+  }
+};
+} // namespace numi

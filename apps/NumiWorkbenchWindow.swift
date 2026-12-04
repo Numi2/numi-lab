@@ -76,7 +76,12 @@ private struct BenchView: View {
       }
     } else if let mech = doc.mechanism {
       for (source, text) in [
-        (mech.backend, mech.trace), ("MuJoCo reference", mech.referenceTrace ?? ""),
+        (
+          mech.backend == "mujoco"
+            ? "MuJoCo"
+            : (mech.solverRevision == nil ? "Numi projected (build 26)" : "Numi active-set"),
+          mech.trace
+        ), ("MuJoCo reference", mech.referenceTrace ?? ""),
       ] {
         let lines = text.split(separator: "\n").dropFirst()
         for (i, l) in lines.enumerated()
@@ -92,9 +97,12 @@ private struct BenchView: View {
     }
     signalPoints = pts
   }
-  private func execute(_ action: @escaping @Sendable (BenchProject) throws -> BenchProject) {
+  private func execute(
+    _ proposed: BenchProject? = nil,
+    _ action: @escaping @Sendable (BenchProject) throws -> BenchProject
+  ) {
     busy = true
-    let input = doc
+    let input = proposed ?? doc
     Task {
       do {
         doc = try await Task.detached(priority: .userInitiated) { try action(input) }.value
@@ -129,8 +137,7 @@ private struct BenchView: View {
       mech.steps = durationSteps
       saved.mechanism = mech
     }
-    doc = saved
-    execute { input in
+    execute(saved) { input in
       var d = input
       if fitting { try d.lift!.fit() } else { try d.run() }
       return d
@@ -396,7 +403,7 @@ private struct BenchView: View {
           }
           HStack {
             Picker("Solver", selection: $backend) {
-              Text("Numi projected").tag("projected")
+              Text("Numi active-set").tag("projected")
               Text("MuJoCo reference").tag("mujoco")
             }
             Stepper("\(durationSteps) steps", value: $durationSteps, in: 10...2000, step: 10)
