@@ -54,13 +54,7 @@ jobs:
           tests/numi_mac_mjcf_test.sh build/bin/metalrobo_numi_window_catalog_compile
           ctest --test-dir build --output-on-failure
       - name: Exercise contact work budgets on Metal-capable runners
-        run: |
-          if swift -e 'import Metal; import Darwin; exit(MTLCreateSystemDefaultDevice() == nil ? 1 : 0)'; then
-            cmake --build build --parallel 2 --target metalrobo_metal_world_contact_probe metalrobo_metal_discrete_elastic_rod_probe metalrobo_metal_unified_quality_probe
-            for probe in world_contact discrete_elastic_rod unified_quality; do
-              "build/bin/metalrobo_metal_${probe}_probe"
-            done
-          fi
+        run: bash tests/numi_ci_metal_probes.sh build
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
