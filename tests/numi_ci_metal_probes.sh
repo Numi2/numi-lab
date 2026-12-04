@@ -27,8 +27,11 @@ for target in "${targets[@]}"; do
     *[Vv]irtual*) ;;
     *) exit 1 ;;
   esac
-  diagnostic=$(sed -n 's/.*reason="\(.*pipeline: Compilation failed\)".*/\1/p' "$current")
-  [[ -n "$diagnostic" ]] || exit 1
+  diagnostic=$(sed -n 's/.*reason="\([^"]*\)".*/\1/p' "$current")
+  case "$diagnostic" in
+    *"failed to create "*"pipeline:"*|*"failed to create "*"pipelines:"*) ;;
+    *) exit 1 ;;
+  esac
   if [[ ! -d "$baseline_source" ]]; then
     git fetch --depth=1 origin "$released"
     git worktree add --detach "$baseline_source" "$released"
