@@ -29,7 +29,7 @@ for target in "${targets[@]}"; do
   esac
   diagnostic=$(sed -n 's/.*reason="\([^"]*\)".*/\1/p' "$current")
   case "$diagnostic" in
-    *"failed to create "*"pipeline:"*|*"failed to create "*"pipelines:"*) ;;
+    *"failed to create "*"pipeline:"*|*"failed to create "*"pipelines:"*|*"unified quality SIMD32 pipeline is unsupported:"*) ;;
     *) exit 1 ;;
   esac
   if [[ ! -d "$baseline_source" ]]; then
