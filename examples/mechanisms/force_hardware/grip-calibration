@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+tools=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+python_bin=${NUMI_GRIP_PYTHON:-python3}
+cli="$tools/../../MacOS/metalrobo_task_rollout"
+usage() {
+    cat <<'USAGE'
+Numi Lab gripper calibration
+  fit ARCHIVE PROFILE
+  evaluate ARCHIVE PROFILE
+  estimate PROFILE FRAMES.csv FORCE.csv [--view raw|display]
+  benchmark OUTPUT_DIR [--object-held-out] [--digit-estimates DIR] [scoring options]
+  encoder LOG.csv MANIFEST OUTPUT_DIR --mm-per-housing-width SCALE [scoring options]
+Provide Python 3.11 or newer with numpy and pillow. Native comparisons use mujoco 4.1.0.
+USAGE
+}
+command=${1:-help}
+case "$command" in
+    help|-h|--help) usage; exit 0 ;;
+    fit|evaluate|estimate) shift; exec "$python_bin" -B "$tools/force_hardware/digit_force.py" "$command" "$@" ;;
+    benchmark)
+        shift
+        [ "$#" -ge 1 ] || { usage >&2; exit 2; }
+        output=$1; shift
+        exec "$python_bin" -B "$tools/force_hardware/aurova_closure.py" "$tools/force_profiles/aurova-closure" "$cli" "$output" "$@" ;;
+    encoder)
+        shift
+        [ "$#" -ge 3 ] || { usage >&2; exit 2; }
+        log=$1; manifest=$2; output=$3; shift 3
+        exec "$python_bin" -B "$tools/force_hardware/encoder_grasp.py" "$log" "$manifest" "$cli" "$output" "$@" ;;
+    *) usage >&2; exit 2 ;;
+esac

@@ -164,6 +164,8 @@ python force_hardware/digit_force.py evaluate "$SOURCE/force_digit_dataset.zip" 
 python force_hardware/digit_force.py estimate "$OUT/digit-profile.json" frames.csv "$OUT/digit-force.csv"
 ~~~
 
+The Mac app includes this workflow in `Contents/Resources/GripperCalibration`. Run its `grip-calibration --help` for the installed commands. Set `NUMI_GRIP_PYTHON` to the Python interpreter containing the dependencies. The installed `benchmark` command uses the app's own solver and bundled reference recordings. Open the resulting `.numibench` file in Numi Lab to inspect the replay.
+
 On images extracted from video, pass `--view display` to `estimate`. To run a sensor-assisted grasp, supply the resulting CSV to `encoder_grasp.py --digit-estimates FILE`, or supply a folder with one `OBJECT_ID.csv` per recording to `aurova_closure.py --digit-estimates FOLDER`. Use the same elapsed clock for the images and jaw signal and capture 250 ms with the jaws open. The motor drives initial loading. As load approaches stall, the calibrated fingertip reading limits the inferred squeeze. An independent load-cell channel scores the result. The green toy reached 7.364 N against 7.352 N on the published recording. Its 10–90% loading-rate error was 4.32%.
 
 ### Commission the 2F-140 drive on a recorded setup

@@ -48,6 +48,18 @@ install(FILES "${numi_mac_examples}/Measured lift.numibench" "${numi_mac_example
               "${numi_mac_examples}/Mounted Panda.numieffort" "${numi_mac_examples}/Panda-data-notice.txt"
         DESTINATION "${numi_mac_contents}/Resources/Examples" COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
 
+# Install the recorded 2F-140 workflow beside the solver it invokes.
+set(numi_grip_tools "${CMAKE_CURRENT_SOURCE_DIR}/examples/mechanisms/force_hardware")
+set(numi_grip_resources "${numi_mac_contents}/Resources/GripperCalibration")
+install(PROGRAMS "${numi_grip_tools}/grip-calibration" DESTINATION "${numi_grip_resources}"
+        COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
+foreach(module digit_force digit_response aurova_closure encoder_grasp jaw_fixture replay_aperture)
+    install(FILES "${numi_grip_tools}/${module}.py" DESTINATION "${numi_grip_resources}/force_hardware"
+            COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
+endforeach()
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/examples/mechanisms/force_profiles/aurova-closure"
+        DESTINATION "${numi_grip_resources}/force_profiles" COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
+
 add_custom_target(numi_lab_macos_pipeline_inputs DEPENDS
         metalrobo_numi_mac_bake_pipelines "${METALROBO_METALLIB}" "${numi_mac_pipeline_script}")
 
