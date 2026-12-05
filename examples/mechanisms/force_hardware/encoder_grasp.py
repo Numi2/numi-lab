@@ -11,17 +11,9 @@ from jaw_fixture import oracle, replay
 from replay_aperture import read_samples
 
 
-def score(
-    log, manifest, cli, out, mm_per_housing_width, max_bracketed_rate_error_pct=None
-):
+def encoder_motion(t, width, mm_per_housing_width):
     if not np.isfinite(mm_per_housing_width) or mm_per_housing_width <= 0:
         raise ValueError("The independently measured housing scale must be positive")
-    if max_bracketed_rate_error_pct is not None and (
-        not np.isfinite(max_bracketed_rate_error_pct)
-        or max_bracketed_rate_error_pct <= 0
-    ):
-        raise ValueError("Rate tolerance must be positive and finite")
-    t, width, force = read_samples(log)
     if not 0.25 < t[-1] <= 100 or len(t[t <= 0.25]) < 10:
         raise ValueError(
             "Include 0.25 s at the open position and one grasp within 100 s"
@@ -35,9 +27,33 @@ def score(
         raise ValueError(
             "The jaws moved through the closing threshold during the open reference"
         )
-    # The effective motor calibration is fitted on the published camera trials.
+    return grid, closure
+
+
+def sample_signature(time, width, force):
+    """Identify the same parsed samples across file renames, CSV formatting or clock origins."""
+    channels = np.column_stack((time, width, force)).round(9).astype("<f8")
+    channels[channels == 0] = 0.0
+    return hashlib.sha256(channels.tobytes()).hexdigest()
+
+
+def score(
+    log, manifest, cli, out, mm_per_housing_width, max_bracketed_rate_error_pct=None
+):
+    if max_bracketed_rate_error_pct is not None and (
+        not np.isfinite(max_bracketed_rate_error_pct)
+        or max_bracketed_rate_error_pct <= 0
+    ):
+        raise ValueError("Rate tolerance must be positive and finite")
+    t, width, force = read_samples(log)
+    grid, closure = encoder_motion(t, width, mm_per_housing_width)
+    source = json.loads(manifest.read_text())
+    calibration = source.get("effortCalibration")
+    signature = sample_signature(t, width, force)
+    if calibration and calibration["mmPerHousingWidth"] != mm_per_housing_width:
+        raise ValueError("Use the same housing scale as the fitted effort calibration")
     # A new object's force cannot enter this predictor, its opening or its scale.
-    model = json.loads(manifest.read_text())["profile"]
+    model = source["profile"]
     effort = infer_effort(closure, model)
     native, trace = replay(cli, out, FIXTURE, effort, actuator="squeeze", unit="N")
     independent = oracle(FIXTURE, effort)
@@ -87,9 +103,20 @@ def score(
         "oracleMaxN": oracle_error,
         "nativeTraceSHA256": trace,
     }
+    if calibration:
+        result["captureRole"] = (
+            "calibration replay"
+            if signature in calibration["calibrationSampleSHA256s"]
+            else "separate capture"
+        )
     if max_bracketed_rate_error_pct is not None:
         result["sampledRateCheck"] = check_sampled_rate(
             measured_rise, predicted_rise, max_bracketed_rate_error_pct
+        )
+    if calibration and max_bracketed_rate_error_pct is not None:
+        result["separateCaptureRateTargetPassed"] = (
+            result["captureRole"] == "separate capture"
+            and result["sampledRateCheck"]["status"] == "pass"
         )
     (out / "scores.json").write_text(json.dumps(result, indent=2, allow_nan=False))
     return result
@@ -111,6 +138,13 @@ if __name__ == "__main__":
         help="Require the loading-rate error to stay below this tolerance anywhere inside the measured crossing intervals",
     )
     result = score(**vars(p.parse_args()))
+    if (
+        "sampledRateCheck" in result
+        and result.get("captureRole") == "calibration replay"
+    ):
+        raise SystemExit(
+            "Calibration replay. Supply a separate recording to qualify the fitted profile."
+        )
     if "sampledRateCheck" in result and result["sampledRateCheck"]["status"] != "pass":
         raise SystemExit(
             "Sample-bracketed loading-rate target missed or unresolved. See scores.json."

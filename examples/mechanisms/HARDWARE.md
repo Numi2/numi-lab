@@ -150,6 +150,20 @@ python force_hardware/encoder_grasp.py "$CAPTURE" force_profiles/aurova-closure/
 
 For a strict loading-rate check, append `--max-bracketed-rate-error-pct 1`. The report varies the two measured threshold-crossing times within their acquisition intervals while holding measured amplitude fixed. It reports the smallest and largest resulting error. Passing requires the entire range to fall below the requested limit. A range that straddles the limit is unresolved and the command returns a failure status. This checks timing resolution only. Load-cell calibration, force bandwidth and clock alignment require separate instrument evidence.
 
+### Commission the 2F-140 drive on a recorded setup
+
+Fit the motor's effort ceiling and loading slew from one or more synchronized encoder and independent load-cell captures at known, repeatable gripper settings. Keep the mechanical contact fixture and jaw-stall detector fixed. Each recording contributes its peak and 10–90% loading rate with equal weight in relative terms. Fit with SciPy, save the result, then apply that profile to a separate capture with the same physical jaw scale.
+
+~~~sh
+python force_hardware/calibrate_grip_effort.py force_profiles/aurova-closure/manifest.json "$OUT/drive-profile.json" "$CALIBRATION_LOG" --mm-per-housing-width "$MM_PER_HOUSING_WIDTH"
+python force_hardware/encoder_grasp.py "$SEPARATE_LOG" "$OUT/drive-profile.json" "$CLI" "$OUT/grip-check" --mm-per-housing-width "$MM_PER_HOUSING_WIDTH" --max-bracketed-rate-error-pct 1
+~~~
+
+The profile records the base-model hash, both gain ratios, a digest of each capture's parsed samples and the fitting error for each input. A calibration replay remains available for inspection. Scoring those same samples with a strict target returns a failure status. A different digest alone cannot establish that a recording came from a different physical trial. Preserve the grip settings, instrument timestamps, original files and trial identifiers with the profile.
+
+On the ten AUROVA demonstrations, individually identifying the ceiling and slew from each measured force trace reproduces that trace's peak and mean loading rate. The gains vary across grasps and are unavailable in the original camera data. Object-excluded testing is necessary to establish accuracy for unknown settings.
+
+
 ### Independent compression-machine recording
 
 The CTU workbook records both crosshead positions and two load cells on one clock. For the RP1725 specimen, fit the first loading stroke at 10 and 50 mm/s, then predict the separate 30 mm/s acquisition using its crosshead travel. Each force channel is zeroed against its initial preload. The scoring reference is their mean. This fixture describes loading of the foam between two 59 mm square plates. [Raw workbook](https://osf.io/download/crujp/) · [Instrument and geometry](https://osf.io/download/g6pjf/)
