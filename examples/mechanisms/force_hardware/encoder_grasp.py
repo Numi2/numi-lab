@@ -1,0 +1,99 @@
+"""Score a synchronized 2F-140 encoder/load-cell grasp with frozen calibration."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+from aurova_closure import FIXTURE, infer_effort, rise
+from jaw_fixture import oracle, replay
+from replay_aperture import read_samples
+
+
+def score(log, manifest, cli, out, mm_per_housing_width):
+    if not np.isfinite(mm_per_housing_width) or mm_per_housing_width <= 0:
+        raise ValueError("The independently measured housing scale must be positive")
+    t, width, force = read_samples(log)
+    if not 0.25 < t[-1] <= 100 or len(t[t <= 0.25]) < 10:
+        raise ValueError(
+            "Include 0.25 s at the open position and one grasp within 100 s"
+        )
+    grid = np.arange(int(np.floor(t[-1] * 100 + 1e-8)) + 1) * 0.01
+    # Use the latest measured encoder sample (no future-width interpolation).
+    ix = (np.searchsorted(t, grid + 1e-9, side="right") - 1).clip(0, len(t) - 1)
+    opening = np.median(width[t <= 0.25])
+    closure = (opening - width[ix]) / mm_per_housing_width
+    if np.ptp(closure[grid <= 0.25]) >= 0.022:
+        raise ValueError(
+            "The jaws moved through the closing threshold during the open reference"
+        )
+    # The effective motor calibration is fitted on the published camera trials.
+    # A new object's force cannot enter this predictor, its opening or its scale.
+    model = json.loads(manifest.read_text())["profile"]
+    effort = infer_effort(closure, model)
+    native, trace = replay(cli, out, FIXTURE, effort, actuator="squeeze", unit="N")
+    independent = oracle(FIXTURE, effort)
+    oracle_error = float(np.max(np.abs(native - independent)))
+    if not np.isfinite(oracle_error) or oracle_error >= 1e-5:
+        raise ValueError("Native solver and MuJoCo disagree")
+    annotated, _ = replay(
+        cli,
+        out / "Measured contact",
+        FIXTURE,
+        effort,
+        np.interp(grid, t, force),
+        actuator="squeeze",
+        unit="N",
+    )
+    if not np.array_equal(native, annotated):
+        raise ValueError("The load-cell observation changed the simulated force")
+    # Compare the entire acquisition interval covered by both integrations.
+    valid = t <= grid[-1] + 1e-8
+    measured_rise = rise(t[valid], force[valid])
+    predicted_rise = rise(grid, native)
+    peak = float(np.max(force[valid]))
+    estimated = float(np.max(native))
+    rate_error = None
+    if measured_rise and predicted_rise and measured_rise["meanLoadingRateNPerS"] > 0:
+        rate_error = 100 * abs(
+            predicted_rise["meanLoadingRateNPerS"]
+            / measured_rise["meanLoadingRateNPerS"]
+            - 1
+        )
+    result = {
+        "sourceSHA256": hashlib.sha256(log.read_bytes()).hexdigest(),
+        "profileManifestSHA256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
+        "mmPerHousingWidth": mm_per_housing_width,
+        "measuredSamples": int(valid.sum()),
+        "simulatedSamples": len(grid),
+        "maxAcquisitionIntervalS": float(np.max(np.diff(t))),
+        "measuredRise": measured_rise,
+        "predictedRise": predicted_rise,
+        "loadingRateErrorPct": rate_error,
+        "measuredPeakN": peak,
+        "predictedPeakN": estimated,
+        "peakErrorPct": 100 * abs(estimated / peak - 1) if peak > 0 else None,
+        "rmsN": float(
+            np.mean((np.interp(t[valid], grid, native) - force[valid]) ** 2) ** 0.5
+        ),
+        "oracleMaxN": oracle_error,
+        "nativeTraceSHA256": trace,
+    }
+    (out / "scores.json").write_text(json.dumps(result, indent=2, allow_nan=False))
+    return result
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    for field in ("log", "manifest", "cli", "out"):
+        p.add_argument(field, type=Path)
+    p.add_argument(
+        "--mm-per-housing-width",
+        type=float,
+        required=True,
+        help="Physical millimeters per projected housing width from an independent jaw-scale calibration",
+    )
+    result = score(**vars(p.parse_args()))
+    if result["loadingRateErrorPct"] is None:
+        raise SystemExit("No scorable loading event. See scores.json.")

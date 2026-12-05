@@ -6,17 +6,12 @@ import json
 from pathlib import Path
 
 import numpy as np
-from jaw_fixture import oracle, replay
+from jaw_fixture import effort_fixture, oracle, replay
 
 # This reduced fixture transmits inferred squeeze effort into a unilateral contact.
 # Its controls contain no fingertip readings. Optical housing travel is normalized
 # independently in each camera view and has no calibrated conversion to millimeters.
-FIXTURE = """<mujoco model="UR5e 2F-140 optical grip - estimated motor effort">
-<option gravity="0 0 0" timestep=".01"/><default><geom condim="1" solref=".02 1" solimp=".98 .98 .001"/></default>
-<worldbody><geom name="plate" type="plane" size=".1 .1 .01"/>
-<body name="jaw" pos="0 0 .01"><joint name="slide" type="slide" axis="0 0 -1" damping="5"/>
-<geom name="pad" type="sphere" size=".01" mass=".03"/></body></worldbody>
-<actuator><motor name="squeeze" joint="slide"/></actuator></mujoco>"""
+FIXTURE = effort_fixture("UR5e 2F-140 optical grip - estimated motor effort")
 
 
 def infer_effort(closure, profile):
@@ -205,8 +200,36 @@ def main():
         action="store_true",
         help="Use the fit that excluded this entire object",
     )
+    parser.add_argument(
+        "--max-loading-rate-error-pct",
+        type=float,
+        metavar="PERCENT",
+        help="Require every object to have less than this 10–90%% mean loading-rate error",
+    )
+    parser.add_argument(
+        "--peak-error-limit",
+        action="append",
+        nargs=2,
+        metavar=("OBJECT_ID", "PERCENT"),
+        default=[],
+        help="Require an object's peak error below this percentage (repeatable)",
+    )
     args = parser.parse_args()
     manifest = json.loads((args.dataset / "manifest.json").read_text())
+    peak_limits = {}
+    for idx, raw in args.peak_error_limit:
+        if idx not in manifest["records"] or idx in peak_limits:
+            parser.error(f"Unknown or repeated peak target object: {idx}")
+        try:
+            peak_limits[idx] = float(raw)
+        except ValueError:
+            parser.error(f"Invalid peak error limit: {raw}")
+    rate_limit = args.max_loading_rate_error_pct
+    limits = list(peak_limits.values())
+    if rate_limit is not None:
+        limits.append(rate_limit)
+    if any(not np.isfinite(limit) or limit <= 0 for limit in limits):
+        parser.error("Percentage limits must be positive and finite")
     scores = {
         idx: run_trial(
             args.dataset,
@@ -227,6 +250,34 @@ def main():
     (args.out / "scores.json").write_text(
         json.dumps(scores, indent=2, allow_nan=False, default=lambda v: v.item())
     )
+
+    if limits:
+        checks = []
+        for idx, row in scores.items():
+            targets = (
+                ("loadingRateErrorPct", rate_limit),
+                ("peakPct", peak_limits.get(idx)),
+            )
+            for metric, limit in targets:
+                if limit is None:
+                    continue
+                value = row[metric]
+                checks.append(
+                    {
+                        "objectId": idx,
+                        "object": row["object"],
+                        "metric": metric,
+                        "valuePct": value,
+                        "limitPct": limit,
+                        "passed": value is not None and value < limit,
+                    }
+                )
+        passed = all(check["passed"] for check in checks)
+        (args.out / "qualification.json").write_text(
+            json.dumps({"passed": passed, "checks": checks}, indent=2, allow_nan=False)
+        )
+        if not passed:
+            raise SystemExit("Grasp accuracy targets missed. See qualification.json.")
 
 
 if __name__ == "__main__":

@@ -7,10 +7,9 @@ import json
 from pathlib import Path
 
 import numpy as np
-from foam_native import simulate
 
 
-def read_recording(path, material, score_start):
+def read_samples(path):
     with path.open() as source:
         reader = csv.DictReader(source)
         fields = ("time_s", "aperture_mm", "normal_force_N")
@@ -30,6 +29,13 @@ def read_recording(path, material, score_start):
         )
     if np.any(width < 0):
         raise ValueError("Jaw aperture must be nonnegative")
+    return t, width, force
+
+
+def read_recording(path, material, score_start):
+    t, width, force = read_samples(path)
+    if t[-1] > 100.01:
+        raise ValueError("Supply at most 100 seconds")
     grid = np.arange(int(np.floor(t[-1] * 100 + 1e-8)) + 1) * 0.01
     if len(grid) > 10001 or score_start < 0 or grid[-1] <= score_start:
         raise ValueError(
@@ -50,6 +56,8 @@ def read_recording(path, material, score_start):
 
 
 def replay(log, profile, material, cli, out, commission=False):
+    from foam_native import simulate
+
     models = json.loads(profile.read_text())
     if material not in models:
         raise ValueError(f"Material absent from calibration: {material}")

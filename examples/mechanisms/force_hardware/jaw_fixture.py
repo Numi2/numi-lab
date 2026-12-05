@@ -4,12 +4,22 @@ import hashlib
 import io
 import json
 import subprocess
+from xml.sax.saxutils import quoteattr
 
 import mujoco
 import numpy as np
 from mujoco import rollout
 
 DT = 0.01
+
+
+def effort_fixture(name):
+    return f"""<mujoco model={quoteattr(name)}>
+<option gravity="0 0 0" timestep=".01"/><default><geom condim="1" solref=".02 1" solimp=".98 .98 .001"/></default>
+<worldbody><geom name="plate" type="plane" size=".1 .1 .01"/>
+<body name="jaw" pos="0 0 .01"><joint name="slide" type="slide" axis="0 0 -1" damping="5"/>
+<geom name="pad" type="sphere" size=".01" mass=".03"/></body></worldbody>
+<actuator><motor name="squeeze" joint="slide"/></actuator></mujoco>"""
 
 
 def oracle(xml, control):

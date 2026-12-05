@@ -134,6 +134,32 @@ python force_hardware/aurova_closure.py force_profiles/aurova-closure "$CLI" "$O
 
 On signed Mac build 0.5.7 (33), the object-excluded comparisons gave a median waveform RMS error of 0.74 N, a worst RMS error of 1.69 N and a worst peak error of 1.87 N. The median 10–90% mean loading-rate error was 9.2%, with a worst error of 19.0%. The fixed five-object calibration reached 0.85 N mean RMS on the five evaluation objects. Its green-toy peak was 9.32 N against 7.35 N measured. These ten published examples informed model development. They support a retrospective check of the camera-driven fixture. Encoder-driven force validation on a fresh physical trial remains open.
 
+### Percent-error targets and new encoder captures
+
+The following command checks each object's mean 10–90% loading rate and the green toy's peak against strict percentage limits. It writes every result to `scores.json` and each individual decision to `qualification.json` before returning a failure if any target is missed. The shipped profile exceeds the 1% target on all ten loading rates.
+
+~~~sh
+python force_hardware/aurova_closure.py force_profiles/aurova-closure "$CLI" "$OUT/grasp-targets" --object-held-out --max-loading-rate-error-pct 1 --peak-error-limit 2 1
+~~~
+
+For a new 2F-140 acquisition, supply synchronized `time_s,aperture_mm,normal_force_N` columns. Record the actual jaw opening and an independent, tared normal-force channel. Start with 250 ms of open jaws and include a single grasp. Supply a separately measured conversion between millimeters of jaw closure and the camera calibration's projected housing width. The command holds that scale and the published motor calibration fixed, drives the fixture from past encoder samples, and scores the force at its acquisition timestamps. The report includes input and calibration hashes. Timestamp monotonicity is checked in software. The instrument record must establish clock synchronization.
+
+~~~sh
+python force_hardware/encoder_grasp.py "$CAPTURE" force_profiles/aurova-closure/manifest.json "$CLI" "$OUT/encoder-grasp" --mm-per-housing-width "$MM_PER_HOUSING_WIDTH"
+~~~
+
+### Independent compression-machine recording
+
+The CTU workbook records both crosshead positions and two load cells on one clock. For the RP1725 specimen, fit the first loading stroke at 10 and 50 mm/s, then predict the separate 30 mm/s acquisition using its crosshead travel. Each force channel is zeroed against its initial preload. The scoring reference is their mean. This fixture describes loading of the foam between two 59 mm square plates. [Raw workbook](https://osf.io/download/crujp/) · [Instrument and geometry](https://osf.io/download/g6pjf/)
+
+~~~sh
+curl -fL https://osf.io/download/crujp/ -o "$SOURCE/ctu-compression.xlsx"
+python force_hardware/ctu_compression.py fit "$SOURCE/ctu-compression.xlsx" "$OUT/ctu-model.json"
+python force_hardware/ctu_compression.py test "$SOURCE/ctu-compression.xlsx" "$OUT/ctu-model.json" --cli "$CLI" --out "$OUT/ctu-held-out"
+~~~
+
+Install openpyxl in addition to NumPy and MuJoCo 4.1.0 for the workbook reader. On the held-out stroke the predicted loading rate was 24.331 N/s and the two-cell mean was 24.383 N/s. The peaks were 26.931 N and 27.069 N. The peak and rate errors were 0.509% and 0.216%. This is an independent fixture and specimen. Fresh Robotiq force qualification remains open.
+
 ## UR5e and Robotiq 2F-85 contact timing
 
 The GBTI demonstrations provide a measured closure register and a separately timestamped fingertip signal. The recorder stores the sensor values directly. Keep the readout in its original units until a calibration for that sensor is available. Users 1 and 2 fit the model, User 3 selects the readout, and User 4 supplies fifteen held-out grasps. Supply the original HDF5 archive with Python 3.11 or newer, h5py, NumPy, SciPy and MuJoCo 4.1.0. [Raw recordings](https://github.com/brenhertel/GBTI-Grasping-Dataset/tree/fbd65dde7171f46e2c5da25477d8b8070af4e0fb) · [Study](https://arxiv.org/abs/2607.09515)
