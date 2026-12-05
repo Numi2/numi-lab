@@ -41,7 +41,10 @@ struct LogUnit {
 struct LogTarget: Identifiable {
   let id, name, alias, unit: String
   let joint: Int?, body: Int?
-  var isInput: Bool { id.hasPrefix("ctrl.") || id.hasPrefix("applied.") }
+  var isInput: Bool {
+    id.hasPrefix("ctrl.") || id.hasPrefix("applied.") || id.hasPrefix("servo.")
+      || id.hasPrefix("refvel.")
+  }
 }
 struct MechanismChannels {
   let targets: [LogTarget]
@@ -141,13 +144,27 @@ struct MechanismChannels {
         q += positions.count
         v += velocities.count
       case "actuator":
-        guard ctrl.indices.contains(i), ctrl[i].count == 3, Int(ctrl[i][0]) == i,
+        guard ctrl.indices.contains(i),
+          ctrl[i].count == 3 || (ctrl[i].count == 4 && ctrl[i][3] == "raw-only"),
+          Int(ctrl[i][0]) == i,
           let j = Int(ctrl[i][1])
         else { throw NetworkError("Actuator catalog no longer matches the model.") }
         result.append(
           .init(
             id: "ctrl.\(i)", name: name + " command", alias: "ctrl." + name, unit: ctrl[i][2],
             joint: j >= 0 ? j : nil, body: js.first { $0.id == j }?.body))
+        let unit = ctrl[i][2]
+        if ctrl[i].count == 3 && j >= 0 && (unit == "rad" || unit == "m") {
+          let b = js.first { $0.id == j }?.body
+          result.append(
+            .init(
+              id: "servo.\(i)", name: name + " gravity-compensated target", alias: "servo." + name,
+              unit: unit, joint: j, body: b))
+          result.append(
+            .init(
+              id: "refvel.\(i)", name: name + " target velocity", alias: "refvel." + name,
+              unit: unit + "/s", joint: j, body: b))
+        }
       default: break
       }
     }
@@ -305,6 +322,15 @@ struct PreparedRecording {
     else {
       throw NetworkError("Map at least one signal and use each log column and model channel once.")
     }
+    let selected = Set(bindings.map(\.target))
+    for id in selected where id.hasPrefix("refvel.") || id.hasPrefix("servo.") {
+      let suffix = String(id.split(separator: ".").last ?? "")
+      guard selected.contains("servo." + suffix), !selected.contains("ctrl." + suffix) else {
+        throw NetworkError(
+          "Pair target velocity with its compensated servo, and map only one position command per actuator."
+        )
+      }
+    }
     var ts = [LogTarget]()
     var vs = [[Double]]()
     var us = [String]()
@@ -330,7 +356,10 @@ struct PreparedRecording {
     units = us
   }
   func write(to url: URL) throws {
-    let kinds = ["ctrl": 0, "q": 1, "v": 2, "effort": 3, "normal": 4, "pair": 5, "applied": 6]
+    let kinds = [
+      "ctrl": 0, "q": 1, "v": 2, "effort": 3, "normal": 4, "pair": 5, "applied": 6, "servo": 7,
+      "refvel": 8,
+    ]
     var output = "NREC1 \(times.count) \(targets.count) \(linear ? 1:0)\n"
     for t in targets {
       let c = t.id.components(separatedBy: ".")

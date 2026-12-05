@@ -90,7 +90,9 @@ struct RecordingSheet: View {
           Text("Ignore").tag("")
           ForEach(
             [
-              ("Actuator commands", "ctrl"), ("Applied joint forces and torques", "applied"),
+              ("Actuator commands", "ctrl"), ("Gravity-compensated servo targets", "servo"),
+              ("Servo target velocities", "refvel"),
+              ("Applied joint forces and torques", "applied"),
               ("Joint positions", "q"), ("Joint velocities", "v"),
               ("Actuator efforts", "effort"), ("Contact forces", "normal"),
             ], id: \.0
@@ -279,6 +281,8 @@ struct RecordedSignalsView: View {
         Text(
           "RMS \(rms.formatted(.number.precision(.significantDigits(1...6)))) \(s.unit) across \(s.samples) measurements"
         ).font(.caption)
+      } else if s.id.hasPrefix("refvel.") {
+        Text("Velocity reference for the compensated servo").font(.caption)
       } else if s.id.hasPrefix("applied.") {
         Text("Applied directly to the joint in " + s.unit).font(.caption)
       } else {

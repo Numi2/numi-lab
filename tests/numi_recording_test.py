@@ -67,8 +67,40 @@ def oracle(xml, linear):
     return np.array(rows), poses, contacts, clipped
 
 
+def compensated_servo(cli, root):
+    """A negative transmission and partial body gravity compensation must balance a known load."""
+    xml, base = root / "lift.xml", root / "lift.numibench"
+    xml.write_text("""<mujoco><option timestep=".002"/><worldbody><body gravcomp=".5">
+    <joint name="rail" type="slide" axis="0 0 1"/><geom size=".01" mass="2"/>
+    </body></worldbody><actuator><position name="lift" joint="rail" gear="-2" kp="100" kv="4" ctrlrange="-.2 .2"/>
+    </actuator></mujoco>""")
+    run(cli, "--make-mechanism", xml, base)
+    log, doc, aligned = (
+        root / "servo.csv",
+        root / "servo.numibench",
+        root / "servo-aligned.csv",
+    )
+    log.write_text(
+        "time [s],servo.lift [m],refvel.lift [m/s],q.rail [m]\n0,0,0,0\n.12,0,.2,0\n.18,1,0,0\n"
+    )
+    run(cli, "--record-controls", base, log, doc)
+    run(cli, "--verify-bench", doc)
+    run(cli, "--export-recording", doc, aligned)
+    data = np.loadtxt(aligned, delimiter=",", skiprows=1)
+    gravity = (2 * 9.81 * 0.5) / (-2 * 100)
+    np.testing.assert_allclose(
+        data[:, 3], [gravity, gravity + 4 * 0.2 / 100, 0.2], atol=1e-12
+    )
+    np.testing.assert_allclose(data[:2, -1], 0.0, atol=1e-12)
+    for cols in ["refvel.lift [m/s]", "ctrl.lift [m],servo.lift [m]"]:
+        values = ",".join("0" for _ in cols.split(","))
+        log.write_text(f"time [s],{cols}\n0,{values}\n.1,{values}\n")
+        run(cli, "--record-controls", base, log, doc, ok=False)
+
+
 def exercise(cli, root, render):
     root.mkdir(parents=True, exist_ok=True)
+    compensated_servo(cli, root)
     xml, bench, log = (
         root / "stand.xml",
         root / "stand.numibench",

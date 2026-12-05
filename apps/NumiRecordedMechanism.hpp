@@ -4,9 +4,11 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <memory>
 #include <mujoco/mujoco.h>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace numi {
@@ -25,6 +27,19 @@ inline void captureMechanismPose(const mjModel *m, const mjData *d,
     std::copy_n(d->geom_xpos + 3 * g, 3, pose.data() + 1 + 7 * g);
     std::copy_n(q, 4, pose.data() + 4 + 7 * g);
   }
+}
+inline bool compensatedPositionServo(const mjModel *m, int a) {
+  const int j = m->actuator_trnid[2 * a];
+  const auto *bias = m->actuator_biasprm + mjNBIAS * a;
+  const double kp = m->actuator_gainprm[mjNGAIN * a];
+  return (m->actuator_trntype[a] == mjTRN_JOINT ||
+          m->actuator_trntype[a] == mjTRN_JOINTINPARENT) &&
+         j >= 0 &&
+         (m->jnt_type[j] == mjJNT_HINGE || m->jnt_type[j] == mjJNT_SLIDE) &&
+         m->actuator_dyntype[a] == mjDYN_NONE &&
+         m->actuator_gaintype[a] == mjGAIN_FIXED &&
+         m->actuator_biastype[a] == mjBIAS_AFFINE && kp > 0 && bias[0] == 0 &&
+         bias[1] == -kp && bias[2] <= 0 && m->actuator_gear[6 * a] != 0;
 }
 inline void controlCatalog(const mjModel *m, std::ostream &out) {
   for (int a = 0; a < m->nu; ++a) {
@@ -47,13 +62,27 @@ inline void controlCatalog(const mjModel *m, std::ostream &out) {
           unit = angle ? "rad/s" : "m/s";
       }
     }
-    out << a << '\t' << j << '\t' << unit << '\n';
+    out << a << '\t' << j << '\t' << unit;
+    if ((std::string_view(unit) == "rad" || std::string_view(unit) == "m") &&
+        !compensatedPositionServo(m, a))
+      out << "\traw-only";
+    out << '\n';
   }
 }
 // One cursor walks the commands at integration time. A separate cursor scores
 // every original measurement, including multiple readings near one solver step.
 class RecordedMechanism {
-  enum Kind { control, position, velocity, effort, normal, pair, applied };
+  enum Kind {
+    control,
+    position,
+    velocity,
+    effort,
+    normal,
+    pair,
+    applied,
+    servo,
+    refvel
+  };
   struct Contact {
     int a = -1, b = -1;
     double force = 0, point[3]{};
@@ -61,7 +90,8 @@ class RecordedMechanism {
   struct Signal {
     int kind = 0, id = 0, other = 0, body = -1, peak = -1, step = 0,
         clipped = 0;
-    double error = -1;
+    double error = -1, command = 0;
+    int velocitySignal = -1, dof = -1;
     Contact contact;
     std::vector<float> pose;
   };
@@ -73,6 +103,13 @@ class RecordedMechanism {
   std::vector<Signal> signals;
   std::vector<Contact> contacts;
   std::ofstream samples;
+  std::unique_ptr<mjData, decltype(&mj_deleteData)> gravityState{nullptr,
+                                                                 mj_deleteData};
+  std::vector<mjtNum> gravity;
+  static bool input(int kind) {
+    return kind == control || kind == applied || kind == servo ||
+           kind == refvel;
+  }
   static void require(bool ok, const char *message) {
     if (!ok)
       throw std::runtime_error(message);
@@ -112,9 +149,10 @@ public:
     signals.resize(k);
     for (auto &s : signals) {
       require(bool(f >> s.kind >> s.id >> s.other) && s.kind >= control &&
-                  s.kind <= applied,
+                  s.kind <= refvel,
               "Unknown recorded channel.");
-      int limit = s.kind == control    ? m->nu
+      int limit = (s.kind == control || s.kind == servo || s.kind == refvel)
+                      ? m->nu
                   : s.kind == position ? m->nq
                   : s.kind == pair     ? m->ngeom
                   : s.kind == normal   ? 1
@@ -129,6 +167,41 @@ public:
         const int j = int(std::upper_bound(adr, adr + m->njnt, s.id) - adr) - 1;
         require(j >= 0, "Unknown recorded joint.");
         s.body = m->jnt_bodyid[j];
+      }
+    }
+    std::vector<bool> compensated(m->nv);
+    for (auto &s : signals) {
+      if (s.kind != servo && s.kind != refvel)
+        continue;
+      int paired = 0;
+      for (int i = 0; i < k; ++i) {
+        const auto &other = signals[i];
+        if (other.id != s.id)
+          continue;
+        require(other.kind != control,
+                "Choose a raw or compensated target for each actuator.");
+        if (other.kind == servo)
+          ++paired;
+        if (other.kind == refvel)
+          s.velocitySignal = i;
+      }
+      require(paired == 1, "A target velocity needs a compensated position "
+                           "target for the same actuator.");
+      if (s.kind != servo)
+        continue;
+      const int a = s.id, j = m->actuator_trnid[2 * a];
+      require(compensatedPositionServo(m, a),
+              "Gravity feedforward requires a direct hinge or slide position "
+              "servo.");
+      s.dof = m->jnt_dofadr[j];
+      require(!compensated[s.dof],
+              "Choose one gravity-compensated drive per joint.");
+      compensated[s.dof] = true;
+      if (!gravityState) {
+        gravityState.reset(mj_makeData(m));
+        require(bool(gravityState),
+                "Could not allocate the gravity reference state.");
+        gravity.resize(m->nv);
       }
     }
     times.resize(n);
@@ -161,19 +234,50 @@ public:
         8 * std::numeric_limits<double>::epsilon() * std::max(1., t);
     while (cursor + 1 < int(times.size()) && times[cursor + 1] <= t + eps)
       ++cursor;
+    if (gravityState) {
+      // Inverse dynamics at the simulated pose and zero velocity isolates
+      // gravity.
+      auto *g = gravityState.get();
+      mju_copy(g->qpos, d->qpos, m->nq);
+      if (m->nmocap) {
+        mju_copy(g->mocap_pos, d->mocap_pos, 3 * m->nmocap);
+        mju_copy(g->mocap_quat, d->mocap_quat, 4 * m->nmocap);
+      }
+      mj_kinematics(m, g);
+      mj_comPos(m, g);
+      mj_comVel(m, g);
+      mj_rne(m, g, 0, gravity.data());
+      if (m->ngravcomp) {
+        mj_passive(m, g);
+        mju_subFrom(gravity.data(), g->qfrc_gravcomp, m->nv);
+      }
+    }
     for (int j = 0; j < int(signals.size()); ++j) {
       auto &s = signals[j];
-      if (s.kind != control && s.kind != applied)
+      if (!input(s.kind))
         continue;
-      double x = value(cursor, j);
+      s.command = value(cursor, j);
       if (linear && cursor + 1 < int(times.size())) {
         const double w = std::clamp(
             (t - times[cursor]) / (times[cursor + 1] - times[cursor]), 0., 1.);
-        x = std::lerp(x, value(cursor + 1, j), w);
+        s.command = std::lerp(s.command, value(cursor + 1, j), w);
       }
+    }
+    for (auto &s : signals) {
+      if (!input(s.kind) || s.kind == refvel)
+        continue;
+      double x = s.command;
       if (s.kind == applied) {
         d->qfrc_applied[s.id] = x;
         continue;
+      }
+      if (s.kind == servo) {
+        const double speed =
+            s.velocitySignal < 0 ? 0 : signals[s.velocitySignal].command;
+        const double kp = m->actuator_gainprm[mjNGAIN * s.id];
+        x += (gravity[s.dof] / m->actuator_gear[6 * s.id] -
+              m->actuator_biasprm[mjNBIAS * s.id + 2] * speed) /
+             kp;
       }
       if (m->actuator_ctrllimited[s.id] &&
           !(m->opt.disableflags & mjDSBL_CLAMPCTRL)) {
@@ -213,6 +317,10 @@ public:
         auto &s = signals[j];
         double y = 0;
         switch (s.kind) {
+        case refvel:
+          y = s.command;
+          break;
+        case servo:
         case control:
           y = d->ctrl[s.id];
           break;
@@ -240,7 +348,7 @@ public:
         const double e = std::abs(y - value(next, j));
         require(std::isfinite(e), "Nonfinite recorded comparison.");
         samples.write(reinterpret_cast<const char *>(&y), sizeof(y));
-        if (s.kind != control && s.kind != applied && e > s.error) {
+        if (!input(s.kind) && e > s.error) {
           s.error = e;
           s.peak = next;
           s.step = step;
