@@ -156,7 +156,7 @@ Fit the motor's effort ceiling and loading slew from one or more synchronized en
 
 ~~~sh
 python force_hardware/calibrate_grip_effort.py force_profiles/aurova-closure/manifest.json "$OUT/drive-profile.json" "$CALIBRATION_LOG" --mm-per-housing-width "$MM_PER_HOUSING_WIDTH"
-python force_hardware/encoder_grasp.py "$SEPARATE_LOG" "$OUT/drive-profile.json" "$CLI" "$OUT/grip-check" --mm-per-housing-width "$MM_PER_HOUSING_WIDTH" --max-bracketed-rate-error-pct 1
+python force_hardware/encoder_grasp.py "$SEPARATE_LOG" "$OUT/drive-profile.json" "$CLI" "$OUT/grip-check" --mm-per-housing-width "$MM_PER_HOUSING_WIDTH" --max-bracketed-rate-error-pct 1 --max-peak-error-pct 1
 ~~~
 
 The profile records the base-model hash, both gain ratios, a digest of each capture's parsed samples and the fitting error for each input. A calibration replay remains available for inspection. Scoring those same samples with a strict target returns a failure status. A different digest alone cannot establish that a recording came from a different physical trial. Preserve the grip settings, instrument timestamps, original files and trial identifiers with the profile.

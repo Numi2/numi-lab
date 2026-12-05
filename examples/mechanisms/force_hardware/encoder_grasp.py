@@ -38,13 +38,23 @@ def sample_signature(time, width, force):
 
 
 def score(
-    log, manifest, cli, out, mm_per_housing_width, max_bracketed_rate_error_pct=None
+    log,
+    manifest,
+    cli,
+    out,
+    mm_per_housing_width,
+    max_bracketed_rate_error_pct=None,
+    max_peak_error_pct=None,
 ):
     if max_bracketed_rate_error_pct is not None and (
         not np.isfinite(max_bracketed_rate_error_pct)
         or max_bracketed_rate_error_pct <= 0
     ):
         raise ValueError("Rate tolerance must be positive and finite")
+    if max_peak_error_pct is not None and (
+        not np.isfinite(max_peak_error_pct) or max_peak_error_pct <= 0
+    ):
+        raise ValueError("Peak tolerance must be positive and finite")
     t, width, force = read_samples(log)
     grid, closure = encoder_motion(t, width, mm_per_housing_width)
     source = json.loads(manifest.read_text())
@@ -113,10 +123,20 @@ def score(
         result["sampledRateCheck"] = check_sampled_rate(
             measured_rise, predicted_rise, max_bracketed_rate_error_pct
         )
-    if calibration and max_bracketed_rate_error_pct is not None:
-        result["separateCaptureRateTargetPassed"] = (
-            result["captureRole"] == "separate capture"
-            and result["sampledRateCheck"]["status"] == "pass"
+    if max_peak_error_pct is not None:
+        error = result["peakErrorPct"]
+        result["peakCheck"] = {
+            "limitPct": max_peak_error_pct,
+            "passed": error is not None and error < max_peak_error_pct,
+        }
+    if max_peak_error_pct is not None or max_bracketed_rate_error_pct is not None:
+        result["passedRequestedChecks"] = (
+            result.get("captureRole") != "calibration replay"
+            and ("peakCheck" not in result or result["peakCheck"]["passed"])
+            and (
+                "sampledRateCheck" not in result
+                or result["sampledRateCheck"]["status"] == "pass"
+            )
         )
     (out / "scores.json").write_text(json.dumps(result, indent=2, allow_nan=False))
     return result
@@ -137,9 +157,14 @@ if __name__ == "__main__":
         type=float,
         help="Require the loading-rate error to stay below this tolerance anywhere inside the measured crossing intervals",
     )
+    p.add_argument(
+        "--max-peak-error-pct",
+        type=float,
+        help="Require absolute peak-force error below this percentage",
+    )
     result = score(**vars(p.parse_args()))
     if (
-        "sampledRateCheck" in result
+        "passedRequestedChecks" in result
         and result.get("captureRole") == "calibration replay"
     ):
         raise SystemExit(
@@ -149,5 +174,9 @@ if __name__ == "__main__":
         raise SystemExit(
             "Sample-bracketed loading-rate target missed or unresolved. See scores.json."
         )
-    if result["loadingRateErrorPct"] is None:
+    if "peakCheck" in result and not result["peakCheck"]["passed"]:
+        raise SystemExit("Peak-force target missed or unresolved. See scores.json.")
+    if result["loadingRateErrorPct"] is None and (
+        "peakCheck" not in result or "sampledRateCheck" in result
+    ):
         raise SystemExit("No scorable loading event. See scores.json.")
