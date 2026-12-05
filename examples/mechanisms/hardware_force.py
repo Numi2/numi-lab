@@ -46,16 +46,18 @@ def dump(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False))
 
 
-def drop_trials(workbook, high):
+def drop_trials(workbook, high, surface=0):
     # The authors sorted the columns. Only compare independent group summaries.
     with zipfile.ZipFile(workbook) as z:
         rows = ET.fromstring(z.read("xl/worksheets/sheet1.xml")).findall(".//{*}row")
+    first = ord("B" if high else "K") + 2 * surface
+    columns = (chr(first), chr(first + 1))
     peaks, rates = [], []
     for row in rows:
         i = int(row.get("r"))
         if 4 <= i <= 63:
             cells = {c.get("r"): c for c in row}
-            for out, col in zip((peaks, rates), ("B", "C") if high else ("K", "L")):
+            for out, col in zip((peaks, rates), columns):
                 out.append(float(cells[col + str(i)].findtext("{*}v")))
     assert len(peaks) == len(rates) == 60
     return np.array(peaks), np.array(rates)
@@ -92,14 +94,17 @@ def reference(xml, steps, skip=0):
     return force
 
 
-def peak_and_rate(f):
+def peak_and_rate(f, *, nominal=False):
     i = int(np.argmax(f))
-    j = int(np.flatnonzero(f[: i + 1] >= 10)[0])
-    # Report the threshold-to-peak slope sampled at the plate's 5 kHz rate.
-    return float(f[i]), float((f[i] - 10) / max(1, i - j) / 0.0002)
+    indices = np.flatnonzero(f[: i + 1] > 10)
+    if not len(indices) or indices[0] >= i:
+        raise ValueError("No resolved rise from onset to the peak at 5 kHz")
+    j = int(indices[0])
+    onset = 10.0 if nominal else f[j]
+    return float(f[i]), float((f[i] - onset) / ((i - j) * 0.0002))
 
 
-def fit(source, out):
+def fit_legacy(source, out):
     from scipy.optimize import brentq
 
     assert digest(source / "force.xlsx") == WORKBOOK_SHA
@@ -109,7 +114,12 @@ def fit(source, out):
 
     def rollout(k, b):
         xml = drop_xml(0.61, k, b)
-        return peak_and_rate(reference(xml, 1900, skip=1700))
+        # Retain the historical low-only, nominal-threshold fit for old workbenches.
+        pulse = reference(xml, 1900, skip=1700)
+        try:
+            return peak_and_rate(pulse, nominal=True)
+        except ValueError:
+            return float(np.max(pulse)), float("inf")
 
     for b in np.linspace(5, 190, 38):
 
@@ -174,9 +184,25 @@ def static_xml(mass):
     return template + f'<keyframe><key qpos="{d.qpos[0]:.17g}"/></keyframe></mujoco>'
 
 
-def verify(cli, source, out):
-    coeff = json.loads((source / "contact-fit.json").read_text())
-    assert coeff["sourceSHA256"] == digest(source / "force.xlsx") == WORKBOOK_SHA
+def fit(source, out):
+    from fit_impact_contact import fit as fit_materials
+    import tempfile
+
+    profile = Path(__file__).with_name("force_profiles") / "low-height-transfer.json"
+    with tempfile.TemporaryDirectory() as scratch:
+        material = Path(scratch) / "materials.json"
+        fit_materials(source / "force.xlsx", profile, material)
+        dump(
+            out,
+            {
+                "model": "velocity-dependent-normal-impact-v1",
+                "sourceSHA256": WORKBOOK_SHA,
+                "surfaces": json.loads(material.read_text()),
+            },
+        )
+
+
+def legacy_drops(cli, source, out, coeff):
     results = {}
     for high, h in [(False, 0.61), (True, 1.39)]:
         name = "drop-high" if high else "drop-low"
@@ -195,6 +221,7 @@ def verify(cli, source, out):
             "trialsWithin10Pct": int(np.sum(np.abs(peak / peaks - 1) <= 0.10)),
             "peakErrorPct": 100 * (peak / trimmed(peaks) - 1),
             "predictedRFD": rate,
+            "nominalThresholdRFD": peak_and_rate(y, nominal=True)[1],
             "referenceRFD": trimmed(rates),
             "RFDErrorPct": 100 * (rate / trimmed(rates) - 1),
             "oracleMaxDiffN": float(np.max(np.abs(y - oracle))),
@@ -206,6 +233,72 @@ def verify(cli, source, out):
             header="time_s,numi_N,mujoco_N",
             comments="",
         )
+    return results
+
+
+def calibrated_drops(cli, source, out):
+    import shutil
+    from impact_contact import verify as verify_impacts, STEP, oracle
+
+    records = verify_impacts(
+        source / "force.xlsx", source / "contact-fit.json", cli, out
+    )
+    results = {}
+    for r in records:
+        peak_error, rate_error, historical_rate_error = map(abs, r["errorPct"])
+        if peak_error >= 1 or max(rate_error, historical_rate_error) >= 5:
+            raise ValueError(
+                f"Measured material missed its peak or rise-rate limit: {r['case']} {r['errorPct']}"
+            )
+        key = r["case"]
+        if not key.startswith("bare-"):
+            continue
+        high = key.endswith("-high")
+        height = 1.39 if high else 0.61
+        name = "drop-high" if high else "drop-low"
+        peak, rate, nominal = r["prediction"]
+        trials, _ = drop_trials(source / "force.xlsx", high)
+        for suffix in (".numibench", ".xml"):
+            shutil.copyfile(out / (key + suffix), out / (name + suffix))
+        doc = json.loads((out / (key + ".numibench")).read_text())["mechanism"]
+        trace = np.genfromtxt(io.StringIO(doc["trace"]), delimiter=",", names=True)
+        forces = trace["contact_normal_N"]
+        other = oracle((out / (key + ".xml")).read_text(), len(forces))
+        np.savetxt(
+            out / (name + "-forces.csv"),
+            np.c_[np.arange(len(forces)) * STEP, forces, other],
+            delimiter=",",
+            header="time_s,numi_N,mujoco_N",
+            comments="",
+        )
+        results[name] = dict(
+            trials=r["trials"],
+            referenceMeanN=r["reference"][0],
+            referenceRangeN=[min(trials), max(trials)],
+            predictedPeakN=peak,
+            allTrialPeakRMS_N=r["peakTrialRMSE_N"],
+            trialsWithin10Pct=int(np.sum(abs(peak / trials - 1) <= 0.1)),
+            peakErrorPct=r["errorPct"][0],
+            predictedRFD=rate,
+            referenceRFD=r["reference"][1],
+            RFDErrorPct=r["errorPct"][1],
+            nominalThresholdRFD=nominal,
+            oracleMaxDiffN=r["oracleMaxN"],
+            calibration="two measured heights per surface",
+            simulationStartAfterRelease_s=float(np.sqrt(2 * (height - 0.001) / 9.81)),
+        )
+    return results
+
+
+def verify(cli, source, out):
+    coeff = json.loads((source / "contact-fit.json").read_text())
+    assert coeff["sourceSHA256"] == digest(source / "force.xlsx") == WORKBOOK_SHA
+    if "model" not in coeff:
+        results = legacy_drops(cli, source, out, coeff)
+    elif coeff["model"] == "velocity-dependent-normal-impact-v1":
+        results = calibrated_drops(cli, source, out)
+    else:
+        raise ValueError("Unknown impact calibration schema")
     for name, mass, expected_hash in STATIC_CASES:
         raw = source / (name + ".txt")
         assert digest(raw) == expected_hash
@@ -270,7 +363,7 @@ def verify(cli, source, out):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("action", choices=["fit", "verify"])
+    p.add_argument("action", choices=["fit", "fit-legacy", "verify"])
     p.add_argument("source", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--cli", type=Path)
@@ -278,6 +371,8 @@ if __name__ == "__main__":
     assert mj.__version__ == "4.1.0"
     if a.action == "fit":
         fit(a.source, a.out)
+    elif a.action == "fit-legacy":
+        fit_legacy(a.source, a.out)
     else:
         a.out.mkdir(exist_ok=True, parents=True)
         verify(a.cli, a.source, a.out)
