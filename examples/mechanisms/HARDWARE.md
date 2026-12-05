@@ -150,6 +150,20 @@ python force_hardware/encoder_grasp.py "$CAPTURE" force_profiles/aurova-closure/
 
 For a strict loading-rate check, append `--max-bracketed-rate-error-pct 1`. The report varies the two measured threshold-crossing times within their acquisition intervals while holding measured amplitude fixed. It reports the smallest and largest resulting error. Passing requires the entire range to fall below the requested limit. A range that straddles the limit is unresolved and the command returns a failure status. This checks timing resolution only. Load-cell calibration, force bandwidth and clock alignment require separate instrument evidence.
 
+### Check repeatability of the displayed loading rate
+
+Pass `--chart-readings force_profiles/aurova-closure/chart-readings.json` to the closure benchmark to score each grasp against multiple views of its measured 10–90% loading event. The original score and every object holdout stay available. Together with `--max-loading-rate-error-pct 1`, the command requires agreement within 1% with the nominal trace and every supplied view. The 143 eligible chart windows come from the same ten grasps. For the dice, printed-axis readings range from 30.06 to 32.02 N/s. The smallest possible worst error against these two readings is 3.15%. This measures agreement between video readouts. A timestamped load-cell trace provides a separate physical reference.
+
+### Estimate normal force from recorded DIGIT images
+
+With Python 3.11 or newer, Pillow and NumPy, fit an optical force profile on the original AUROVA ZIP. The command checks the archive hash, fits only on training images and selects regularization on development images after removing exact image overlap with training. The test command scores the original test images. For new captures, provide a CSV with `time_s,image` and paths to native 240 × 320 DIGIT RGB frames in the calibrated orientation. The output reports signed sensor estimates in newtons at the original timestamps, including baseline error. Use the encoder workflow above for a prediction driven by jaw motion. [AUROVA dataset and study](https://aurova.ua.es/force_tactile/)
+
+~~~sh
+python force_hardware/digit_force.py fit "$SOURCE/force_digit_dataset.zip" "$OUT/digit-profile.json"
+python force_hardware/digit_force.py evaluate "$SOURCE/force_digit_dataset.zip" "$OUT/digit-profile.json"
+python force_hardware/digit_force.py estimate "$OUT/digit-profile.json" frames.csv "$OUT/digit-force.csv"
+~~~
+
 ### Commission the 2F-140 drive on a recorded setup
 
 Fit the motor's effort ceiling and loading slew from one or more synchronized encoder and independent load-cell captures at known, repeatable gripper settings. Keep the mechanical contact fixture and jaw-stall detector fixed. Each recording contributes its peak and 10–90% loading rate with equal weight in relative terms. Fit with SciPy, save the result, then apply that profile to a separate capture with the same physical jaw scale.

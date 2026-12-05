@@ -3,7 +3,7 @@
 import unittest
 
 import numpy as np
-from aurova_closure import check_sampled_rate, rise
+from aurova_closure import chart_agreement, check_sampled_rate, rise
 
 
 class SampledRateTests(unittest.TestCase):
@@ -29,6 +29,20 @@ class SampledRateTests(unittest.TestCase):
         t = np.arange(20.0)
         self.assertEqual(
             check_sampled_rate(rise(t, t * 0), None, 1)["status"], "unresolved"
+        )
+
+    def test_repeated_chart_agreement(self):
+        rates = {"first": 30.0, "second": 32.0}
+        best_possible = 2 / (1 / 30.0 + 1 / 32.0)
+        r = chart_agreement(rates, {"meanLoadingRateNPerS": best_possible})
+        self.assertAlmostEqual(r["worstErrorPct"], r["minPossibleWorstErrorPct"])
+        self.assertGreater(r["worstErrorPct"], 1.0)
+        self.assertIsNone(chart_agreement(rates, None)["worstErrorPct"])
+        self.assertEqual(
+            chart_agreement({"a": 30.0, "b": 30.0}, {"meanLoadingRateNPerS": 30.0})[
+                "worstErrorPct"
+            ],
+            0.0,
         )
 
     def test_invalid_limit(self):

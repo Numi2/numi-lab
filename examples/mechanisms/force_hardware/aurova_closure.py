@@ -224,6 +224,42 @@ def run_trial(root, record, profile, cli, out):
     }
 
 
+def load_chart_readings(path, manifest_path, records):
+    digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    data = json.loads(path.read_text())
+    if data["datasetManifestSHA256"] != digest or set(data["records"]) != set(records):
+        raise ValueError(
+            "Chart readings must match this dataset and cover every object"
+        )
+    for idx, entry in data["records"].items():
+        views = entry["viewsNPerS"]
+        if (
+            entry["object"] != records[idx]["name"]
+            or not isinstance(views, dict)
+            or len(views) < 2
+            or any(not np.isfinite(rate) or rate <= 0 for rate in views.values())
+        ):
+            raise ValueError(
+                f"Expected two or more positive chart readings for object {idx}"
+            )
+    return data["records"]
+
+
+def chart_agreement(views, predicted):
+    low, high = min(views.values()), max(views.values())
+    worst = None
+    if predicted is not None:
+        rate = predicted["meanLoadingRateNPerS"]
+        worst = 100 * max(abs(rate / low - 1), abs(rate / high - 1))
+    return {
+        "count": len(views),
+        "minNPerS": low,
+        "maxNPerS": high,
+        "minPossibleWorstErrorPct": 100 * (high - low) / (high + low),
+        "worstErrorPct": worst,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset", type=Path)
@@ -248,8 +284,18 @@ def main():
         default=[],
         help="Require an object's peak error below this percentage (repeatable)",
     )
+    parser.add_argument(
+        "--chart-readings",
+        type=Path,
+        help="Also score every independent rendering of the same reference event",
+    )
     args = parser.parse_args()
     manifest = json.loads((args.dataset / "manifest.json").read_text())
+    chart = None
+    if args.chart_readings is not None:
+        chart = load_chart_readings(
+            args.chart_readings, args.dataset / "manifest.json", manifest["records"]
+        )
     peak_limits = {}
     for idx, raw in args.peak_error_limit:
         if idx not in manifest["records"] or idx in peak_limits:
@@ -278,6 +324,11 @@ def main():
         )
         for idx, rec in manifest["records"].items()
     }
+    if chart is not None:
+        for idx, row in scores.items():
+            row["chartAgreement"] = chart_agreement(
+                chart[idx]["viewsNPerS"], row["predictedRise"]
+            )
     if args.object_held_out:
         for row in scores.values():
             row["split"] = "object held out"
@@ -288,14 +339,20 @@ def main():
     if limits:
         checks = []
         for idx, row in scores.items():
-            targets = (
+            targets = [
                 ("loadingRateErrorPct", rate_limit),
                 ("peakPct", peak_limits.get(idx)),
-            )
+            ]
+            if chart is not None and rate_limit is not None:
+                targets.append(("worstChartRateErrorPct", rate_limit))
             for metric, limit in targets:
                 if limit is None:
                     continue
-                value = row[metric]
+                value = (
+                    row["chartAgreement"]["worstErrorPct"]
+                    if metric == "worstChartRateErrorPct"
+                    else row[metric]
+                )
                 checks.append(
                     {
                         "objectId": idx,
