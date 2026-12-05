@@ -84,9 +84,8 @@ with tempfile.TemporaryDirectory() as folder:
     ant = mj.MjModel.from_xml_path(str(xml))
     if args.prove_independence:
         trap = root / "constraint-trap.dylib"
-        lib = next(Path(mj.__file__).parent.glob("libmujoco*.dylib"))
         subprocess.run(["clang", "-dynamiclib", Path(__file__).with_name("numi_constraint_call_trap.c"),
-                        lib, "-o", trap], check=True)
+                        "-undefined", "dynamic_lookup", "-o", trap], check=True)
         trap_env = dict(os.environ, DYLD_INSERT_LIBRARIES=str(trap))
     for drive, perturb in ((0.30, False), (0.23, False), (0.37, False), (0.19, False), (0.34, False), (0.30, True)):
         if perturb:
@@ -115,7 +114,26 @@ with tempfile.TemporaryDirectory() as folder:
             np.testing.assert_allclose(np.loadtxt(trace, delimiter=",", skiprows=1),
                                        ref[-1], rtol=0, atol=1e-7)
             assert timing["unilateral_stages"] and timing["compatible_stages"] == 0
+        if args.prove_independence:
+            def guarded(mode):
+                return subprocess.run([helper, "--run-mechanism", packed, trace, mode, "1000",
+                                       str(drive), "0", "1"], env=trap_env, capture_output=True)
+            control = guarded("projected-v3")
+            assert control.returncode == 86, (control.returncode, control.stderr, control.stdout)
+            candidate = guarded("active-set")
+            assert candidate.returncode == 0, candidate.stderr
         if drive == .30 and not perturb:
+            samples = {key: [] for key in ("active-set", "active-set-v3", "mujoco")}
+            for i in range(12):
+                for key in (list(samples) if i % 2 else reversed(samples)):
+                    result = work(call("--time-mechanism", packed, trace, key, 1000, drive, 0, 1))
+                    if i:
+                        samples[key].append(result["step_ms"])
+            medians = {k: statistics.median(values) for k, values in samples.items()}
+            report["ant_step_ms"] = medians
+            # Strict parity is measured on the release host. CI shares its CPU.
+            assert medians["active-set"] <= 1.15 * medians["active-set-v3"], medians
+            assert medians["active-set"] <= 1.05 * medians["mujoco"], medians
             call("--run-mechanism", packed, trace, "active-set-v3", 1000, drive, 0, 1)
             original = errors(np.loadtxt(trace, delimiter=",", skiprows=1), ref, ant.nq)
             report["independent_active_set"] = original
