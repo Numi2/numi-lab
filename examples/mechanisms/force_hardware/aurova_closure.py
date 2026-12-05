@@ -61,7 +61,7 @@ def infer_effort(closure, profile):
     return effort
 
 
-def rise(t, signal):
+def rise(t, signal, *, sample_intervals=False):
     finite = np.isfinite(signal)
     if finite.sum() < 10:
         return None
@@ -69,6 +69,7 @@ def rise(t, signal):
     peak = int(np.nanargmax(signal))
     amplitude = signal[peak] - base
     points = []
+    intervals = []
     for fraction in (0.1, 0.9):
         threshold = base + fraction * amplitude
         crosses = np.flatnonzero(
@@ -77,6 +78,8 @@ def rise(t, signal):
         if not len(crosses):
             return None
         k = crosses[0]
+        if sample_intervals:
+            intervals.append([float(t[k]), float(t[k + 1])])
         points.append(
             float(
                 t[k]
@@ -88,11 +91,42 @@ def rise(t, signal):
     duration = points[1] - points[0]
     if duration <= 0:
         return None
-    return {
+    result = {
         "t10": points[0],
         "t90": points[1],
         "riseS": duration,
         "meanLoadingRateNPerS": float(0.8 * amplitude / duration),
+    }
+
+    if sample_intervals:
+        result["crossingSamplePairsS"] = intervals
+        result["forceChange10To90N"] = float(0.8 * amplitude)
+    return result
+
+
+def check_sampled_rate(reference, predicted, limit_pct):
+    """Vary each crossing within its two samples, keeping observed amplitude fixed."""
+    if not np.isfinite(limit_pct) or limit_pct <= 0:
+        raise ValueError("Rate tolerance must be positive and finite")
+    if not reference or not predicted:
+        return {"status": "unresolved", "limitPct": limit_pct, "reason": "missing rise"}
+    early, late = reference["crossingSamplePairsS"]
+    # Relative rate = predicted rate times plausible measured duration / force change.
+    factor = predicted["meanLoadingRateNPerS"] / reference["forceChange10To90N"]
+    low = factor * max(0.0, late[0] - early[1])
+    high = factor * (late[1] - early[0])
+    best = 100 * max(0.0, low - 1.0, 1.0 - high)
+    worst = 100 * max(abs(low - 1.0), abs(high - 1.0))
+    status = "unresolved"
+    if worst < limit_pct:
+        status = "pass"
+    elif best >= limit_pct:
+        status = "fail"
+    return {
+        "status": status,
+        "limitPct": limit_pct,
+        "bestErrorPct": best,
+        "worstErrorPct": worst,
     }
 
 

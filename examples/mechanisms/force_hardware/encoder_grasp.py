@@ -6,14 +6,21 @@ import json
 from pathlib import Path
 
 import numpy as np
-from aurova_closure import FIXTURE, infer_effort, rise
+from aurova_closure import FIXTURE, check_sampled_rate, infer_effort, rise
 from jaw_fixture import oracle, replay
 from replay_aperture import read_samples
 
 
-def score(log, manifest, cli, out, mm_per_housing_width):
+def score(
+    log, manifest, cli, out, mm_per_housing_width, max_bracketed_rate_error_pct=None
+):
     if not np.isfinite(mm_per_housing_width) or mm_per_housing_width <= 0:
         raise ValueError("The independently measured housing scale must be positive")
+    if max_bracketed_rate_error_pct is not None and (
+        not np.isfinite(max_bracketed_rate_error_pct)
+        or max_bracketed_rate_error_pct <= 0
+    ):
+        raise ValueError("Rate tolerance must be positive and finite")
     t, width, force = read_samples(log)
     if not 0.25 < t[-1] <= 100 or len(t[t <= 0.25]) < 10:
         raise ValueError(
@@ -50,7 +57,7 @@ def score(log, manifest, cli, out, mm_per_housing_width):
         raise ValueError("The load-cell observation changed the simulated force")
     # Compare the entire acquisition interval covered by both integrations.
     valid = t <= grid[-1] + 1e-8
-    measured_rise = rise(t[valid], force[valid])
+    measured_rise = rise(t[valid], force[valid], sample_intervals=True)
     predicted_rise = rise(grid, native)
     peak = float(np.max(force[valid]))
     estimated = float(np.max(native))
@@ -80,6 +87,10 @@ def score(log, manifest, cli, out, mm_per_housing_width):
         "oracleMaxN": oracle_error,
         "nativeTraceSHA256": trace,
     }
+    if max_bracketed_rate_error_pct is not None:
+        result["sampledRateCheck"] = check_sampled_rate(
+            measured_rise, predicted_rise, max_bracketed_rate_error_pct
+        )
     (out / "scores.json").write_text(json.dumps(result, indent=2, allow_nan=False))
     return result
 
@@ -94,6 +105,15 @@ if __name__ == "__main__":
         required=True,
         help="Physical millimeters per projected housing width from an independent jaw-scale calibration",
     )
+    p.add_argument(
+        "--max-bracketed-rate-error-pct",
+        type=float,
+        help="Require the loading-rate error to stay below this tolerance anywhere inside the measured crossing intervals",
+    )
     result = score(**vars(p.parse_args()))
+    if "sampledRateCheck" in result and result["sampledRateCheck"]["status"] != "pass":
+        raise SystemExit(
+            "Sample-bracketed loading-rate target missed or unresolved. See scores.json."
+        )
     if result["loadingRateErrorPct"] is None:
         raise SystemExit("No scorable loading event. See scores.json.")

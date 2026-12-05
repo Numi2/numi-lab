@@ -148,6 +148,8 @@ For a new 2F-140 acquisition, supply synchronized `time_s,aperture_mm,normal_for
 python force_hardware/encoder_grasp.py "$CAPTURE" force_profiles/aurova-closure/manifest.json "$CLI" "$OUT/encoder-grasp" --mm-per-housing-width "$MM_PER_HOUSING_WIDTH"
 ~~~
 
+For a strict loading-rate check, append `--max-bracketed-rate-error-pct 1`. The report varies the two measured threshold-crossing times within their acquisition intervals while holding measured amplitude fixed. It reports the smallest and largest resulting error. Passing requires the entire range to fall below the requested limit. A range that straddles the limit is unresolved and the command returns a failure status. This checks timing resolution only. Load-cell calibration, force bandwidth and clock alignment require separate instrument evidence.
+
 ### Independent compression-machine recording
 
 The CTU workbook records both crosshead positions and two load cells on one clock. For the RP1725 specimen, fit the first loading stroke at 10 and 50 mm/s, then predict the separate 30 mm/s acquisition using its crosshead travel. Each force channel is zeroed against its initial preload. The scoring reference is their mean. This fixture describes loading of the foam between two 59 mm square plates. [Raw workbook](https://osf.io/download/crujp/) · [Instrument and geometry](https://osf.io/download/g6pjf/)
@@ -159,6 +161,13 @@ python force_hardware/ctu_compression.py test "$SOURCE/ctu-compression.xlsx" "$O
 ~~~
 
 Install openpyxl in addition to NumPy and MuJoCo 4.1.0 for the workbook reader. On the held-out stroke the predicted loading rate was 24.331 N/s and the two-cell mean was 24.383 N/s. The peaks were 26.931 N and 27.069 N. The peak and rate errors were 0.509% and 0.216%. This is an independent fixture and specimen. Fresh Robotiq force qualification remains open.
+
+To reproduce the eight-specimen comparison, fit each specimen from its 30 and 80 mm/s acquisitions. Freeze that model file before evaluating the independent 50 mm/s acquisition. Each specimen uses the common travel available at all three speeds. The scores include both load cells, peak error, interpolated 10–90% rate error, the raw-sample timing check at 1%, native traces and the MuJoCo comparison.
+
+~~~sh
+python force_hardware/ctu_compression.py panel-fit "$SOURCE/ctu-compression.xlsx" "$OUT/ctu-panel-model.json"
+python force_hardware/ctu_compression.py panel-test "$SOURCE/ctu-compression.xlsx" "$OUT/ctu-panel-model.json" --cli "$CLI" --out "$OUT/ctu-panel"
+~~~
 
 ## UR5e and Robotiq 2F-85 contact timing
 
