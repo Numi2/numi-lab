@@ -421,6 +421,15 @@ struct ChannelScore: Codable, Identifiable {
   let geomIDs: [Int]
   let contactNormal: Double?
   let contactPoint: [Double]?
+  var worstInGroup: String?
+  fileprivate var errorGroup: String {
+    switch id.split(separator: ".").first {
+    case "q": return "Position tracking (" + unit + ")"
+    case "v": return "Velocity tracking (" + unit + ")"
+    case "effort": return "Actuator effort (" + unit + ")"
+    default: return "Contact normal force (" + unit + ")"
+    }
+  }
 }
 struct LogAnalysis {
   let data: PreparedRecording, inspection: LogInspection, model: MechanismChannels
@@ -490,6 +499,20 @@ struct LogAnalysis {
           contactPoint: ids.isEmpty ? nil : [p.x, p.y, p.z]))
       predictions.append(ys)
     }
+    // Compare like physical quantities; resolve equal magnitudes at the earliest observation.
+    var leaders = [String: Int]()
+    for i in scores.indices {
+      let candidate = scores[i]
+      guard let peak = candidate.peak else { continue }
+      let group = candidate.errorGroup
+      if let current = leaders[group], let previous = scores[current].peak {
+        if peak < previous || (peak == previous && candidate.row! >= scores[current].row!) {
+          continue
+        }
+      }
+      leaders[group] = i
+    }
+    for (group, winner) in leaders { scores[winner].worstInGroup = group }
     // Keep extrema from both traces in each display bucket, even for one-sample spikes.
     plotRows = predictions.indices.map { j in
       let width = max(1, (n + 119) / 120)

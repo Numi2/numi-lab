@@ -160,6 +160,10 @@ def exercise(cli, root, render):
                 saved[k, 1:].reshape(-1, 7)[:, :3], poses[i], atol=2e-7, rtol=0
             )
         pair = report[4]
+        assert (
+            pair["worstInGroup"] == "Contact normal force (N)"
+            and "worstInGroup" not in report[5]
+        )
         assert pair["row"] == 5 and pair["step"] == 57
         assert math.isclose(pair["logTime"], 1.1148) and math.isclose(
             pair["modelTime"], 0.864

@@ -240,6 +240,20 @@ struct RecordedSignalsView: View {
     let plan = analysis.data
     let indices = analysis.plotRows[j]
     VStack(alignment: .leading, spacing: 8) {
+      let winners = analysis.scores.indices.filter { analysis.scores[$0].worstInGroup != nil }
+      if analysis.scores.filter({ $0.peak != nil }).count > winners.count {
+        ForEach(winners, id: \.self) { i in
+          let winner = analysis.scores[i]
+          if let category = winner.worstInGroup, let error = winner.peak {
+            Button(
+              "Worst \(category) · \(winner.name) · \(error.formatted(.number.precision(.significantDigits(1...6)))) \(winner.unit)"
+            ) {
+              selected = winner.id
+              jump(i)
+            }
+          }
+        }
+      }
       Picker("Recorded signal", selection: Binding(get: { s.id }, set: { selected = $0 })) {
         ForEach(analysis.scores) { Text($0.name + " (" + $0.unit + ")").tag($0.id) }
       }
