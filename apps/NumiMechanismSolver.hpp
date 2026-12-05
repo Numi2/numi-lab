@@ -105,7 +105,8 @@ public:
       : m(model), n(model->nv), mass(n * n), hessian(n * n), rhs(n),
         response(n), sparse(mj_isSparse(model)) {}
   // New runs safeguard cycling faces. Historical replays retain their iteration budget.
-  bool solve(mjData *d, bool observe, double &normal, bool safeguard = false) {
+  bool solve(mjData *d, bool observe, double &normal, bool safeguard = false,
+             bool exportContactForces = false) {
     const int count = d->nefc;
     if (count > maxRows)
       throw std::runtime_error(
@@ -209,6 +210,7 @@ public:
       }
     }
     previousRows = count;
+    if (exportContactForces) std::copy_n(forces.data(), count, d->efc_force);
     if (observe)
       for (int c = 0; c < d->ncon; ++c) {
         const auto &contact = d->contact[c];

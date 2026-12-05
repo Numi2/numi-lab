@@ -10,8 +10,11 @@ struct MechanismRecord: Codable {
   var body = 0
   var massScale = 1.0
   var backend = "projected"
+  var requiresReferenceDynamics: Bool?
   var requiresNoSlip: Bool?
   var solverRevision: Int?
+  var recording: ControlRecording?
+  var inspection: LogInspection?
   var referenceTrace: String?
   var poses: Data?
   var trace = ""
@@ -43,7 +46,9 @@ struct MechanismRecord: Codable {
     defer { try? FileManager.default.removeItem(at: dir) }
     return try action(dir)
   }
-  @discardableResult static func helper(_ args: [String], _ dir: URL, workingDirectory: URL? = nil) throws -> String {
+  @discardableResult static func helper(_ args: [String], _ dir: URL, workingDirectory: URL? = nil)
+    throws -> String
+  {
     let process = Process()
     process.executableURL = Bundle.main.bundleURL.appending(
       path: "Contents/Helpers/metalrobo_mechanism")
@@ -68,21 +73,38 @@ struct MechanismRecord: Codable {
       let model = dir.appending(path: "model.mjb")
       let inventory = dir.appending(path: "inventory.tsv")
       let capabilities = try helper(
-        ["--compile-mechanism", xml.lastPathComponent, model.path, "--inventory-out", inventory.path],
+        [
+          "--compile-mechanism", xml.lastPathComponent, model.path, "--inventory-out",
+          inventory.path,
+        ],
         dir, workingDirectory: xml.deletingLastPathComponent())
       let info = try String(contentsOf: inventory, encoding: .utf8)
       guard let size = try model.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 48 << 20
       else { throw NetworkError("Embedded model exceeds 48 MiB.") }
-      let noSlip = capabilities.split(whereSeparator: \.isNewline).contains("requires_mujoco_noslip")
+      let noSlip = capabilities.split(whereSeparator: \.isNewline).contains(
+        "requires_mujoco_noslip")
+      let reference = capabilities.split(whereSeparator: \.isNewline).contains(
+        "requires_mujoco_dynamics")
       return Self(
         name: xml.lastPathComponent, packed: try Data(contentsOf: model), inventory: info,
-        backend: noSlip ? "mujoco" : "projected", requiresNoSlip: noSlip ? true : nil, solverRevision: 4)
+        backend: noSlip || reference ? "mujoco" : "projected",
+        requiresReferenceDynamics: reference ? true : nil, requiresNoSlip: noSlip ? true : nil,
+        solverRevision: 4)
+    }
+  }
+  func channelCatalog() throws -> String {
+    try Self.scratch { dir in
+      let model = dir.appending(path: "model.mjb")
+      try packed.write(to: model)
+      return try Self.helper(["--channel-catalog", model.path], dir)
     }
   }
   mutating func run(recordPoses: Bool = true) throws {
     guard solverRevision == nil || [2, 3, 4].contains(solverRevision ?? 0) else {
       throw NetworkError("Unknown mechanism solver revision.")
     }
+    let plan = try recording?.prepare(inventory: inventory)
+    if let plan { steps = plan.steps }
     guard packed.count <= 48 << 20, ["projected", "active-set", "mujoco"].contains(backend),
       (1...10000).contains(steps), abs(drive) <= 1, massScale >= 0.05, massScale <= 20
     else { throw NetworkError("Invalid mechanism run settings.") }
@@ -103,18 +125,30 @@ struct MechanismRecord: Codable {
         args.append(url.path)
       }
       args += ["--inventory-out", index.path]
+      let req = dir.appending(path: "recording")
+      if let plan {
+        try plan.write(to: req)
+        args += ["--recording-in", req.path]
+      }
       let message = try Self.helper(args, dir)
+      if let recording,
+        try String(contentsOfFile: req.path + ".catalog", encoding: .utf8) != recording.catalog
+      {
+        throw NetworkError("Recorded actuator bindings differ from the compiled mechanism.")
+      }
       guard try String(contentsOf: index, encoding: .utf8) == inventory else {
         throw NetworkError("The embedded body and joint inventory changed.")
       }
       return (
         try String(contentsOf: file, encoding: .utf8), message,
-        recordPoses ? try Data(contentsOf: poseFile) : nil
+        recordPoses ? try Data(contentsOf: poseFile) : nil,
+        plan != nil && recordPoses ? try LogInspection(request: req) : nil
       )
     }
     trace = output.0
     diagnostics = output.1
     poses = output.2
+    inspection = output.3
     referenceTrace = nil
   }
   mutating func compare() throws {
@@ -130,6 +164,12 @@ struct MechanismRecord: Codable {
     var new = self
     try new.run()
     try Self.match(trace, new.trace)
+    if recording != nil {
+      guard let inspection, let fresh = new.inspection else {
+        throw NetworkError("Missing recorded results.")
+      }
+      try inspection.verify(fresh)
+    }
     guard let poses, let reproduced = new.poses, poses.count == reproduced.count else {
       throw NetworkError("Missing or incomplete mechanism preview frames.")
     }
@@ -212,7 +252,8 @@ struct BenchProject: Codable {
     if lift != nil {
       try lift!.run()
     } else {
-      guard mechanism!.solverRevision == nil || [2, 3, 4].contains(mechanism!.solverRevision ?? 0) else {
+      guard mechanism!.solverRevision == nil || [2, 3, 4].contains(mechanism!.solverRevision ?? 0)
+      else {
         throw NetworkError("Unknown mechanism solver revision.")
       }
       mechanism!.solverRevision = 4
@@ -238,17 +279,62 @@ struct BenchProject: Codable {
       try lift.parameters.validate()
       for t in lift.trials { try t.validate() }
     }
+    if let m = doc.mechanism, m.recording != nil || m.inspection != nil { _ = try LogAnalysis(m) }
     return doc
   }
   func write(_ url: URL) throws {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
-    try encoder.encode(self).write(to: url, options: .atomic)
+    let data = try encoder.encode(self)
+    guard data.count <= 128 << 20 else { throw NetworkError("Workbench file exceeds 128 MiB.") }
+    try data.write(to: url, options: .atomic)
   }
   static func command(_ args: [String]) throws -> Bool {
     guard let op = args.first else { return false }
     func url(_ i: Int) -> URL { URL(fileURLWithPath: args[i]) }
     switch op {
+    case "--suggest-controls", "--record-controls":
+      guard args.count == 4 || (op == "--record-controls" && args.count == 5) else {
+        throw NetworkError(
+          "Supply DOCUMENT LOG.csv OUTPUT and optionally a mapping JSON for --record-controls.")
+      }
+      var doc = try read(url(1))
+      guard let m = doc.mechanism else { throw NetworkError("Choose an imported mechanism.") }
+      let draft = try RecordingDraft(m, url(2))
+      if op == "--suggest-controls" {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try enc.encode(draft.mapping).write(to: url(3), options: .atomic)
+      } else {
+        let map =
+          try args.count == 5
+          ? JSONDecoder().decode(LogMapping.self, from: Data(contentsOf: url(4))) : draft.mapping
+        doc.mechanism!.recording = draft.record(map)
+        try doc.run()
+        try doc.write(url(3))
+      }
+    case "--inspect-errors", "--export-recording", "--render-error":
+      guard args.count == (op == "--render-error" ? 4 : 3), let m = try read(url(1)).mechanism
+      else {
+        throw NetworkError(
+          "Supply a mechanism study and an output file. For --render-error also supply the channel ID."
+        )
+      }
+      let a = try LogAnalysis(m)
+      if op == "--render-error" {
+        guard let j = a.scores.firstIndex(where: { $0.id == args[2] }), let f = a.focus(j) else {
+          throw NetworkError("Choose a measured channel.")
+        }
+        try MainActor.assumeIsolated {
+          try MechanismSceneView.exportPNG(m, fraction: 0, focus: f, to: url(3))
+        }
+      } else if op == "--inspect-errors" {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try enc.encode(a.scores).write(to: url(2), options: .atomic)
+      } else {
+        try a.csv().write(to: url(2), atomically: true, encoding: .utf8)
+      }
     case "--make-lift":
       guard args.count == 2 else { throw NetworkError("--make-lift OUTPUT.numibench") }
       var doc = example()
@@ -298,10 +384,14 @@ struct BenchProject: Codable {
           to: url(2), atomically: true, encoding: .utf8)
       }
     case "--render-bench":
-      guard args.count == 4, let fraction = Double(args[2]), let mechanism = try read(url(1)).mechanism else {
+      guard args.count == 4, let fraction = Double(args[2]),
+        let mechanism = try read(url(1)).mechanism
+      else {
         throw NetworkError("--render-bench MECHANISM FRACTION OUTPUT.png")
       }
-      try MainActor.assumeIsolated { try MechanismSceneView.exportPNG(mechanism, fraction: fraction, to: url(3)) }
+      try MainActor.assumeIsolated {
+        try MechanismSceneView.exportPNG(mechanism, fraction: fraction, to: url(3))
+      }
     case "--compare-bench":
       guard args.count == 3 else { throw NetworkError("--compare-bench MECHANISM OUTPUT") }
       var doc = try read(url(1))

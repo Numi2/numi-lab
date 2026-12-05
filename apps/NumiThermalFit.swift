@@ -9,7 +9,12 @@ struct StudyCSV {
         guard let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes <= 8 << 20 else {
             throw NetworkError("Choose a CSV file below 8 MiB.")
         }
-        var text = try String(contentsOf: url, encoding: .utf8)
+        try self.init(data: Data(contentsOf: url))
+    }
+    init(data: Data) throws {
+        guard data.count <= 8 << 20, var text = String(data: data, encoding: .utf8) else {
+            throw NetworkError("Choose a UTF-8 CSV file below 8 MiB.")
+        }
         if text.first == "\u{feff}" { text.removeFirst() }
         var records = [[String]](), row = [String](), field = ""
         var quoted = false, afterQuote = false
@@ -43,6 +48,16 @@ struct StudyCSV {
               Set(names).count == names.count else { throw NetworkError("Use distinct, nonempty CSV column names.") }
         headers = names
         rows = Array(records.dropFirst())
+    }
+
+    func numericColumn(_ name: String) throws -> [Double] {
+        guard let index = headers.firstIndex(of: name) else { throw NetworkError("Missing CSV column: " + name) }
+        return try rows.enumerated().map { i, row in
+            guard row.count == headers.count, let x = Double(row[index]), x.isFinite else {
+                throw NetworkError("Invalid value for " + name + " on CSV row " + String(i+2) + ".")
+            }
+            return x
+        }
     }
 
     func curve(time: String, signal: String) throws -> StudyCurve {

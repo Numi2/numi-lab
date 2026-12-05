@@ -1,0 +1,327 @@
+"""Check the public recorder, original log sampling and peak context against an XML-based MuJoCo oracle."""
+
+import argparse
+import base64
+import csv
+import json
+import math
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import tempfile
+
+import mujoco
+import numpy as np
+
+
+def run(cli, *args, ok=True):
+    p = subprocess.run([cli, *args], capture_output=True, text=True)
+    assert (p.returncode == 0) == ok, (args, p.stdout, p.stderr)
+    return p.stdout
+
+
+XML = """<mujoco model="Instrumented test stand"><option timestep=".002" noslip_iterations="1"/>
+<worldbody><geom name="floor" type="plane" size="1 1 .1"/>
+<body name="carriage" pos="0 0 .048"><joint name="height" type="slide" axis="0 0 1"/>
+<geom name="foot" type="sphere" size=".05" mass="1"/></body>
+<body name="rotor" pos=".18 0 .16"><joint name="shaft" damping=".03" axis="0 1 0"/>
+<geom name="arm" type="capsule" fromto="0 0 0 .12 0 0" size=".012" mass=".2"/></body></worldbody>
+<actuator><motor name="preload" joint="height"/><position name="servo" joint="shaft" kp="2" ctrlrange="-.4 .4"/></actuator>
+<keyframe><key name="loaded" time=".75" ctrl="2 0"/></keyframe></mujoco>"""
+
+MS = np.array([0.0, 3.2, 4.8, 10.0, 71.0, 114.8, 199.4, 266.12, 298.0, 401.8, 500.0])
+DEG = np.array([4.0, 5.0, -6.0, 55.0, 8.0, -10.0, 13.0, -6.0, 12.0, 2.0, -4.0])
+
+
+def oracle(xml, linear):
+    m = mujoco.MjModel.from_xml_path(str(xml))
+    d = mujoco.MjData(m)
+    mujoco.mj_resetDataKeyframe(m, d, 0)
+    ticks = np.floor(MS / (m.opt.timestep * 1000) + 0.5).astype(int)
+    rows, poses, contacts, clipped = [], [], [], 0
+    for step in range(ticks[-1] + 1):
+        t = step * m.opt.timestep
+        idx = np.searchsorted(MS, t * 1000 + 1e-10, side="right") - 1
+        val = math.radians(np.interp(t * 1000, MS, DEG) if linear else DEG[idx])
+        d.ctrl[1] = np.clip(val, -0.4, 0.4)
+        clipped += int(val != d.ctrl[1] and step < ticks[-1])
+        mujoco.mj_forward(m, d)
+        force = 0.0
+        point = None
+        for i, c in enumerate(d.contact):
+            f = np.zeros(6)
+            mujoco.mj_contactForce(m, d, i, f)
+            if set(c.geom) == {0, 1} and c.efc_address >= 0:
+                force += f[0]
+                point = c.pos.copy()
+        for _ in np.where(ticks == step)[0]:
+            rows.append(
+                [d.time, d.ctrl[1], d.qpos[1], d.qvel[1], d.qfrc_actuator[0], force]
+            )
+            poses.append(d.geom_xpos.copy())
+            contacts.append(point)
+        if step < ticks[-1]:
+            mujoco.mj_step(m, d)
+    return np.array(rows), poses, contacts, clipped
+
+
+def exercise(cli, root, render):
+    root.mkdir(parents=True, exist_ok=True)
+    xml, bench, log = (
+        root / "stand.xml",
+        root / "stand.numibench",
+        root / "instrumented.csv",
+    )
+    xml.write_text(XML)
+    run(cli, "--make-mechanism", xml, bench)
+    baseline, *_ = oracle(xml, False)
+    headers = [
+        "time [ms]",
+        "ctrl.servo [deg]",
+        "shaft.position [deg]",
+        "v.shaft [rpm]",
+        "effort.height [mN]",
+        "normal.floor.foot [N]",
+        "contact_normal [N]",
+        "comment",
+    ]
+    with log.open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(headers)
+        for i, (t, u, q, v, effort, force) in enumerate(baseline):
+            writer.writerow(
+                [
+                    1000 + MS[i],
+                    DEG[i],
+                    math.degrees(q) + (10 if i == 3 else 0),
+                    v * 60 / (2 * math.pi),
+                    effort * 1000,
+                    force + (4 if i == 5 else 0),
+                    force,
+                    "unused",
+                ]
+            )
+    mapfile = root / "mapping.json"
+    run(cli, "--suggest-controls", bench, log, mapfile)
+    mapping = json.loads(mapfile.read_text())
+    targets = [b["target"] for b in mapping["channels"]]
+    assert targets == [
+        "",
+        "ctrl.1",
+        "q.1",
+        "v.1",
+        "effort.0",
+        "pair.0.1",
+        "normal",
+        "",
+    ], targets
+    result = {}
+    for linear in [False, True]:
+        mode = "linear" if linear else "hold"
+        mapping["interpolation"] = mode
+        mapfile.write_text(json.dumps(mapping))
+        doc = root / (mode + ".numibench")
+        run(cli, "--record-controls", bench, log, doc, mapfile)
+        run(cli, "--verify-bench", doc)
+        run(cli, "--inspect-errors", doc, root / (mode + ".json"))
+        run(cli, "--export-recording", doc, root / (mode + ".csv"))
+        y, poses, contacts, clipped = oracle(xml, linear)
+        report = json.loads((root / (mode + ".json")).read_text())
+        with (root / (mode + ".csv")).open() as f:
+            aligned = list(csv.reader(f))[1:]
+        actual = np.array(aligned, dtype=float)
+        np.testing.assert_allclose(actual[:, 0], 1 + MS / 1000, atol=1e-13, rtol=0)
+        np.testing.assert_allclose(
+            actual[:, [1, 3, 5, 7, 9, 11, 13]],
+            y[:, [0, 1, 2, 3, 4, 5, 5]],
+            atol=1e-10,
+            rtol=1e-11,
+        )
+        assert report[0]["clippedSteps"] == clipped and clipped > 0
+        assert np.all(actual[:, 9] == 2), "unmapped keyframe preload was overwritten"
+        measured = [i for i, r in enumerate(report) if "peak" in r]
+        mechanism = json.loads(doc.read_text())["mechanism"]
+        saved = np.frombuffer(
+            base64.b64decode(mechanism["inspection"]["poses"]), dtype="<f4"
+        ).reshape(len(measured), -1)
+        for k, j in enumerate(measured):
+            score = report[j]
+            i = score["row"]
+            errors = np.abs(actual[:, 2 + j * 2] - actual[:, 3 + j * 2])
+            assert i == np.argmax(errors) and math.isclose(
+                score["peak"], errors[i], abs_tol=1e-12
+            )
+            assert math.isclose(
+                score["rms"], np.sqrt(np.mean(errors**2)), abs_tol=1e-11
+            )
+            assert abs(saved[k, 0] - y[i, 0]) < 1e-6
+            np.testing.assert_allclose(
+                saved[k, 1:].reshape(-1, 7)[:, :3], poses[i], atol=2e-7, rtol=0
+            )
+        pair = report[4]
+        assert pair["row"] == 5 and pair["step"] == 57
+        assert math.isclose(pair["logTime"], 1.1148) and math.isclose(
+            pair["modelTime"], 0.864
+        )
+        assert pair["geomIDs"] == [0, 1] and pair["contact"] == "floor ↔ foot"
+        np.testing.assert_allclose(
+            pair["contactPoint"], contacts[5], rtol=0, atol=1e-12
+        )
+        assert math.isclose(pair["contactNormal"], y[5, 5], abs_tol=1e-9)
+        if not linear:
+            assert (
+                report[1]["joint"] == "shaft"
+                and report[1]["row"] == 3
+                and not report[1]["geomIDs"]
+            )
+            assert math.isclose(report[1]["peak"], math.radians(10))
+            assert math.isclose(pair["peak"], 4, abs_tol=1e-10)
+            if render:
+                run(cli, "--render-error", doc, "pair.0.1", root / "contact.png")
+                run(cli, "--render-error", doc, "q.1", root / "joint.png")
+        result[mode] = dict(
+            maxOracleDifference=float(
+                np.max(
+                    np.abs(
+                        actual[:, [1, 3, 5, 7, 9, 11, 13]] - y[:, [0, 1, 2, 3, 4, 5, 5]]
+                    )
+                )
+            ),
+            clipped=clipped,
+            peakContact=pair,
+        )
+    focus_map = dict(mapping, interpolation="hold")
+    focus_map["channels"] = sorted(
+        mapping["channels"], key=lambda b: b["target"] != "pair.0.1"
+    )
+    mapfile.write_text(json.dumps(focus_map))
+    run(cli, "--record-controls", bench, log, root / "force-focus.numibench", mapfile)
+
+    # Check invalid assignments, dimensions, log shape, and an altered embedded peak.
+    for kind in (
+        "duplicate",
+        "units",
+        "nonfinite",
+        "reversed",
+        "long",
+        "controls-only",
+        "native",
+        "corruption",
+        "range-edit",
+    ):
+        mapping["interpolation"] = "hold"
+        spec = json.loads(json.dumps(mapping))
+        source = log
+        if kind == "corruption":
+            contents = json.loads((root / "hold.numibench").read_text())
+            contents["mechanism"]["inspection"]["peaks"][4]["a"] = 2
+            bad = root / "invalid.numibench"
+            bad.write_text(json.dumps(contents))
+            run(cli, "--verify-bench", bad, ok=False)
+            continue
+        if kind == "range-edit":
+            contents = json.loads(bench.read_text())
+            contents["mechanism"]["rangeEdits"] = "actuator 1 -.05 .05"
+            edited = root / "edit.numibench"
+            edited.write_text(json.dumps(contents))
+            mapfile.write_text(json.dumps(mapping))
+            doc = root / "limited.numibench"
+            run(cli, "--record-controls", edited, log, doc, mapfile)
+            run(cli, "--export-recording", doc, root / "limited.csv")
+            with (root / "limited.csv").open() as f:
+                assert (
+                    max(abs(float(row[3])) for row in list(csv.reader(f))[1:]) <= 0.05
+                )
+            continue
+        if kind == "duplicate":
+            spec["channels"][-1].update(target="q.1", unit="rad")
+        if kind == "units":
+            spec["channels"][2]["unit"] = "N"
+        if kind in ("nonfinite", "reversed", "long"):
+            lines = list(csv.reader(log.read_text().splitlines()))
+            lines[-1][0] = {"nonfinite": "NaN", "reversed": "1001", "long": "80000"}[
+                kind
+            ]
+            source = root / "invalid.csv"
+            with source.open("w") as f:
+                csv.writer(f).writerows(lines)
+        if kind in ("controls-only", "native"):
+            for b in spec["channels"]:
+                b["target"] = ""
+            spec["channels"][1].update(
+                target="ctrl.0" if kind == "native" else "ctrl.1",
+                unit="mN" if kind == "native" else "deg",
+                modelUnit="N" if kind == "native" else "rad",
+            )
+        mapfile.write_text(json.dumps(spec))
+        ok = kind in ("controls-only", "native")
+        run(
+            cli,
+            "--record-controls",
+            bench,
+            source,
+            root / "subset.numibench",
+            mapfile,
+            ok=ok,
+        )
+        if ok:
+            run(cli, "--verify-bench", root / "subset.numibench")
+    # Test the independent solver reading the same controls and reporting its own contact forces.
+    native_xml = root / "native.xml"
+    native_xml.write_text(XML.replace(' noslip_iterations="1"', ""))
+    native_base = root / "independent-base.numibench"
+    run(cli, "--make-mechanism", native_xml, native_base)
+    state = json.loads(native_base.read_text())
+    state["mechanism"]["backend"] = "active-set"
+    native_base.write_text(json.dumps(state))
+    mapping["interpolation"] = "hold"
+    mapfile.write_text(json.dumps(mapping))
+    native = root / "independent.numibench"
+    run(cli, "--record-controls", native_base, log, native, mapfile)
+    run(cli, "--compare-bench", native, native)
+    run(cli, "--verify-bench", native)
+    run(cli, "--inspect-errors", native, root / "independent.json")
+    rr = json.loads((root / "independent.json").read_text())
+    assert (
+        rr[4]["row"] == 5
+        and abs(rr[4]["peak"] - 4) < 1e-7
+        and rr[4]["contactNormal"] > 1
+    )
+    assert rr[3]["peak"] < 1e-10 and rr[1]["joint"] == "shaft"
+    (root / "oracle.json").write_text(json.dumps(result, indent=2))
+    print(
+        "Recorded controls, sample alignment, clipping, peak poses, contact context, cross-checks and rejection cases passed."
+    )
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("cli", type=Path)
+    p.add_argument("--helper", type=Path)
+    p.add_argument("--output", type=Path)
+    p.add_argument("--render", action="store_true")
+    a = p.parse_args()
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        cli = a.cli.resolve()
+        if a.helper:
+            contents = tmp / "Numi Recording Test.app/Contents"
+            for sub in ["MacOS", "Helpers"]:
+                (contents / sub).mkdir(parents=True, exist_ok=True)
+            (contents / "Info.plist").write_bytes(
+                plistlib.dumps(
+                    dict(
+                        CFBundleExecutable=cli.name,
+                        CFBundleIdentifier="com.numi.recording-test",
+                        CFBundlePackageType="APPL",
+                        CFBundleVersion="1",
+                    )
+                )
+            )
+            (contents / "Helpers/metalrobo_mechanism").symlink_to(a.helper.resolve())
+            for sub in ["lib", "Frameworks"]:
+                (contents / sub).symlink_to(cli.parent.parent / sub)
+            shutil.copy2(cli, contents / "MacOS" / cli.name)
+            cli = contents / "MacOS" / cli.name
+        exercise(cli, a.output or tmp / "results", a.render)

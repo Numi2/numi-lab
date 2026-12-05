@@ -22,6 +22,27 @@ final class BenchWindow: NSObject, NSWindowDelegate {
     window.center()
     check = { (try? doc.verify()) != nil }
   }
+  // Drive the visible native button, then wait for SceneKit to install the selected peak frame.
+  func checkPeakButton() async -> Bool {
+    func view(_ id: String) -> NSView? {
+      var pending = [window.contentView].compactMap { $0 }
+      while let node = pending.popLast() {
+        if node.identifier?.rawValue == id { return node }
+        pending.append(contentsOf: node.subviews)
+      }
+      return nil
+    }
+    var pressed = false
+    for _ in 0..<40 {
+      if !pressed, let button = view("recording.inspectPeak") as? NSButton {
+        button.performClick(nil)
+        pressed = true
+      }
+      if pressed, view("recording.focusedScene") != nil { return true }
+      try? await Task.sleep(for: .milliseconds(100))
+    }
+    return false
+  }
   func present() { window.makeKeyAndOrderFront(nil) }
   func windowWillClose(_ notification: Notification) { onClose?() }
 }
@@ -55,6 +76,61 @@ private struct BenchView: View {
   @State private var playing = false
   @State private var heightBounds = 0.0...1.0
   @State private var durationSteps = 100
+  @State private var draft: RecordingDraft?
+  @State private var analysis: LogAnalysis?
+  @State private var focus: LogFocus?
+  @State private var focusedScore: ChannelScore?
+  private func refreshRecording() {
+    focus = nil
+    focusedScore = nil
+    playing = false
+    if let m = doc.mechanism, m.recording != nil {
+      do { analysis = try LogAnalysis(m) } catch {
+        analysis = nil
+        status = error.localizedDescription
+      }
+    } else {
+      analysis = nil
+    }
+    durationSteps = doc.mechanism?.steps ?? durationSteps
+  }
+  private func chooseRecording(remap: Bool = false) {
+    guard let mechanism = doc.mechanism else { return }
+    var file: URL?
+    if !remap {
+      let panel = NSOpenPanel()
+      panel.allowedContentTypes = [.commaSeparatedText]
+      guard panel.runModal() == .OK, let url = panel.url else { return }
+      file = url
+    }
+    let source = file
+    busy = true
+    Task {
+      do {
+        draft = try await Task.detached(priority: .userInitiated) {
+          try RecordingDraft(mechanism, source)
+        }.value
+      } catch { status = error.localizedDescription }
+      busy = false
+    }
+  }
+  private func attach(_ recording: ControlRecording?) {
+    execute { input in
+      var result = input
+      result.mechanism!.recording = recording
+      if recording == nil { result.mechanism!.steps = 100 }
+      try result.run()
+      return result
+    }
+  }
+  private func inspect(_ j: Int) {
+    guard let a = analysis, let f = a.focus(j) else { return }
+    playing = false
+    let score = a.scores[j]
+    fraction = Double(score.step ?? 0) / Double(a.data.steps)
+    focus = f
+    focusedScore = score
+  }
   private func refresh() {
     var pts = [PlotPoint]()
     if let lift = doc.lift, lift.trials.indices.contains(trial),
@@ -104,6 +180,7 @@ private struct BenchView: View {
         if let p = doc.lift?.parameters { advanced = p }
         changed = false
         status = "Run complete"
+        refreshRecording()
         refresh()
       } catch { status = error.localizedDescription }
       busy = false
@@ -146,7 +223,7 @@ private struct BenchView: View {
         (doc.mechanism?.name ?? "Motor-driven lift") + (csv ? ".csv" : ".numibench")
       guard panel.runModal() == (.OK), let url = panel.url else { return }
       if csv {
-        try (doc.lift?.csv() ?? doc.mechanism!.trace).write(
+        try (analysis?.csv() ?? doc.lift?.csv() ?? doc.mechanism!.trace).write(
           to: url, atomically: true, encoding: .utf8)
       } else {
         try doc.write(url)
@@ -276,185 +353,266 @@ private struct BenchView: View {
     }.accessibilityElement(children: .combine)
   }
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 12) {
-        if let lift = doc.lift {
-          HStack {
-            Text("Motor-driven lift").font(.title)
-            Spacer()
-            Button("Import sensor CSV…") { chooseRun() }
-          }
-          HStack {
-            Text("Moving load (kg)")
-            TextField("kg", text: $massText).frame(width: 75)
-            Button("Run") { run() }
-            Button("Fit calibration runs") { run(true) }.disabled(
-              !lift.trials.contains(where: \.calibration))
-          }
-          DisclosureGroup("Motor, transmission and thermal parameters") {
-            Grid(alignment: .leading) {
-              GridRow {
-                Text("Gear reduction")
-                TextField("ratio", value: $advanced.ratio, format: .number)
-                Text("Drum radius (m)")
-                TextField("radius", value: $advanced.radius, format: .number)
+    ScrollViewReader { proxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          if let lift = doc.lift {
+            HStack {
+              Text("Motor-driven lift").font(.title)
+              Spacer()
+              Button("Import sensor CSV…") { chooseRun() }
+            }
+            HStack {
+              Text("Moving load (kg)")
+              TextField("kg", text: $massText).frame(width: 75)
+              Button("Run") { run() }
+              Button("Fit calibration runs") { run(true) }.disabled(
+                !lift.trials.contains(where: \.calibration))
+            }
+            DisclosureGroup("Motor, transmission and thermal parameters") {
+              Grid(alignment: .leading) {
+                GridRow {
+                  Text("Gear reduction")
+                  TextField("ratio", value: $advanced.ratio, format: .number)
+                  Text("Drum radius (m)")
+                  TextField("radius", value: $advanced.radius, format: .number)
+                }
+                GridRow {
+                  Text("Motor count")
+                  TextField("count", value: $advanced.motors, format: .number)
+                  Text("Current limit per motor (A)")
+                  TextField("A", value: $advanced.currentLimit, format: .number)
+                }
+                GridRow {
+                  Text("Resistance at 20 °C (Ω)")
+                  TextField("Ω", value: $advanced.resistance, format: .number)
+                  Text("Ambient (°C)")
+                  TextField("°C", value: $advanced.ambient, format: .number)
+                }
+                GridRow {
+                  Text("Winding capacity (J/K)")
+                  TextField("J/K", value: $advanced.windingCapacity, format: .number)
+                  Text("Case capacity (J/K)")
+                  TextField("J/K", value: $advanced.caseCapacity, format: .number)
+                }
+              }.textFieldStyle(.roundedBorder)
+            }
+            HStack {
+              Picker("Recording", selection: $trial) {
+                ForEach(lift.trials.indices, id: \.self) { i in
+                  Text(
+                    lift.trials[i].name
+                      + (lift.trials[i].calibration ? " · calibration" : " · evaluation")
+                  ).tag(i)
+                }
               }
-              GridRow {
-                Text("Motor count")
-                TextField("count", value: $advanced.motors, format: .number)
-                Text("Current limit per motor (A)")
-                TextField("A", value: $advanced.currentLimit, format: .number)
+              Picker("Signal", selection: $channel) {
+                ForEach(LiftRecord.channels.indices, id: \.self) { i in
+                  Text(LiftRecord.channels[i]).tag(i)
+                }
               }
-              GridRow {
-                Text("Resistance at 20 °C (Ω)")
-                TextField("Ω", value: $advanced.resistance, format: .number)
-                Text("Ambient (°C)")
-                TextField("°C", value: $advanced.ambient, format: .number)
+            }
+            HStack {
+              if lift.predictions.indices.contains(trial), !lift.predictions[trial].isEmpty {
+                carriage(lift)
               }
-              GridRow {
-                Text("Winding capacity (J/K)")
-                TextField("J/K", value: $advanced.windingCapacity, format: .number)
-                Text("Case capacity (J/K)")
-                TextField("J/K", value: $advanced.caseCapacity, format: .number)
-              }
-            }.textFieldStyle(.roundedBorder)
-          }
-          HStack {
-            Picker("Recording", selection: $trial) {
-              ForEach(lift.trials.indices, id: \.self) { i in
+              plot()
+            }
+            if lift.trials.indices.contains(trial), lift.predictions.indices.contains(trial),
+              !lift.predictions[trial].isEmpty
+            {
+              let i = sampleIndex(lift.trials[trial].samples)
+              let sample = lift.trials[trial].samples[i]
+              let value = lift.predictions[trial][i][channel]
+              HStack {
+                Button(playing ? "Pause" : "Play") {
+                  if !playing && fraction >= 1 { fraction = 0 }
+                  playing.toggle()
+                }
+                Slider(value: $fraction, in: 0...1, onEditingChanged: { if $0 { playing = false } })
+                  .accessibilityLabel("Recording time")
                 Text(
-                  lift.trials[i].name
-                    + (lift.trials[i].calibration ? " · calibration" : " · evaluation")
-                ).tag(i)
+                  "\(sample.t.formatted()) s   Predicted \(value.formatted())   Measured \(LiftRecord.measured(sample,channel)?.formatted() ?? "—")"
+                ).monospacedDigit()
               }
             }
-            Picker("Signal", selection: $channel) {
-              ForEach(LiftRecord.channels.indices, id: \.self) { i in
-                Text(LiftRecord.channels[i]).tag(i)
-              }
-            }
-          }
-          HStack {
-            if lift.predictions.indices.contains(trial), !lift.predictions[trial].isEmpty {
-              carriage(lift)
-            }
-            plot()
-          }
-          if lift.trials.indices.contains(trial), lift.predictions.indices.contains(trial),
-            !lift.predictions[trial].isEmpty
-          {
-            let i = sampleIndex(lift.trials[trial].samples)
-            let sample = lift.trials[trial].samples[i]
-            let value = lift.predictions[trial][i][channel]
-            HStack {
-              Button(playing ? "Pause" : "Play") {
-                if !playing && fraction >= 1 { fraction = 0 }
-                playing.toggle()
-              }
-              Slider(value: $fraction, in: 0...1, onEditingChanged: { if $0 { playing = false } })
-                .accessibilityLabel("Recording time")
+            if let s = lift.score(trial, channel) {
               Text(
-                "\(sample.t.formatted()) s   Predicted \(value.formatted())   Measured \(LiftRecord.measured(sample,channel)?.formatted() ?? "—")"
-              ).monospacedDigit()
+                "RMS error \(s.0.formatted())   ·   Peak error \(s.1.formatted())   ·   \(s.2) measurements"
+              )
+            } else {
+              Text("Prediction only for this signal").foregroundStyle(.secondary)
             }
-          }
-          if let s = lift.score(trial, channel) {
-            Text(
-              "RMS error \(s.0.formatted())   ·   Peak error \(s.1.formatted())   ·   \(s.2) measurements"
-            )
-          } else {
-            Text("Prediction only for this signal").foregroundStyle(.secondary)
-          }
-          if let worst = lift.trials.indices.compactMap({ i in
-            lift.score(i, channel).map { (i, $0.0) }
-          }).max(by: { $0.1 < $1.1 }) {
-            Button("Largest RMS for this signal · " + lift.trials[worst.0].name) { trial = worst.0 }
-          }
-          if let fit = lift.fitLog { Text(fit).foregroundStyle(.secondary) }
-        } else if let mech = doc.mechanism {
-          Text(mech.name).font(.title)
-          if mech.poses != nil {
-            MechanismPreview(model: mech, fraction: fraction).frame(minHeight: 130, maxHeight: 220)
+            if let worst = lift.trials.indices.compactMap({ i in
+              lift.score(i, channel).map { (i, $0.0) }
+            }).max(by: { $0.1 < $1.1 }) {
+              Button("Largest RMS for this signal · " + lift.trials[worst.0].name) {
+                trial = worst.0
+              }
+            }
+            if let fit = lift.fitLog { Text(fit).foregroundStyle(.secondary) }
+          } else if let mech = doc.mechanism {
             HStack {
-              Text("Replay")
-              Slider(value: $fraction, in: 0...1)
-              Text(fraction.formatted(.percent.precision(.fractionLength(0))))
+              Text(mech.name).font(.title)
+              Spacer()
+              Button(mech.recording == nil ? "Import recording…" : "Replace recording…") {
+                chooseRecording()
+              }.disabled(changed)
             }
-          }
+            if let r = mech.recording {
+              HStack {
+                Text(r.name).font(.headline)
+                Text(r.mapping.interpolation == "hold" ? "Hold last value" : "Linear interpolation")
+                  .foregroundStyle(.secondary)
+                Spacer()
+                Button("Edit mapping…") { chooseRecording(remap: true) }.disabled(changed)
+                Button("Remove recording") { attach(nil) }.disabled(changed)
+              }
+            }
+            if mech.poses != nil {
+              MechanismPreview(model: mech, fraction: fraction, focus: focus).frame(
+                minHeight: 150, maxHeight: 250
+              ).id("mechanism-preview")
+              HStack {
+                Button(playing ? "Pause" : "Play") {
+                  if !playing && fraction >= 1 { fraction = 0 }
+                  focus = nil
+                  focusedScore = nil
+                  playing.toggle()
+                }
+                Slider(
+                  value: Binding(
+                    get: { fraction },
+                    set: {
+                      fraction = $0
+                      focus = nil
+                      focusedScore = nil
+                      playing = false
+                    }), in: 0...1
+                )
+                .accessibilityLabel("Mechanism replay time")
+                Text(fraction.formatted(.percent.precision(.fractionLength(0))))
+              }
+            }
 
-          let elements = mech.inventory.split(separator: "\n")
-          let bodies = elements.filter { $0.hasPrefix("body\t") }
-          HStack {
-            Picker("Body", selection: $bodyID) {
-              ForEach(Array(bodies.enumerated()), id: \.offset) { i, line in
-                let f = line.components(separatedBy: "\t")
-                Text(f.count > 2 && !f[2].isEmpty ? "\(i)  " + f[2] : "Body \(i)").tag(i)
+            if let s = focusedScore, let step = s.step, let t = s.modelTime, let log = s.logTime {
+              VStack(alignment: .leading, spacing: 3) {
+                Text(s.name + " · step " + String(step)).font(.headline).accessibilityIdentifier(
+                  "recording.focusedPeak")
+                Text(
+                  "Log \(log.formatted(.number.precision(.fractionLength(0...9)))) s · Model \(t.formatted(.number.precision(.fractionLength(0...9)))) s · Measured \(s.logged!.formatted(.number.precision(.significantDigits(1...7)))) \(s.unit) · Simulated \(s.simulated!.formatted(.number.precision(.significantDigits(1...7)))) \(s.unit)"
+                )
+                if let joint = s.joint { Text("Joint · " + joint) }
+                if let contact = s.contact, let normal = s.contactNormal {
+                  Text(
+                    "Strongest matching contact · " + contact + " · " + normal.formatted() + " N")
+                } else {
+                  Text("No matching active contact at this step.")
+                }
+              }.font(.callout).textSelection(.enabled)
+            }
+            if let analysis {
+              RecordedSignalsView(analysis: analysis, fraction: fraction) { j in
+                inspect(j)
+                withAnimation { proxy.scrollTo("mechanism-preview", anchor: .top) }
               }
             }
-            Text("Mass ×")
-            TextField("Scale", text: $massText).frame(width: 55)
-            Text("Drive fraction")
-            TextField("Drive", text: $driveText).frame(width: 65)
-          }
-          if mech.requiresNoSlip == true {
-            Text("This model requests no-slip iterations. MuJoCo runs it with the authored settings.")
+            let elements = mech.inventory.split(separator: "\n")
+            let bodies = elements.filter { $0.hasPrefix("body\t") }
+            HStack {
+              Picker("Body", selection: $bodyID) {
+                ForEach(Array(bodies.enumerated()), id: \.offset) { i, line in
+                  let f = line.components(separatedBy: "\t")
+                  Text(f.count > 2 && !f[2].isEmpty ? "\(i)  " + f[2] : "Body \(i)").tag(i)
+                }
+              }
+              Text("Mass ×")
+              TextField("Scale", text: $massText).frame(width: 55)
+              Text("Drive fraction")
+              TextField("Drive", text: $driveText).frame(width: 65).disabled(mech.recording != nil)
+            }
+            if mech.requiresReferenceDynamics == true {
+              Text("MuJoCo runs the authored actuator dynamics, integrator or flexible model.")
+                .font(.caption)
+            }
+            if mech.requiresNoSlip == true {
+              Text(
+                "This model requests no-slip iterations. MuJoCo runs it with the authored settings."
+              )
               .font(.caption)
+            }
+            HStack {
+              Picker("Solver", selection: $backend) {
+                Text("Numi automatic").tag("projected").disabled(
+                  mech.requiresNoSlip == true || mech.requiresReferenceDynamics == true)
+                Text("Numi active-set (independent constraints)").tag("active-set").disabled(
+                  mech.requiresNoSlip == true || mech.requiresReferenceDynamics == true)
+                Text("MuJoCo reference").tag("mujoco")
+              }
+              if mech.recording == nil {
+                Stepper("\(durationSteps) steps", value: $durationSteps, in: 10...2000, step: 10)
+              } else {
+                Text("\(mech.steps) recorded steps")
+              }
+              Button("Run") { run() }
+              Button("Compare MuJoCo") {
+                execute { input in
+                  var d = input
+                  try d.mechanism!.compare()
+                  return d
+                }
+              }.disabled(changed || backend == "mujoco")
+            }
+            if mech.recording == nil, let header = mech.trace.split(separator: "\n").first {
+              let columns = header.split(separator: ",").dropFirst().map(String.init)
+              Picker("Signal", selection: $selectedQ) {
+                ForEach(Array(columns.enumerated()), id: \.offset) { i, n in Text(n).tag(i) }
+              }
+            }
+            if mech.recording == nil { plot() }
+            DisclosureGroup("Bodies, joints, actuator limits and collision geometry") {
+              Text(
+                "Body rows list parent ID, mass (kg) and principal inertias (kg·m²). Joint rows list body, type, limit flag and range (rad or m). Actuator rows list control limits. Geom rows list body, type and collision masks."
+              ).font(.caption)
+              ScrollView([.horizontal, .vertical]) {
+                Text(mech.inventory).font(.system(.caption, design: .monospaced)).textSelection(
+                  .enabled)
+              }.frame(maxHeight: 85)
+              TextField("Range edit, e.g. joint 0 -0.5 0.5 or actuator 0 -1 1", text: $rangeEdits)
+                .textFieldStyle(.roundedBorder)
+            }
+            Text(mech.diagnostics.trimmingCharacters(in: .whitespacesAndNewlines)).font(.caption)
           }
           HStack {
-            Picker("Solver", selection: $backend) {
-              Text("Numi automatic").tag("projected").disabled(mech.requiresNoSlip == true)
-              Text("Numi active-set (independent constraints)").tag("active-set").disabled(mech.requiresNoSlip == true)
-              Text("MuJoCo reference").tag("mujoco")
-            }
-            Stepper("\(durationSteps) steps", value: $durationSteps, in: 10...2000, step: 10)
-            Button("Run") { run() }
-            Button("Compare MuJoCo") {
+            Button("Save study…") { save(csv: false) }.disabled(changed)
+            Button(analysis == nil ? "Export CSV…" : "Export aligned CSV…") { save(csv: true) }
+              .disabled(changed)
+            Button("Replay saved results") {
               execute { input in
-                var d = input
-                try d.mechanism!.compare()
-                return d
+                try input.verify()
+                return input
               }
-            }.disabled(changed || backend == "mujoco")
+            }.disabled(changed)
+            if busy { ProgressView().controlSize(.small) }
+            Text(changed ? "Run to apply edits" : status).foregroundStyle(.secondary).textSelection(
+              .enabled)
           }
-          if let header = mech.trace.split(separator: "\n").first {
-            let columns = header.split(separator: ",").dropFirst().map(String.init)
-            Picker("Signal", selection: $selectedQ) {
-              ForEach(Array(columns.enumerated()), id: \.offset) { i, n in Text(n).tag(i) }
-            }
-          }
-          plot()
-          DisclosureGroup("Bodies, joints, actuator limits and collision geometry") {
-            Text(
-              "Body rows list parent ID, mass (kg) and principal inertias (kg·m²). Joint rows list body, type, limit flag and range (rad or m). Actuator rows list control limits. Geom rows list body, type and collision masks."
-            ).font(.caption)
-            ScrollView([.horizontal, .vertical]) {
-              Text(mech.inventory).font(.system(.caption, design: .monospaced)).textSelection(
-                .enabled)
-            }.frame(maxHeight: 85)
-            TextField("Range edit, e.g. joint 0 -0.5 0.5 or actuator 0 -1 1", text: $rangeEdits)
-              .textFieldStyle(.roundedBorder)
-          }
-          Text(mech.diagnostics.trimmingCharacters(in: .whitespacesAndNewlines)).font(.caption)
-        }
-        HStack {
-          Button("Save study…") { save(csv: false) }.disabled(changed)
-          Button("Export CSV…") { save(csv: true) }.disabled(changed)
-          Button("Replay saved results") {
-            execute { input in
-              try input.verify()
-              return input
-            }
-          }.disabled(changed)
-          if busy { ProgressView().controlSize(.small) }
-          Text(changed ? "Run to apply edits" : status).foregroundStyle(.secondary).textSelection(
-            .enabled)
-        }
-      }.padding(22)
+        }.padding(22)
+      }
     }.disabled(busy)
       .task(id: playing) {
-        guard playing, let l = doc.lift, l.trials.indices.contains(trial),
-          let length = l.trials[trial].samples.last?.t, length > 0
-        else { return }
+        guard playing else { return }
+        let length: Double
+        if let l = doc.lift, l.trials.indices.contains(trial) {
+          length = l.trials[trial].samples.last?.t ?? 0
+        } else if let m = doc.mechanism, let first = m.inventory.split(separator: "\n").first,
+          let dt = Double(first.components(separatedBy: "\t").last ?? "")
+        {
+          length = dt * Double(m.steps)
+        } else {
+          return
+        }
+        guard length > 0 else { return }
         let initial = fraction
         let start = ProcessInfo.processInfo.systemUptime
         while !Task.isCancelled {
@@ -466,6 +624,7 @@ private struct BenchView: View {
           do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
         }
       }.sheet(isPresented: $mapOpen) { mapSheet }
+      .sheet(item: $draft) { d in RecordingSheet(d, apply: attach) }
       .onAppear {
         rangeEdits = doc.mechanism?.rangeEdits ?? ""
         advanced = doc.lift?.parameters ?? LiftParameters()
@@ -473,6 +632,7 @@ private struct BenchView: View {
         driveText = String(doc.mechanism?.drive ?? 0)
         bodyID = doc.mechanism?.body ?? 0
         backend = doc.mechanism?.backend ?? "projected"
+        refreshRecording()
         durationSteps = doc.mechanism?.steps ?? 100
         refresh()
       }

@@ -408,3 +408,23 @@ For comparative timings use the bundled helper with `--run-mechanism MODEL.mjb T
 ~~~sh
 python3 examples/mechanisms/benchmark.py "/Applications/Numi Lab.app" /tmp/numi-results /tmp/numi-timing.json --blocks 31
 ~~~
+
+### Replay a recorded mechanism
+
+Open **Inspect a mechanism**, select the model XML, and choose **Import recording…**. A CSV can drive any actuator in an imported workbench mechanism. Select the time column and its unit. Numi suggests matches for names such as “ctrl.servo [deg]”, “shaft.position [deg]”, “v.shaft [rpm]”, “effort.height [mN]”, “contact_normal [N]”, and “normal.floor.foot [N]”. Review each suggestion. Unmatched columns are ignored. For a motor whose control unit the model does not declare, specify the actuator's native unit and the unit in the log. An actuator command in transmission coordinates can differ from the joint coordinate when a gear ratio is present.
+
+Choose hold or linear interpolation. Playback starts at the model's initial state or first keyframe. Unmapped actuators keep their initial control values. The inspector reports how many integration steps each command exceeded its actuator range. Recordings support up to 10,001 rows, 128 columns including time, and 10,000 model steps. Time must increase strictly. Mapped data must be finite.
+
+Choose a measured signal and click **Inspect worst error** to see its exact solver frame, joint and strongest matching active contact. Orange identifies relevant geometry. A yellow marker locates the contact point. A joint can have a tracking error in free space. Pair and total force channels sum contact normal forces. Actuator effort is a generalized force or torque. Each error uses the measured signal's model unit. The detail shows the original timestamp, nearest solver time, measured value and simulated value.
+
+**Export aligned CSV…** preserves every input row, both time bases and both values. **Edit mapping…** can save or load a mapping for another log with the same columns. Saving the study embeds the original CSV, mapping, model, sampled values and peak frames for offline replay. The bundled command-line executable also supports this workflow.
+
+~~~sh
+cli="/Applications/Numi Lab.app/Contents/MacOS/metalrobo_task_rollout"
+"$cli" --suggest-controls model.numibench trial.csv mapping.json
+"$cli" --record-controls model.numibench trial.csv recorded.numibench mapping.json
+"$cli" --inspect-errors recorded.numibench errors.json
+"$cli" --render-error recorded.numibench q.0 example.png
+"$cli" --export-recording recorded.numibench aligned.csv
+"$cli" --verify-bench recorded.numibench
+~~~

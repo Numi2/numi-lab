@@ -116,13 +116,15 @@ final class MechanismSurfaces {
 struct MechanismPreview: View {
   let model: MechanismRecord
   let fraction: Double
+  var focus: LogFocus? = nil
   @State private var surfaces: MechanismSurfaces?
   @State private var message = ""
   @State private var showHiddenGroups = false
   @State private var capture = MechanismCapture()
   var body: some View {
     MechanismSceneView(
-      model: model, fraction: fraction, surfaces: surfaces, showHiddenGroups: showHiddenGroups,
+      model: model, fraction: fraction, focus: focus, surfaces: surfaces,
+      showHiddenGroups: showHiddenGroups,
       capture: capture
     )
     .overlay(alignment: .topLeading) {
@@ -163,11 +165,13 @@ struct MechanismPreview: View {
 struct MechanismSceneView: NSViewRepresentable {
   let model: MechanismRecord
   let fraction: Double
+  var focus: LogFocus? = nil
   let surfaces: MechanismSurfaces?
   var showHiddenGroups = false
   var capture: MechanismCapture?
   final class Coordinator {
     var surfaces: MechanismSurfaces?
+    var marker: SCNNode?
     var camera: SCNNode?
     var nodes = [SCNNode]()
     var inventory = ""
@@ -197,7 +201,7 @@ struct MechanismSceneView: NSViewRepresentable {
       c.rows = model.inventory.split(separator: "\n").filter { $0.hasPrefix("geom\t") }
     }
     let info = c.rows
-    guard !info.isEmpty, let frames = model.poses else { return }
+    guard !info.isEmpty, let frames = focus?.pose ?? model.poses else { return }
     let width = 1 + 7 * info.count
     let bytes = width * 4
     guard frames.count >= bytes, frames.count % bytes == 0 else { return }
@@ -266,6 +270,10 @@ struct MechanismSceneView: NSViewRepresentable {
         if let surfaces, g < surfaces.instances.count {
           node.isHidden = surfaces.instances[g].group >= 3 && !showHiddenGroups
         }
+        let highlighted = focus?.geoms.contains(g) == true
+        if highlighted { node.isHidden = false }
+        node.childNodes.first?.geometry?.firstMaterial?.emission.contents =
+          highlighted ? NSColor.systemOrange.withAlphaComponent(0.65) : NSColor.black
         let i = 1 + g * 7
         node.simdPosition = SIMD3(val(i), val(i + 1), val(i + 2))
         node.simdOrientation = simd_quatf(
@@ -304,12 +312,32 @@ struct MechanismSceneView: NSViewRepresentable {
       c.camera = camera
       c.initialized = true
     }
+    v.identifier = .init(focus == nil ? "mechanism.preview" : "recording.focusedScene")
+    if let peak = focus?.contact, peak.a >= 0 {
+      if c.marker == nil {
+        let sphere = SCNSphere(radius: 1)
+        sphere.firstMaterial?.diffuse.contents = NSColor.systemYellow
+        sphere.firstMaterial?.lightingModel = .constant
+        let node = SCNNode(geometry: sphere)
+        v.scene?.rootNode.addChildNode(node)
+        c.marker = node
+      }
+      let point = SIMD3<Float>(Float(peak.x), Float(peak.y), Float(peak.z))
+      let radius = max(0.001, simd_distance(c.camera?.simdPosition ?? point, point) * 0.009)
+      c.marker?.simdScale = SIMD3(repeating: radius)
+      c.marker?.simdPosition = point
+    } else {
+      c.marker?.removeFromParentNode()
+      c.marker = nil
+    }
   }
 }
 
 extension MechanismSceneView {
   // Export uses exactly the scene and recorded transforms shown by the scrubber.
-  @MainActor static func exportPNG(_ model: MechanismRecord, fraction: Double, to url: URL) throws {
+  @MainActor static func exportPNG(
+    _ model: MechanismRecord, fraction: Double, focus: LogFocus? = nil, to url: URL
+  ) throws {
     guard let poses = model.poses, !poses.isEmpty, fraction.isFinite, (0...1).contains(fraction)
     else {
       throw NetworkError("Choose a recorded mechanism and a replay fraction between 0 and 1.")
@@ -317,7 +345,7 @@ extension MechanismSceneView {
     let surfaces =
       try MechanismMeshData.isNeeded(model.inventory)
       ? MechanismSurfaces(MechanismMeshData.load(model.packed)) : nil
-    let preview = Self(model: model, fraction: fraction, surfaces: surfaces)
+    let preview = Self(model: model, fraction: fraction, focus: focus, surfaces: surfaces)
     let view = sceneView()
     preview.updateScene(view, Coordinator())
     guard let camera = view.pointOfView, let device = MTLCreateSystemDefaultDevice() else {

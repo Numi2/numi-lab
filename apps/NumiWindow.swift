@@ -1841,7 +1841,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        let supported: Set<String> = Set(["numieffort","numistudy","numinet","numiproject","urdf","xml"] + NumiSPICE.extensions)
+        let supported: Set<String> = Set(["numibench","numieffort","numistudy","numinet","numiproject","urdf","xml"] + NumiSPICE.extensions)
         pendingDocuments.append(contentsOf: urls.filter { supported.contains($0.pathExtension.lowercased()) })
         openPendingDocuments()
     }
@@ -1876,10 +1876,27 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         do {
             guard checkStartButton(.lift),let example=benchWindows.values.first(where:{$0.window.isVisible}),example.check?()==true else{completion(false);return}
             example.window.close()
-            if url.standardizedFileURL == numiWindowAppResources()?.appending(path:"Examples/Measured lift.numibench").standardizedFileURL {
+            let measuredStarter=url.standardizedFileURL == numiWindowAppResources()?.appending(path:"Examples/Measured lift.numibench").standardizedFileURL
+            if measuredStarter {
                 guard checkStartButton(.measuredLift) else {completion(false);return}
-            }else{let doc=try BenchProject.read(url);try doc.verify();presentBench(doc,name:url.lastPathComponent)}
-            completion(benchWindows.values.contains(where:{$0.window.isVisible}))
+            } else {
+                let doc=try BenchProject.read(url);try doc.verify();presentBench(doc,name:url.lastPathComponent)
+                if let m=doc.mechanism,let inspection=m.inspection,inspection.peaks.contains(where:{$0.row>=0}),
+                  let editor=benchWindows.values.first(where:{$0.window.isVisible}) {
+                    Task {
+                        let ok=await editor.checkPeakButton()
+                        FileHandle.standardError.write(Data((ok ? "Pressed Inspect worst error and displayed the exact solver frame.\n":"Peak inspector accessibility action failed.\n").utf8))
+                        completion(ok)
+                    };return
+                }
+            }
+            Task {
+                for _ in 0..<100 {
+                    if benchWindows.values.contains(where:{$0.window.isVisible}){completion(true);return}
+                    try? await Task.sleep(for:.milliseconds(50))
+                }
+                completion(false)
+            }
         }catch{FileHandle.standardError.write(Data(error.localizedDescription.utf8));completion(false)}
     }
     @objc private func newJointEffort() {
@@ -1898,7 +1915,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         guard hasPresentedFrame, !importingModel, !reconfiguring, !trainingActive else { return }
         let panel = NSOpenPanel()
         panel.title = "Open Model or Project"
-        panel.message = "Choose a joint effort comparison, design study, network experiment, SPICE RC netlist, robot project, URDF, or supported MJCF model."
+        panel.message = "Choose a workbench recording, joint effort comparison, design study, network experiment, SPICE RC netlist, robot project, URDF, or supported MJCF model."
         panel.allowedContentTypes = [.numiBench,.numiEffort,.numiStudy, Self.networkType, Self.urdfType, .xml, Self.projectType] + NumiSPICE.extensions.compactMap { UTType(filenameExtension:$0) }
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
@@ -1911,7 +1928,17 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             openedDocument = true
             startWindow?.close()
             if url.pathExtension.lowercased()=="numibench" {
-                let doc=try BenchProject.read(url);try doc.verify();presentBench(doc,name:url.lastPathComponent);rememberDocument(url)
+                Task {
+                    do {
+                        let doc=try await Task.detached(priority:.userInitiated){
+                            let doc=try BenchProject.read(url)
+                            try doc.verify()
+                            return doc
+                        }.value
+                        self.presentBench(doc,name:url.lastPathComponent)
+                        self.rememberDocument(url)
+                    } catch {if let onError {onError(error)} else {self.showFailure(error.localizedDescription)}}
+                }
             }else if url.pathExtension.lowercased()=="numieffort" {
                 if hasPresentedFrame && !paused && !reconfiguring { togglePause() }
                 let editor=try EffortWindow(JointEffortRecord.read(url),name:url.lastPathComponent)

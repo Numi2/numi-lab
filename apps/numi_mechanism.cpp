@@ -3,6 +3,7 @@
 #include "NumiMechanismSolver.hpp"
 #include "NumiPlaneBroadphase.hpp"
 #include "NumiPreviewMeshes.hpp"
+#include "NumiRecordedMechanism.hpp"
 #include "NumiUnilateralSolver.hpp"
 #include <algorithm>
 #include <array>
@@ -91,6 +92,7 @@ struct Factor {
   }
 };
 struct Diagnostics {
+  bool recording = false;
   int rows = 0, iterations = 0;
   double violation = 0;
   double normal = 0;
@@ -320,7 +322,7 @@ void acceleratedForward(const mjModel *m, mjData *d,
     return;
   }
   ++stats.activeSetStages;
-  if (!solver.solve(d, observe, stats.normal, stats.revision3)) {
+  if (!solver.solve(d, observe, stats.normal, stats.revision3, observe && stats.recording)) {
     if (stats.independent)
       throw std::runtime_error("Numi active-set exhausted its safeguarded iteration budget.");
     if (stats.revision3) {
@@ -481,6 +483,10 @@ int numiMechanism(int argc, const char *const *argv) {
     controls.open(argv[argc - 1], std::ios::binary);
     argc -= 2;
   }
+  const char *recording = nullptr;
+  if (argc >= 11 && std::string_view(argv[argc - 2]) == "--recording-in") {
+    recording = argv[argc-1]; argc -= 2;
+  }
   const char *inventory = nullptr;
   if (argc >= 5 && std::string_view(argv[argc - 2]) == "--inventory-out") {
     inventory = argv[argc - 1];
@@ -500,6 +506,10 @@ int numiMechanism(int argc, const char *const *argv) {
     mj_saveModel(frozen.get(), argv[3], nullptr, 0);
     if (frozen->opt.noslip_iterations > 0)
       std::cout << "requires_mujoco_noslip\n";
+    if (frozen->na || frozen->nflex || frozen->nmocap || frozen->opt.cone == mjCONE_ELLIPTIC ||
+        (frozen->opt.integrator != mjINT_RK4 && frozen->opt.integrator != mjINT_EULER &&
+         frozen->opt.integrator != mjINT_IMPLICITFAST))
+      std::cout << "requires_mujoco_dynamics\n";
     if (inventory)
       writeInventoryFile(inventory, frozen.get());
     check(std::filesystem::file_size(argv[3]) ==
@@ -514,6 +524,7 @@ int numiMechanism(int argc, const char *const *argv) {
   Model m(mj_loadModel(argv[2], nullptr), mj_deleteModel);
   check(bool(m), "Cannot open this compiled mechanism.");
   check(!m->nplugin, "External plugins are unsupported.");
+  if (std::string_view(argv[1]) == "--channel-catalog") { numi::controlCatalog(m.get(), std::cout); return 0; }
   if (preview) {
     check(argc == 4, "--preview-meshes MODEL.mjb OUTPUT.bin");
     numi::writePreviewMeshes(argv[3], m.get());
@@ -606,6 +617,7 @@ int numiMechanism(int argc, const char *const *argv) {
   }
   const int stride = std::max(1, (steps + 99) / 100);
   Diagnostics stats;
+  stats.recording = recording != nullptr;
   stats.independent = backend == "active-set" || backend == "active-set-v3";
   stats.revision3 = revision4 || backend == "projected-v3" || backend == "active-set-v3";
   stats.compatibleRotation = (revision4 || backend == "projected-v3") && m->opt.integrator == mjINT_RK4 &&
@@ -618,10 +630,17 @@ int numiMechanism(int argc, const char *const *argv) {
     stats.unilateral = std::make_unique<numi::UnilateralSolver>(m.get());
     stats.planePairs = std::make_unique<numi::PlaneBroadphase>(m.get());
   }
+  std::unique_ptr<numi::RecordedMechanism> experiment;
+  if (recording) {
+    check(!stepOnly && (revision4 || !native), "Recorded controls require the current solver revision.");
+    experiment = std::make_unique<numi::RecordedMechanism>(m.get(),recording,steps);
+  }
+  const double initialTime = d->time;
   numi::MechanismSolver solver(m.get());
   double stepSeconds = 0;
   const auto rolloutStart = std::chrono::steady_clock::now();
   for (int i = 0; i <= steps; ++i) {
+    if (experiment) experiment->apply(d.get(),i,i<steps);
     if (!stepOnly || i == steps) {
       if (current)
         acceleratedForward(m.get(), d.get(), solver, stats, true);
@@ -637,6 +656,7 @@ int numiMechanism(int argc, const char *const *argv) {
           stats.normal += f[0];
         }
       }
+      if (experiment) experiment->observe(d.get(),i,stats.normal);
       if (poses.is_open() && (i % stride == 0 || i == steps)) {
         float stamp = static_cast<float>(d->time);
         poses.write(reinterpret_cast<const char *>(&stamp), sizeof(stamp));
@@ -678,7 +698,7 @@ int numiMechanism(int argc, const char *const *argv) {
     }
     if (i == steps)
       break;
-    for (int j = 0; j < m->nu; ++j) {
+    if (!experiment) for (int j = 0; j < m->nu; ++j) {
       double f = drive * std::sin(0.07 * (i + 1) + 0.4 * j);
       d->ctrl[j] =
           m->actuator_ctrllimited[j]
@@ -701,9 +721,10 @@ int numiMechanism(int argc, const char *const *argv) {
     stepSeconds +=
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
             .count();
-    check(std::abs(d->time - (i + 1) * m->opt.timestep) < 1e-8 * (i + 1),
+    check(std::abs(d->time - (initialTime + (i + 1) * m->opt.timestep)) < 1e-8 * (i + 1),
           "Solver reset during rollout.");
   }
+  if (experiment) experiment->finish();
   out.close();
   std::cout << backend << " steps=" << steps
             << " step_ms=" << stepSeconds * 1000 << " rollout_ms="
@@ -726,6 +747,7 @@ int main(int argc, const char *const *argv) {
     check(
         argc >= 3 && (std::string(argv[1]) == "--compile-mechanism" ||
                       std::string(argv[1]) == "--inspect-mechanism" ||
+                      std::string(argv[1]) == "--channel-catalog" ||
                       std::string(argv[1]) == "--preview-meshes" ||
                       std::string(argv[1]) == "--run-mechanism" ||
                       std::string(argv[1]) == "--time-mechanism"),

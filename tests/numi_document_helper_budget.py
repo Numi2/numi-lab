@@ -65,6 +65,19 @@ with tempfile.TemporaryDirectory() as folder:
     assert log.read_text().splitlines() == ["--compile-mechanism", run]
     subprocess.run([app, "--verify-bench", doc], env=env, check=True, capture_output=True)
 
+    source = root / "recording.csv"
+    source.write_text("time [ms],q.0 [m]\n0,0\n10,.001\n20,.002\n")
+    recorded = root / "recorded.numibench"
+    for arguments, expected in [
+        (["--record-controls", doc, source, recorded], ["--channel-catalog", run]),
+        (["--verify-bench", recorded], [run]),
+        (["--inspect-errors", recorded, root / "errors.json"], []),
+        (["--export-recording", recorded, root / "aligned.csv"], []),
+    ]:
+        log.write_text("")
+        subprocess.run([app, *arguments], env=env, check=True, capture_output=True)
+        assert log.read_text().splitlines() == expected, arguments[0]
+
     # A colleague importing the same relative mesh tree from another folder
     # gets the same embedded model, with asset names relative to the source.
     models = []
