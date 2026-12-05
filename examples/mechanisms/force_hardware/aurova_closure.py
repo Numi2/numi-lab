@@ -14,7 +14,45 @@ from jaw_fixture import effort_fixture, oracle, replay
 FIXTURE = effort_fixture("UR5e 2F-140 optical grip - estimated motor effort")
 
 
-def infer_effort(closure, profile):
+def digit_ceiling(path, grid):
+    """Hold each tared, independent DIGIT estimate until its next captured frame."""
+    table = np.atleast_1d(np.genfromtxt(path, delimiter=",", names=True))
+    if not {"time_s", "digit_estimated_normal_N"} <= set(table.dtype.names or ()):
+        raise ValueError("Expected time_s and digit_estimated_normal_N")
+    time, force = table["time_s"], table["digit_estimated_normal_N"]
+    if (
+        len(time) < 2
+        or not np.all(np.isfinite(time))
+        or not np.all(np.isfinite(force))
+        or np.any(np.diff(time) <= 0)
+        or time[0] > grid[0] + 1e-9
+        or time[-1] < grid[-1] - 1e-9
+    ):
+        raise ValueError(
+            "DIGIT timestamps must increase and span the entire grasp on the same clock"
+        )
+    if len(grid) < 26 or not np.allclose(np.diff(grid), 0.01):
+        raise ValueError(
+            "DIGIT conditioning requires 250 ms of open jaws on the 100 Hz simulation clock"
+        )
+    held = force[np.searchsorted(time, grid + 1e-9, side="right") - 1]
+    base = np.median(held[:26])
+    noise = 1.4826 * np.median(np.abs(held[:26] - base))
+    above = np.maximum(0.0, held - base - 2 * noise)
+    contact = np.maximum(0.0, held * (1 - np.exp(-above / max(0.4, 4 * noise))))
+    contact[:26] = 0.0
+    return contact
+
+
+def infer_effort(closure, profile, *, digit_force=None):
+    if digit_force is not None and (
+        len(digit_force) != len(closure)
+        or not np.all(np.isfinite(digit_force))
+        or np.any(digit_force < 0)
+    ):
+        raise ValueError(
+            "Expected one nonnegative optical force estimate per jaw sample"
+        )
     position = np.empty_like(closure)
     effort = np.empty_like(closure)
     filtered = baseline = float(closure[0])
@@ -58,6 +96,10 @@ def infer_effort(closure, profile):
         else:
             current *= np.exp(-0.01 / 0.045)
         effort[i] = current
+        if digit_force is not None:
+            # The measured ceiling gains authority as motor load approaches stall.
+            blend = np.clip((current / max(0.01, held_effort) - 0.5) / 0.2, 0.0, 1.0)
+            effort[i] += blend * (min(current, digit_force[i]) - current)
     return effort
 
 
@@ -130,7 +172,7 @@ def check_sampled_rate(reference, predicted, limit_pct):
     }
 
 
-def run_trial(root, record, profile, cli, out):
+def run_trial(root, record, profile, cli, out, digit_estimates=None):
     file = root / record["file"]
     if hashlib.sha256(file.read_bytes()).hexdigest() != record["sha256"]:
         raise ValueError(f"Source mismatch in {file}")
@@ -150,7 +192,8 @@ def run_trial(root, record, profile, cli, out):
         or not np.isfinite(other).all()
     ):
         raise ValueError(f"Invalid camera trajectory in {file}")
-    effort = infer_effort(x, profile)
+    contact = None if digit_estimates is None else digit_ceiling(digit_estimates, t)
+    effort = infer_effort(x, profile, digit_force=contact)
     native, trace = replay(cli, out, FIXTURE, effort, actuator="squeeze", unit="N")
     comparison = oracle(FIXTURE, effort)
     if native.shape != t.shape or np.max(abs(native - comparison)) >= 1e-5:
@@ -178,7 +221,7 @@ def run_trial(root, record, profile, cli, out):
     observed_rise = rise(t, np.where(mask, measured, np.nan))
     predicted_rise = rise(t, np.where(mask, native, np.nan))
     peak_error = abs(predicted_peak - peak)
-    alternative = oracle(FIXTURE, infer_effort(other, profile))
+    alternative = oracle(FIXTURE, infer_effort(other, profile, digit_force=contact))
     np.savetxt(
         out / "comparison.csv",
         np.c_[t, x, effort, measured, native, comparison],
@@ -188,6 +231,16 @@ def run_trial(root, record, profile, cli, out):
         header="time_s,optical_closure_housing_widths,inferred_motor_effort_N,measured_N,numi_N,mujoco_N",
     )
     return {
+        **(
+            {
+                "effortInput": "jaw motion and calibrated DIGIT force",
+                "digitEstimatesSHA256": hashlib.sha256(
+                    digit_estimates.read_bytes()
+                ).hexdigest(),
+            }
+            if digit_estimates is not None
+            else {}
+        ),
         "object": record["name"],
         "split": record["split"],
         "samples": int(mask.sum()),
@@ -289,6 +342,11 @@ def main():
         type=Path,
         help="Also score every independent rendering of the same reference event",
     )
+    parser.add_argument(
+        "--digit-estimates",
+        type=Path,
+        help="Folder of timestamped DIGIT force estimates, one OBJECT_ID.csv per grasp",
+    )
     args = parser.parse_args()
     manifest = json.loads((args.dataset / "manifest.json").read_text())
     chart = None
@@ -321,6 +379,9 @@ def main():
             ),
             args.cli,
             args.out / idx,
+            args.digit_estimates / f"{idx}.csv"
+            if args.digit_estimates is not None
+            else None,
         )
         for idx, rec in manifest["records"].items()
     }

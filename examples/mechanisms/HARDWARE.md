@@ -156,13 +156,15 @@ Pass `--chart-readings force_profiles/aurova-closure/chart-readings.json` to the
 
 ### Estimate normal force from recorded DIGIT images
 
-With Python 3.11 or newer, Pillow and NumPy, fit an optical force profile on the original AUROVA ZIP. The command checks the archive hash, fits only on training images and selects regularization on development images after removing exact image overlap with training. The test command scores the original test images. For new captures, provide a CSV with `time_s,image` and paths to native 240 × 320 DIGIT RGB frames in the calibrated orientation. The output reports signed sensor estimates in newtons at the original timestamps, including baseline error. Use the encoder workflow above for a prediction driven by jaw motion. [AUROVA dataset and study](https://aurova.ua.es/force_tactile/)
+With Python 3.11 or newer, Pillow and NumPy, fit an optical force profile on the original AUROVA ZIP. The command checks the archive hash, fits only on training images and selects regularization on development images after removing exact image overlap with training. The profile combines absolute force and force differences between adjacent indenter image IDs. Development data set the mixing weights separately for native and compressed images. The test command scores the original test images. For new captures, provide a CSV with `time_s,image` and paths to native 240 × 320 DIGIT RGB frames in the calibrated orientation. The output reports signed sensor estimates in newtons at the original timestamps, including baseline error. Use the encoder workflow above for a prediction driven by jaw motion. [AUROVA dataset and study](https://aurova.ua.es/force_tactile/)
 
 ~~~sh
 python force_hardware/digit_force.py fit "$SOURCE/force_digit_dataset.zip" "$OUT/digit-profile.json"
 python force_hardware/digit_force.py evaluate "$SOURCE/force_digit_dataset.zip" "$OUT/digit-profile.json"
 python force_hardware/digit_force.py estimate "$OUT/digit-profile.json" frames.csv "$OUT/digit-force.csv"
 ~~~
+
+On images extracted from video, pass `--view display` to `estimate`. To run a sensor-assisted grasp, supply the resulting CSV to `encoder_grasp.py --digit-estimates FILE`, or supply a folder with one `OBJECT_ID.csv` per recording to `aurova_closure.py --digit-estimates FOLDER`. Use the same elapsed clock for the images and jaw signal and capture 250 ms with the jaws open. The motor drives initial loading. As load approaches stall, the calibrated fingertip reading limits the inferred squeeze. An independent load-cell channel scores the result. The green toy reached 7.364 N against 7.352 N on the published recording. Its 10–90% loading-rate error was 4.32%.
 
 ### Commission the 2F-140 drive on a recorded setup
 

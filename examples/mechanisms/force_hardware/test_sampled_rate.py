@@ -1,9 +1,11 @@
 """Tests for timing-resolution qualification of a measured loading event."""
 
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
-from aurova_closure import chart_agreement, check_sampled_rate, rise
+from aurova_closure import chart_agreement, check_sampled_rate, digit_ceiling, rise
 
 
 class SampledRateTests(unittest.TestCase):
@@ -44,6 +46,20 @@ class SampledRateTests(unittest.TestCase):
             ],
             0.0,
         )
+
+    def test_digit_measurements_hold_until_the_next_frame(self):
+        grid = np.arange(50) * 0.01
+        with tempfile.TemporaryDirectory() as root:
+            p = Path(root) / "digit.csv"
+            p.write_text(
+                "time_s,digit_estimated_normal_N,normal_force_N\n0,0,100\n.316,8,200\n.50,9,600\n"
+            )
+            force = digit_ceiling(p, grid)
+            np.testing.assert_array_equal(force[:32], 0)
+            self.assertTrue(np.all(force[32:] > 7.99))
+            np.testing.assert_array_equal(force[:40], digit_ceiling(p, grid[:40]))
+            with self.assertRaises(ValueError):
+                digit_ceiling(p, np.arange(52) * 0.01)
 
     def test_invalid_limit(self):
         for limit in [0.0, -1.0, np.inf, np.nan]:

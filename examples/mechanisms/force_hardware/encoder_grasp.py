@@ -6,7 +6,13 @@ import json
 from pathlib import Path
 
 import numpy as np
-from aurova_closure import FIXTURE, check_sampled_rate, infer_effort, rise
+from aurova_closure import (
+    FIXTURE,
+    check_sampled_rate,
+    digit_ceiling,
+    infer_effort,
+    rise,
+)
 from jaw_fixture import oracle, replay
 from replay_aperture import read_samples
 
@@ -45,6 +51,7 @@ def score(
     mm_per_housing_width,
     max_bracketed_rate_error_pct=None,
     max_peak_error_pct=None,
+    digit_estimates=None,
 ):
     if max_bracketed_rate_error_pct is not None and (
         not np.isfinite(max_bracketed_rate_error_pct)
@@ -62,9 +69,10 @@ def score(
     signature = sample_signature(t, width, force)
     if calibration and calibration["mmPerHousingWidth"] != mm_per_housing_width:
         raise ValueError("Use the same housing scale as the fitted effort calibration")
-    # A new object's force cannot enter this predictor, its opening or its scale.
+    # The independent load-cell target is used only for scoring.
     model = source["profile"]
-    effort = infer_effort(closure, model)
+    contact = None if digit_estimates is None else digit_ceiling(digit_estimates, grid)
+    effort = infer_effort(closure, model, digit_force=contact)
     native, trace = replay(cli, out, FIXTURE, effort, actuator="squeeze", unit="N")
     independent = oracle(FIXTURE, effort)
     oracle_error = float(np.max(np.abs(native - independent)))
@@ -95,6 +103,16 @@ def score(
             - 1
         )
     result = {
+        **(
+            {
+                "effortInput": "encoder and calibrated DIGIT force",
+                "digitEstimatesSHA256": hashlib.sha256(
+                    digit_estimates.read_bytes()
+                ).hexdigest(),
+            }
+            if digit_estimates is not None
+            else {}
+        ),
         "sourceSHA256": hashlib.sha256(log.read_bytes()).hexdigest(),
         "profileManifestSHA256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
         "mmPerHousingWidth": mm_per_housing_width,
@@ -161,6 +179,11 @@ if __name__ == "__main__":
         "--max-peak-error-pct",
         type=float,
         help="Require absolute peak-force error below this percentage",
+    )
+    p.add_argument(
+        "--digit-estimates",
+        type=Path,
+        help="Time-aligned DIGIT estimate CSV on the same elapsed clock",
     )
     result = score(**vars(p.parse_args()))
     if (

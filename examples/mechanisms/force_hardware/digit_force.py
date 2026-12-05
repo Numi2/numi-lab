@@ -14,6 +14,7 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
+from digit_response import calibrate, predict, prepare
 from PIL import Image
 
 FORMAT = "numi.aurova-digit-spatial.v1"
@@ -40,7 +41,7 @@ def display_image(image):
 
 
 def samples(archive, split, *, augment=False, exclude=()):
-    x, y, hashes = [], [], set()
+    x, y, hashes, numbers = [], [], set(), []
     paths = sorted(
         n for n in archive.namelist() if f"/{split}/images/" in n and n.endswith(".png")
     )
@@ -52,6 +53,7 @@ def samples(archive, split, *, augment=False, exclude=()):
         hashes.add(identity)
         path = Path(name)
         force_file = path.parent.parent / "forces" / f"force_{path.stem}.txt"
+        numbers.extend([int(path.stem)] * (2 if augment else 1))
         force = float(archive.read(str(force_file)).splitlines()[0])
         if not np.isfinite(force):
             raise ValueError(f"Invalid force in {force_file}")
@@ -64,12 +66,13 @@ def samples(archive, split, *, augment=False, exclude=()):
                 y.append(force)
     if not x:
         raise ValueError(f"No eligible {split} images")
-    return np.asarray(x, dtype=np.float64), np.asarray(y), hashes
+    return np.asarray(x, dtype=np.float64), np.asarray(y), hashes, numbers
 
 
 def fit(archive):
-    train, target, seen = samples(archive, "train", augment=True)
-    dev, validation, eligible = samples(archive, "dev", augment=True, exclude=seen)
+    train, target, seen, numbers = samples(archive, "train", augment=True)
+    dev, validation, eligible, _ = samples(archive, "dev", augment=True, exclude=seen)
+    raw_train, raw_dev = train, dev
     mean = train.mean(axis=0)
     spread = np.maximum(train.std(axis=0), 1e-6)
     train = (train - mean) / spread
@@ -85,14 +88,19 @@ def fit(archive):
         candidates.append((mse, penalty, coef))
     _, penalty, coef = min(candidates, key=lambda item: item[0])
     weights = coef / spread
+    bias = float(baseline - mean @ weights)
+    response = calibrate(
+        raw_train, target, numbers, raw_dev, validation, raw_dev @ weights + bias
+    )
     return {
-        "format": FORMAT,
+        "format": "numi.aurova-digit-response.v2",
+        "response": response,
         "archiveSHA256": ARCHIVE_SHA256,
         "trainImages": len(seen),
         "eligibleDevImages": len(eligible),
         "ridge": penalty,
         "weights": weights.tolist(),
-        "bias": float(baseline - mean @ weights),
+        "bias": bias,
     }
 
 
@@ -101,18 +109,18 @@ def load_model(path):
     weights = np.asarray(m["weights"], dtype=float)
     bias = float(m["bias"])
     if (
-        m.get("format") != FORMAT
+        m.get("format") not in (FORMAT, "numi.aurova-digit-response.v2")
         or m.get("archiveSHA256") != ARCHIVE_SHA256
         or weights.shape != (384,)
         or not np.isfinite(weights).all()
         or not np.isfinite(bias)
     ):
         raise ValueError("Invalid DIGIT calibration profile")
-    return weights, bias
+    response = prepare(m["response"]) if m["format"] != FORMAT else None
+    return weights, bias, response
 
 
-def estimate(model, capture):
-    weights, bias = model
+def estimate(model, capture, view="raw"):
     rows = []
     with capture.open(newline="") as stream:
         reader = csv.DictReader(stream)
@@ -125,7 +133,7 @@ def estimate(model, capture):
                     "Frame timestamps must be finite and strictly increasing"
                 )
             with Image.open(capture.parent / record["image"]) as image:
-                rows.append((t, float(features(image) @ weights + bias)))
+                rows.append((t, float(predict(features(image), model, view))))
     if not rows:
         raise ValueError("Expected at least one image")
     return rows
@@ -142,11 +150,18 @@ def main():
         sub = commands.add_parser(command)
         for name in fields:
             sub.add_argument(name, type=Path)
+        if command == "estimate":
+            sub.add_argument(
+                "--view",
+                choices=("raw", "display"),
+                default="raw",
+                help="Imaging path used to calibrate the readout",
+            )
     args = parser.parse_args()
     if args.command == "estimate":
         if args.output.resolve() in (args.capture.resolve(), args.profile.resolve()):
             parser.error("Choose a separate output CSV")
-        rows = estimate(load_model(args.profile), args.capture)
+        rows = estimate(load_model(args.profile), args.capture, args.view)
         with args.output.open("w", newline="") as stream:
             out = csv.writer(stream)
             out.writerow(("time_s", "digit_estimated_normal_N"))
@@ -163,9 +178,9 @@ def main():
                 json.dumps(fit(archive), indent=2, allow_nan=False) + "\n"
             )
         else:
-            weights, bias = load_model(args.profile)
-            x, y, _ = samples(archive, "test")
-            error = x @ weights + bias - y
+            model = load_model(args.profile)
+            x, y, _, _ = samples(archive, "test")
+            error = predict(x, model) - y
             json.dump(
                 {
                     "images": len(error),

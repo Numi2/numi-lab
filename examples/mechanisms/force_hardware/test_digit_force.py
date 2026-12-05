@@ -24,14 +24,14 @@ class DigitForceTests(unittest.TestCase):
             "time_s,image,normal_force_N\n0.04,a.png,999\n0.2,a.png,0\n"
         )
         self.assertEqual(
-            estimate((self.weights, 1.0), self.csv), [(0.04, 3.0), (0.2, 3.0)]
+            estimate((self.weights, 1.0, None), self.csv), [(0.04, 3.0), (0.2, 3.0)]
         )
 
     def test_rejects_invalid_timestamps(self):
         for second in ("0.02", "0.01", "nan", "inf"):
             self.csv.write_text(f"time_s,image\n0.02,a.png\n{second},a.png\n")
             with self.assertRaises(ValueError):
-                estimate((self.weights, 0.0), self.csv)
+                estimate((self.weights, 0.0, None), self.csv)
 
     def test_rejects_uncalibrated_orientation(self):
         with self.assertRaises(ValueError):
