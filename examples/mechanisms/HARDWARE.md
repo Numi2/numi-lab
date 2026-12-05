@@ -118,3 +118,29 @@ python force_hardware/fetch_force_recordings.py poseit "$SOURCE/poseit"
 python force_hardware/pose_contact.py "$SOURCE/poseit" force_profiles/poseit-split.json "$OUT/pose-pilot"
 python force_hardware/pose_contact.py "$SOURCE/poseit" force_profiles/poseit-replication.json "$OUT/pose-replication"
 ~~~
+
+## UR5e and Robotiq 2F-140 through closure
+
+The AUROVA supplementary video shows ten grasps with an exterior view of the two jaw housings and a time-stamped PapillArray normal-force plot. The example pairs measured housing travel with the orange ground-truth curve in newtons. Each CSV retains the optical closure, a second tracker for sensitivity checks, the measured force and gaps in the plotted reference. The manifest identifies the source frames, scale checks, source clocks and hashes. [Study and video](https://aurova.ua.es/force_tactile/) · [Acquisition methods](https://arxiv.org/abs/2410.22825)
+
+The reduced fixture infers when the closing jaws slow against the object, then ramps motor effort. Further inward jaw travel relieves part of the spring compression. The native solver applies that effort to the jaw and reports the resulting pad contact. The measured fingertip force is used only for scoring and workbench inspection. Optical travel is expressed in projected housing widths. The footage supplies a display clock and leaves the hardware synchronization error unknown.
+
+Run from examples/mechanisms with NumPy and MuJoCo 4.1.0. Each object produces comparison.csv, a full replay and a Measured contact workbench with clickable errors for the uninterrupted measured prefix. Later measured intervals remain in the CSV. The first command uses one calibration from five objects. The second uses a separate calibration for each object, fitted on the other nine.
+
+~~~sh
+python force_hardware/aurova_closure.py force_profiles/aurova-closure "$CLI" "$OUT/aurova-fixed"
+python force_hardware/aurova_closure.py force_profiles/aurova-closure "$CLI" "$OUT/aurova-excluded" --object-held-out
+~~~
+
+On signed Mac build 0.5.7 (33), the object-excluded comparisons gave a median waveform RMS error of 0.74 N, a worst RMS error of 1.69 N and a worst peak error of 1.87 N. The median 10–90% mean loading-rate error was 9.2%, with a worst error of 19.0%. The fixed five-object calibration reached 0.85 N mean RMS on the five evaluation objects. Its green-toy peak was 9.32 N against 7.35 N measured. These ten published examples informed model development. They support a retrospective check of the camera-driven fixture. Encoder-driven force validation on a fresh physical trial remains open.
+
+## UR5e and Robotiq 2F-85 contact timing
+
+The GBTI demonstrations provide a measured closure register and a separately timestamped fingertip signal. The recorder stores the sensor values directly. Keep the readout in its original units until a calibration for that sensor is available. Users 1 and 2 fit the model, User 3 selects the readout, and User 4 supplies fifteen held-out grasps. Supply the original HDF5 archive with Python 3.11 or newer, h5py, NumPy, SciPy and MuJoCo 4.1.0. [Raw recordings](https://github.com/brenhertel/GBTI-Grasping-Dataset/tree/fbd65dde7171f46e2c5da25477d8b8070af4e0fb) · [Study](https://arxiv.org/abs/2607.09515)
+
+~~~sh
+curl -fL https://raw.githubusercontent.com/brenhertel/GBTI-Grasping-Dataset/fbd65dde7171f46e2c5da25477d8b8070af4e0fb/Grasping_Demos.h5 -o "$SOURCE/Grasping_Demos.h5"
+python force_hardware/gbti_contact.py "$SOURCE/Grasping_Demos.h5" "$OUT/gbti" --cli "$CLI"
+~~~
+
+All fifteen held-out grasps are included in scores.json. Across the cube and plate the median onset error was 60 ms, and the five cube releases were early by a median of 1.00 s. In each of the five fourth-user mug recordings the raw channel equals −645 for over 92% of the original samples. The published downsampled data reproduce the anomaly. On the full split, balanced loaded/unloaded classification accuracy was 87.4%. The tared readout and the simulated reaction have separate units.

@@ -1,0 +1,233 @@
+"""Check a camera-driven UR5e/2F-140 normal-force estimate against ten real grasps."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+from jaw_fixture import oracle, replay
+
+# This reduced fixture transmits inferred squeeze effort into a unilateral contact.
+# Its controls contain no fingertip readings. Optical housing travel is normalized
+# independently in each camera view and has no calibrated conversion to millimeters.
+FIXTURE = """<mujoco model="UR5e 2F-140 optical grip - estimated motor effort">
+<option gravity="0 0 0" timestep=".01"/><default><geom condim="1" solref=".02 1" solimp=".98 .98 .001"/></default>
+<worldbody><geom name="plate" type="plane" size=".1 .1 .01"/>
+<body name="jaw" pos="0 0 .01"><joint name="slide" type="slide" axis="0 0 -1" damping="5"/>
+<geom name="pad" type="sphere" size=".01" mass=".03"/></body></worldbody>
+<actuator><motor name="squeeze" joint="slide"/></actuator></mujoco>"""
+
+
+def infer_effort(closure, profile):
+    position = np.empty_like(closure)
+    effort = np.empty_like(closure)
+    filtered = baseline = float(closure[0])
+    furthest = fastest = current = 0.0
+    closing = loaded = False
+    held_effort = 0.0
+    for i, observed in enumerate(closure):
+        filtered += 0.4 * (observed - filtered)
+        position[i] = filtered
+        velocity = (filtered - position[max(0, i - 10)]) / 0.10
+        furthest = max(furthest, filtered)
+        fastest = max(fastest, velocity)
+        if filtered - baseline >= 0.022 and fastest > 0.09:
+            closing = True
+        retreat = furthest - filtered
+        if (
+            closing
+            and not loaded
+            and retreat <= profile["releaseHousingWidths"]
+            and velocity < fastest * profile["stallSpeedFraction"]
+        ):
+            loaded = True
+            held_effort = np.clip(
+                profile["effortNPerHousingWidth"] * filtered,
+                0.0,
+                profile["effortLimitN"],
+            )
+        if loaded and (retreat > profile["releaseHousingWidths"] or velocity < -0.12):
+            closing = loaded = False
+            baseline = furthest = filtered
+            fastest = 0.0
+        if loaded:
+            # Onward jaw travel relieves some spring compression as motor effort builds.
+            advance = max(0.0, filtered - (position[i - 1] if i else filtered))
+            increment = max(
+                0.0,
+                0.01 * profile["motorLoadingRateNPerS"]
+                - profile["travelStiffnessNPerHousingWidth"] * advance,
+            )
+            current = min(held_effort, current + increment)
+        else:
+            current *= np.exp(-0.01 / 0.045)
+        effort[i] = current
+    return effort
+
+
+def rise(t, signal):
+    finite = np.isfinite(signal)
+    if finite.sum() < 10:
+        return None
+    base = np.median(signal[finite][:10])
+    peak = int(np.nanargmax(signal))
+    amplitude = signal[peak] - base
+    points = []
+    for fraction in (0.1, 0.9):
+        threshold = base + fraction * amplitude
+        crosses = np.flatnonzero(
+            (signal[:peak] < threshold) & (threshold <= signal[1 : peak + 1])
+        )
+        if not len(crosses):
+            return None
+        k = crosses[0]
+        points.append(
+            float(
+                t[k]
+                + (t[k + 1] - t[k])
+                * (threshold - signal[k])
+                / (signal[k + 1] - signal[k])
+            )
+        )
+    duration = points[1] - points[0]
+    if duration <= 0:
+        return None
+    return {
+        "t10": points[0],
+        "t90": points[1],
+        "riseS": duration,
+        "meanLoadingRateNPerS": float(0.8 * amplitude / duration),
+    }
+
+
+def run_trial(root, record, profile, cli, out):
+    file = root / record["file"]
+    if hashlib.sha256(file.read_bytes()).hexdigest() != record["sha256"]:
+        raise ValueError(f"Source mismatch in {file}")
+    rows = np.genfromtxt(file, delimiter=",", names=True)
+    t, x, other, measured = (
+        rows[k]
+        for k in (
+            "elapsed_s",
+            "closure_housing_widths",
+            "check_closure_housing_widths",
+            "measured_N",
+        )
+    )
+    if (
+        not np.allclose(np.diff(t), 0.01)
+        or not np.isfinite(x).all()
+        or not np.isfinite(other).all()
+    ):
+        raise ValueError(f"Invalid camera trajectory in {file}")
+    effort = infer_effort(x, profile)
+    native, trace = replay(cli, out, FIXTURE, effort, actuator="squeeze", unit="N")
+    comparison = oracle(FIXTURE, effort)
+    if native.shape != t.shape or np.max(abs(native - comparison)) >= 1e-5:
+        raise ValueError(f"Independent solver disagreement in {file}")
+    # Each Apple workbench can inspect the physical reference up to its first
+    # missing measurement. The full CSV keeps every later measured interval.
+    missing = np.flatnonzero(~np.isfinite(measured))
+    end = int(missing[0]) if len(missing) else len(t)
+    if end >= 2:
+        annotated, _ = replay(
+            cli,
+            out / "Measured contact",
+            FIXTURE,
+            effort[:end],
+            measured[:end],
+            actuator="squeeze",
+            unit="N",
+        )
+        if not np.array_equal(annotated, native[:end]):
+            raise ValueError("Adding a force observation changed the simulated trace")
+    mask = (t >= 0.25) & np.isfinite(measured)
+    peak = float(max(measured[mask]))
+    predicted_peak = float(max(native[mask]))
+    rms = float(np.sqrt(np.mean((native[mask] - measured[mask]) ** 2)))
+    observed_rise = rise(t, np.where(mask, measured, np.nan))
+    predicted_rise = rise(t, np.where(mask, native, np.nan))
+    peak_error = abs(predicted_peak - peak)
+    alternative = oracle(FIXTURE, infer_effort(other, profile))
+    np.savetxt(
+        out / "comparison.csv",
+        np.c_[t, x, effort, measured, native, comparison],
+        delimiter=",",
+        comments="",
+        fmt="%.10g",
+        header="time_s,optical_closure_housing_widths,inferred_motor_effort_N,measured_N,numi_N,mujoco_N",
+    )
+    return {
+        "object": record["name"],
+        "split": record["split"],
+        "samples": int(mask.sum()),
+        "rmsN": rms,
+        "measuredPeakN": peak,
+        "predictedPeakN": predicted_peak,
+        "peakAbsN": peak_error,
+        "peakPct": 100 * peak_error / peak,
+        "waveformPass": rms <= max(2.0, 0.15 * np.ptp(measured[mask])),
+        "peakPass": peak_error <= max(3.0, 0.15 * peak),
+        "measuredRise": observed_rise,
+        "predictedRise": predicted_rise,
+        "riseErrorPct": 100 * abs(predicted_rise["riseS"] / observed_rise["riseS"] - 1)
+        if predicted_rise and observed_rise
+        else None,
+        "loadingRateErrorPct": 100
+        * abs(
+            predicted_rise["meanLoadingRateNPerS"]
+            / observed_rise["meanLoadingRateNPerS"]
+            - 1
+        )
+        if predicted_rise and observed_rise
+        else None,
+        "oracleMaxN": float(max(abs(native - comparison))),
+        "alternateTrackingRmsChangeN": float(
+            np.sqrt(np.mean((native[mask] - alternative[mask]) ** 2))
+        ),
+        "zeroRmsN": float(np.sqrt(np.mean(measured[mask] ** 2))),
+        "trainingMeanRmsN": float(
+            np.sqrt(np.mean((profile["trainingMeanN"] - measured[mask]) ** 2))
+        ),
+        "nativeTraceSHA256": trace,
+        "workbenchMeasuredPrefixSamples": end,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dataset", type=Path)
+    parser.add_argument("cli", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument(
+        "--object-held-out",
+        action="store_true",
+        help="Use the fit that excluded this entire object",
+    )
+    args = parser.parse_args()
+    manifest = json.loads((args.dataset / "manifest.json").read_text())
+    scores = {
+        idx: run_trial(
+            args.dataset,
+            rec,
+            (
+                manifest["objectHeldOutProfiles"][idx]
+                if args.object_held_out
+                else manifest["profile"]
+            ),
+            args.cli,
+            args.out / idx,
+        )
+        for idx, rec in manifest["records"].items()
+    }
+    if args.object_held_out:
+        for row in scores.values():
+            row["split"] = "object held out"
+    (args.out / "scores.json").write_text(
+        json.dumps(scores, indent=2, allow_nan=False, default=lambda v: v.item())
+    )
+
+
+if __name__ == "__main__":
+    main()

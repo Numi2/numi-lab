@@ -1,0 +1,519 @@
+{
+  "project": "https://aurova.ua.es/force_tactile/",
+  "paper": "https://arxiv.org/abs/2410.22825",
+  "video": "https://www.youtube.com/watch?v=AiXlOL-FR5M",
+  "videoFormat": "137 / 1920x1080 / 30 fps",
+  "videoSHA256": "b324be1a39aa9d80f6f45f7404b3bd4c387f60026b7d4795ef765e1eb467d1ca",
+  "input": "External camera separation of two rigid jaw housings, referenced to the opening at the start of playback. Units are projected right-housing widths.",
+  "reference": "Orange ground_truth_force trace on the published display clock, digitized in newtons. Blank coverage encoded as NaN.",
+  "trainIds": [
+    1,
+    3,
+    5,
+    7,
+    9
+  ],
+  "profile": {
+    "stallSpeedFraction": 0.3544597022962431,
+    "releaseHousingWidths": 0.010014434496219062,
+    "effortNPerHousingWidth": 96.5465751045704,
+    "effortLimitN": 9.317622199846879,
+    "trainingMeanN": 3.5953437610535888,
+    "motorLoadingRateNPerS": 34.025534863087486,
+    "travelStiffnessNPerHousingWidth": 14.07726429630632
+  },
+  "records": {
+    "1": {
+      "name": "Dice",
+      "sourceClockStartSec": 65840.916,
+      "sourceClockEndSec": 65846.774,
+      "durationSec": 5.858000000007451,
+      "uniqueClockSteps": 47,
+      "medianClockStepMs": 131.9999999977881,
+      "maxClockStepMs": 142.00000000710133,
+      "coverage": 1.0,
+      "samplesWithForce": 586,
+      "housingWidthPixels": 31.214285714285715,
+      "peakRelativeTravelPixels": 2.3389155645295436,
+      "alternatePatchRmsPixels": 0.2937164826274799,
+      "minimumTemplateCorrelation": 0.8692460060119629,
+      "file": "1.csv",
+      "sha256": "7e38ca200cacebc4f1620c2e3e1fa0bd08d8a654577be062ef7a43921baac371",
+      "chart": {
+        "frames": [
+          {
+            "screenSecond": 11,
+            "forceNPerPixel": 0.012618826183865457,
+            "timeSPerPixel": 0.004183684765132637,
+            "timeAxisResidualS": 0.0023361040657619014,
+            "points": 958
+          },
+          {
+            "screenSecond": 13,
+            "forceNPerPixel": 0.012619608359313488,
+            "timeSPerPixel": 0.005193203997748822,
+            "timeAxisResidualS": 0.004354102740762755,
+            "points": 953
+          }
+        ],
+        "both": 303,
+        "overlapRmsN": 0.0513372483007344,
+        "finite": 600,
+        "peakN": 5.301936849578906
+      },
+      "split": "fit"
+    },
+    "2": {
+      "name": "Green toy",
+      "sourceClockStartSec": 65006.879,
+      "sourceClockEndSec": 65012.041,
+      "durationSec": 5.161999999996624,
+      "uniqueClockSteps": 40,
+      "medianClockStepMs": 133.99999999819556,
+      "maxClockStepMs": 147.99999999377178,
+      "coverage": 0.9868173258003766,
+      "samplesWithForce": 509,
+      "housingWidthPixels": 47.642857142857146,
+      "peakRelativeTravelPixels": 19.69150261432639,
+      "alternatePatchRmsPixels": 0.21547075343949035,
+      "minimumTemplateCorrelation": 0.8773862719535828,
+      "file": "2.csv",
+      "sha256": "8fe426de7a0a42e451d633f33ed6503ae93f03008041e26f8992da32f695fbaa",
+      "chart": {
+        "frames": [
+          {
+            "screenSecond": 19,
+            "forceNPerPixel": 0.017011973745676773,
+            "timeSPerPixel": 0.004137425621854347,
+            "timeAxisResidualS": 0.006183625475387089,
+            "points": 960
+          },
+          {
+            "screenSecond": 21,
+            "forceNPerPixel": 0.017010907985427183,
+            "timeSPerPixel": 0.005388471177988786,
+            "timeAxisResidualS": 1.025910023599863e-09,
+            "points": 902
+          }
+        ],
+        "both": 367,
+        "overlapRmsN": 0.04815544758587904,
+        "finite": 524,
+        "peakN": 7.352249144252967
+      },
+      "split": "evaluation"
+    },
+    "3": {
+      "name": "Marble",
+      "sourceClockStartSec": 65947.576,
+      "sourceClockEndSec": 65954.413,
+      "durationSec": 6.836999999999534,
+      "uniqueClockSteps": 53,
+      "medianClockStepMs": 135.99999999860302,
+      "maxClockStepMs": 145.00000000407454,
+      "coverage": 1.0,
+      "samplesWithForce": 640,
+      "housingWidthPixels": 31.214285714285715,
+      "peakRelativeTravelPixels": 2.856260485540553,
+      "alternatePatchRmsPixels": 0.39637635753113826,
+      "minimumTemplateCorrelation": 0.8782491087913513,
+      "file": "3.csv",
+      "sha256": "964b5b4c0e5e6bb238a867e65b7a458e446858a6049cc7ebdbdf34982f96aa0a",
+      "chart": {
+        "frames": [
+          {
+            "screenSecond": 27,
+            "forceNPerPixel": 0.01732993720526808,
+            "timeSPerPixel": 0.004556038967805199,
+            "timeAxisResidualS": 0.0025441199395572767,
+            "points": 950
+          },
+          {
+            "screenSecond": 29,
+            "forceNPerPixel": 0.017325029576129993,
+            "timeSPerPixel": 0.00521970522238052,
+            "timeAxisResidualS": 0.0029133229836588725,
+            "points": 950
+          }
+        ],
+        "both": 289,
+        "overlapRmsN": 0.04511095352707899,
+        "finite": 643,
+        "peakN": 6.808573178683134
+      },
+      "split": "fit"
+    },
+    "4": {
+      "name": "Mustard bottle",
+      "sourceClockStartSec": 65165.101,
+      "sourceClockEndSec": 65169.657,
+      "durationSec": 4.555999999996857,
+      "uniqueClockSteps": 36,
+      "medianClockStepMs": 133.99999999819556,
+      "maxClockStepMs": 144.00000000023283,
+      "coverage": 1.0,
+      "samplesWithForce": 455,
+      "housingWidthPixels": 46.0,
+      "peakRelativeTravelPixels": 7.847276334303219,
+      "alternatePatchRmsPixels": 0.19565862512370688,
+      "minimumTemplateCorrelation": 0.961059033870697,
+      "file": "4.csv",
+      "sha256": "5c6716aa81a0512a68f245f93aa866e8c14082a1677519e017fb6e3dd4909fb0",
+      "chart": {
+        "frames": [
+          {
+            "screenSecond": 34,
+            "forceNPerPixel": 0.020884848351317053,
+            "timeSPerPixel": 0.0030671615629353625,
+            "timeAxisResidualS": 0.002524525800254196,
+            "points": 770
+          },
+          {
+            "screenSecond": 36,
+            "forceNPerPixel": 0.020900581582555863,
+            "timeSPerPixel": 0.004928922353719158,
+            "timeAxisResidualS": 0.002752923479420133,
+            "points": 923
+          }
+        ],
+        "both": 237,
+        "overlapRmsN": 0.01876865383476625,
+        "finite": 465,
+        "peakN": 10.45556596057906
+      },
+      "split": "evaluation"
+    },
+    "5": {
+      "name": "Plastic peach",
+      "sourceClockStartSec": 65634.816,
+      "sourceClockEndSec": 65644.366,
+      "durationSec": 9.549999999988358,
+      "uniqueClockSteps": 78,
+      "medianClockStepMs": 131.9999999977881,
+      "maxClockStepMs": 152.00000000186265,
+      "coverage": 1.0,
+      "samplesWithForce": 631,
+      "housingWidthPixels": 27.928571428571427,
+      "peakRelativeTravelPixels": 9.896339534561944,
+      "alternatePatchRmsPixels": 0.10364706362193407,
+      "minimumTemplateCorrelation": 0.9292494654655457,
+      "file": "5.csv",
+      "sha256": "9eca1d6d57d52b96f21c1390e603727a7523fd74d797667868bc39f5d4410715",
+      "chart": {
+        "frames": [
+          {
+            "screenSecond": 41,
+            "forceNPerPixel": 0.01860070976663326,
+            "timeSPerPixel": 0.003605204027089593,
+            "timeAxisResidualS": 0.0039475180383306,
+            "points": 794
+          },
+          {
+            "screenSecond": 44,
+            "forceNPerPixel": 0.018603828005924552,
+            "timeSPerPixel": 0.005356242627734455,
+            "timeAxisResidualS": 0.0033612735278438777,
+            "points": 915
+          }
+        ],
+        "both": 147,
+        "overlapRmsN": 0.08775931990917771,
+        "finite": 641,
+        "peakN": 9.494381994682254
+      },
+      "split": "fit"
+    },
+    "6": {
+      "name": "Pringles bottle",
+      "sourceClockStartSec": 64873.735,
+      "sourceClockEndSec": 64880.261,
+      "durationSec": 6.525999999998021,
+      "uniqueClockSteps": 56,
+      "medianClockStepMs": 129.99999999738066,
+      "maxClockStepMs": 146.00000000064028,
+      "coverage": 1.0,
+      "samplesWithForce": 653,
+      "housingWidthPixels": 46.0,
+      "peakRelativeTravelPixels": 11.16114489789022,
+      "alternatePatchRmsPixels": 0.17991835348780175,
+      "minimumTemplateCorrelation": 0.959740936756134,
+      "file": "6.csv",
+      "sha256": "f785b1d994ee84d646ffaf0250caade10a5270a4408dd1a7a741330466c86c85",
+      "chart": {
+        "frames": [
+          {
+            "screenSecond": 53,
+            "forceNPerPixel": 0.019924222131468553,
+            "timeSPerPixel": 0.0038178456890543204,
+            "timeAxisResidualS": 0.003045871533686295,
+            "points": 783
+          },
+          {
+            "screenSecond": 56,
+            "forceNPerPixel": 0.01992796651955551,
+            "timeSPerPixel": 0.0052349451482320225,
+            "timeAxisResidualS": 0.005116938446008135,
+            "points": 944
+          }
+        ],
+        "both": 134,
+        "overlapRmsN": 0.10587032340810575,
+        "finite": 666,
+        "peakN": 9.631692169328304
+      },
+      "split": "evaluation"
+    },
+    "7": {
+      "name": "Cup",
+      "sourceClockStartSec": 64750.439,
+      "sourceClockEndSec": 64755.616,
+      "durationSec": 5.177000000003318,
+      "uniqueClockSteps": 41,
+      "medianClockStepMs": 133.00000000162981,
+      "maxClockStepMs": 142.00000000710133,
+      "coverage": 0.9557344064386318,
+      "samplesWithForce": 465,
+      "housingWidthPixels": 47.642857142857146,
+      "peakRelativeTravelPixels": 11.253725533630668,
+      "alternatePatchRmsPixels": 0.11383492254447014,
+      "minimumTemplateCorrelation": 0.9441632628440857,
+      "file": "7.csv",
+      "sha256": "9129be21353b2577f62183dd50a46c3728d0806a29b53d81f0f2a8fb38a47f78",
+      "chart": {
+        "frames": [
+          {
+            "screenSecond": 61,
+            "forceNPerPixel": 0.019727249934487084,
+            "timeSPerPixel": 0.003097449195311301,
+            "timeAxisResidualS": 0.004451185945072211,
+            "points": 780
+          },
+          {
+            "screenSecond": 63,
+            "forceNPerPixel": 0.01972714627355262,
+            "timeSPerPixel": 0.005200763100684194,
+            "timeAxisResidualS": 0.0029069655865896493,
+            "points": 904
+          }
+        ],
+        "both": 241,
+        "overlapRmsN": 0.1819658951423337,
+        "finite": 475,
+        "peakN": 9.79894835243405
+      },
+      "split": "fit"
+    },
+    "8": {
+      "name": "Rubik cube",
+      "sourceClockStartSec": 65557.738,
+      "sourceClockEndSec": 65564.242,
+      "durationSec": 6.504000000000815,
+      "uniqueClockSteps": 52,
+      "medianClockStepMs": 131.9999999977881,
+      "maxClockStepMs": 141.99999999254942,
+      "coverage": 1.0,
+      "samplesWithForce": 651,
+      "housingWidthPixels": 26.285714285714285,
+      "peakRelativeTravelPixels": 5.5832717650991555,
+      "alternatePatchRmsPixels": 0.1207459560915998,
+      "minimumTemplateCorrelation": 0.973494291305542,
+      "file": "8.csv",
+      "sha256": "bd7602ffa777a2d10dbd7d4eef084c6db396ad29eba6ec8ebec76351d488153c",
+      "chart": {
+        "frames": [
+          {
+            "screenSecond": 69,
+            "forceNPerPixel": 0.017009133736475154,
+            "timeSPerPixel": 0.004244809107544581,
+            "timeAxisResidualS": 0.002470350664225407,
+            "points": 780
+          },
+          {
+            "screenSecond": 72,
+            "forceNPerPixel": 0.017013464948115113,
+            "timeSPerPixel": 0.00519323671495517,
+            "timeAxisResidualS": 1.4551915228366852e-11,
+            "points": 954
+          }
+        ],
+        "both": 169,
+        "overlapRmsN": 0.03772289045724075,
+        "finite": 666,
+        "peakN": 8.578433906388664
+      },
+      "split": "evaluation"
+    },
+    "9": {
+      "name": "Soccer ball",
+      "sourceClockStartSec": 65301.198,
+      "sourceClockEndSec": 65305.684,
+      "durationSec": 4.486000000004424,
+      "uniqueClockSteps": 37,
+      "medianClockStepMs": 130.0000000046566,
+      "maxClockStepMs": 144.00000000023283,
+      "coverage": 1.0,
+      "samplesWithForce": 449,
+      "housingWidthPixels": 47.642857142857146,
+      "peakRelativeTravelPixels": 7.746437373170187,
+      "alternatePatchRmsPixels": 0.036534340879831984,
+      "minimumTemplateCorrelation": 0.9607123732566833,
+      "file": "9.csv",
+      "sha256": "1a73ca13d73d8f8dfc990b57c8d1b0c6d46fc7b2849e8a262f183fcee60dae20",
+      "chart": {
+        "frames": [
+          {
+            "screenSecond": 76,
+            "forceNPerPixel": 0.018099109655789522,
+            "timeSPerPixel": 0.0026962521717509604,
+            "timeAxisResidualS": 0.002635530887346249,
+            "points": 771
+          },
+          {
+            "screenSecond": 78,
+            "forceNPerPixel": 0.018103012169361145,
+            "timeSPerPixel": 0.004793739094552092,
+            "timeAxisResidualS": 0.0022296461393125355,
+            "points": 942
+          }
+        ],
+        "both": 212,
+        "overlapRmsN": 0.1614900684602692,
+        "finite": 463,
+        "peakN": 9.247846845691498
+      },
+      "split": "fit"
+    },
+    "10": {
+      "name": "Plastic strawberry",
+      "sourceClockStartSec": 65773.075,
+      "sourceClockEndSec": 65778.601,
+      "durationSec": 5.525999999998021,
+      "uniqueClockSteps": 44,
+      "medianClockStepMs": 135.99999999860302,
+      "maxClockStepMs": 144.00000000023283,
+      "coverage": 1.0,
+      "samplesWithForce": 521,
+      "housingWidthPixels": 32.857142857142854,
+      "peakRelativeTravelPixels": 7.261467237658739,
+      "alternatePatchRmsPixels": 0.3614587455935988,
+      "minimumTemplateCorrelation": 0.8598382472991943,
+      "file": "10.csv",
+      "sha256": "90f46fa23a3d7431c3502cbb0de743379d5c9411702030599460d19ab56ece71",
+      "chart": {
+        "frames": [
+          {
+            "screenSecond": 82,
+            "forceNPerPixel": 0.017824628660881064,
+            "timeSPerPixel": 0.0024049130342800487,
+            "timeAxisResidualS": 0.0026845543761737645,
+            "points": 741
+          },
+          {
+            "screenSecond": 85,
+            "forceNPerPixel": 0.017801668222455772,
+            "timeSPerPixel": 0.005212112941491281,
+            "timeAxisResidualS": 0.00218340617720969,
+            "points": 948
+          }
+        ],
+        "both": 162,
+        "overlapRmsN": 0.21702395399227356,
+        "finite": 528,
+        "peakN": 8.89811929828442
+      },
+      "split": "evaluation"
+    }
+  },
+  "objectHeldOutProfiles": {
+    "1": {
+      "stallSpeedFraction": 0.3531210762790564,
+      "releaseHousingWidths": 0.010004293786022831,
+      "effortNPerHousingWidth": 103.24702421403585,
+      "effortLimitN": 8.97523638848795,
+      "trainingMeanN": 3.6526507189553,
+      "motorLoadingRateNPerS": 35.03311050907493,
+      "travelStiffnessNPerHousingWidth": 20.30751326227517
+    },
+    "2": {
+      "stallSpeedFraction": 0.3536500285822549,
+      "releaseHousingWidths": 0.010002986623551747,
+      "effortNPerHousingWidth": 96.75783709178569,
+      "effortLimitN": 9.216240459875909,
+      "trainingMeanN": 3.6633134189180065,
+      "motorLoadingRateNPerS": 33.657942441646895,
+      "travelStiffnessNPerHousingWidth": 12.203558876211991
+    },
+    "3": {
+      "stallSpeedFraction": 0.35079587172151994,
+      "releaseHousingWidths": 0.03415612727631359,
+      "effortNPerHousingWidth": 88.23797118818761,
+      "effortLimitN": 8.959055744694204,
+      "trainingMeanN": 3.5109088118226035,
+      "motorLoadingRateNPerS": 33.41659611117685,
+      "travelStiffnessNPerHousingWidth": 7.13262371129372
+    },
+    "4": {
+      "stallSpeedFraction": 0.2447730347421472,
+      "releaseHousingWidths": 0.010006650239643478,
+      "effortNPerHousingWidth": 90.4193127103747,
+      "effortLimitN": 8.832733584499827,
+      "trainingMeanN": 3.423379903681405,
+      "motorLoadingRateNPerS": 32.57002806325799,
+      "travelStiffnessNPerHousingWidth": 8.27107532535225
+    },
+    "5": {
+      "stallSpeedFraction": 0.35038194632316066,
+      "releaseHousingWidths": 0.010191440153040961,
+      "effortNPerHousingWidth": 96.84084303422475,
+      "effortLimitN": 8.954881691463704,
+      "trainingMeanN": 3.481587069131826,
+      "motorLoadingRateNPerS": 33.41433182610424,
+      "travelStiffnessNPerHousingWidth": 10.691986642769047
+    },
+    "6": {
+      "stallSpeedFraction": 0.3547137246184369,
+      "releaseHousingWidths": 0.010004463964147302,
+      "effortNPerHousingWidth": 96.77758035185924,
+      "effortLimitN": 8.909123435106668,
+      "trainingMeanN": 3.530483244009018,
+      "motorLoadingRateNPerS": 33.12100711812754,
+      "travelStiffnessNPerHousingWidth": 1.3503242689616602e-14
+    },
+    "7": {
+      "stallSpeedFraction": 0.35178020638269264,
+      "releaseHousingWidths": 0.011556363212720418,
+      "effortNPerHousingWidth": 96.83200276141562,
+      "effortLimitN": 8.853116823166022,
+      "trainingMeanN": 3.422086607744407,
+      "motorLoadingRateNPerS": 33.22551935110964,
+      "travelStiffnessNPerHousingWidth": 7.846538903093855
+    },
+    "8": {
+      "stallSpeedFraction": 0.35036470095569594,
+      "releaseHousingWidths": 0.01000410525624668,
+      "effortNPerHousingWidth": 96.87856538226504,
+      "effortLimitN": 9.043374514447425,
+      "trainingMeanN": 3.486942992226235,
+      "motorLoadingRateNPerS": 33.61158320669667,
+      "travelStiffnessNPerHousingWidth": 14.780528829313921
+    },
+    "9": {
+      "stallSpeedFraction": 0.2733651191096411,
+      "releaseHousingWidths": 0.010013845636091093,
+      "effortNPerHousingWidth": 92.81880353684947,
+      "effortLimitN": 8.974068396407997,
+      "trainingMeanN": 3.4523928460280264,
+      "motorLoadingRateNPerS": 34.470144810999585,
+      "travelStiffnessNPerHousingWidth": 24.87399368341478
+    },
+    "10": {
+      "stallSpeedFraction": 0.3512613484442458,
+      "releaseHousingWidths": 0.01002434808485582,
+      "effortNPerHousingWidth": 96.82949503819445,
+      "effortLimitN": 9.042946680269974,
+      "trainingMeanN": 3.506925045164654,
+      "motorLoadingRateNPerS": 35.11466271953884,
+      "travelStiffnessNPerHousingWidth": 17.826464854057022
+    }
+  }
+}
