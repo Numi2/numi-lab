@@ -1,0 +1,82 @@
+{
+  "astroturf": {
+    "low": [
+      77622.4988723,
+      107.333333333,
+      0.008,
+      0.005,
+      0.5,
+      2.0
+    ],
+    "velocityExponents": [
+      0.0636075380278,
+      -0.280438542168
+    ],
+    "trainingSurfaces": [
+      "bare",
+      "sportflex",
+      "vinyl"
+    ],
+    "integrationStepSeconds": 3.125e-06
+  },
+  "bare": {
+    "low": [
+      59719.2027349,
+      123.2,
+      0.008,
+      0.005,
+      0.5,
+      2.0
+    ],
+    "velocityExponents": [
+      0.622739323553,
+      -0.576024451711
+    ],
+    "trainingSurfaces": [
+      "astroturf",
+      "sportflex",
+      "vinyl"
+    ],
+    "integrationStepSeconds": 3.125e-06
+  },
+  "sportflex": {
+    "low": [
+      76068.9788742,
+      115.6,
+      0.008,
+      0.005,
+      0.5,
+      2.0
+    ],
+    "velocityExponents": [
+      0.380963213999,
+      -0.492622204468
+    ],
+    "trainingSurfaces": [
+      "astroturf",
+      "bare",
+      "vinyl"
+    ],
+    "integrationStepSeconds": 3.125e-06
+  },
+  "vinyl": {
+    "low": [
+      58511.2959341,
+      122.133333333,
+      0.008,
+      0.005,
+      0.5,
+      2.0
+    ],
+    "velocityExponents": [
+      0.525739667784,
+      -0.595245150145
+    ],
+    "trainingSurfaces": [
+      "astroturf",
+      "bare",
+      "sportflex"
+    ],
+    "integrationStepSeconds": 3.125e-06
+  }
+}

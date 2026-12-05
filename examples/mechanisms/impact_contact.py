@@ -4,8 +4,9 @@ Usage: python impact_contact.py WORKBOOK PROFILE CLI OUTPUT
 """
 
 import argparse
-from pathlib import Path
 import json
+from pathlib import Path
+
 import mujoco as mj
 import numpy as np
 from mujoco import rollout
@@ -80,31 +81,35 @@ def verify(workbook, profile, cli, out):
             name = surface + ("-high" if high else "-low")
             peak, rate = hw.drop_trials(workbook, high, surface=column)
             target = np.array([hw.trimmed(peak), hw.trimmed(rate), hw.trimmed(rate)])
-            xml = scene(height, laws[surface])
-            count = round(0.018 / STEP)
+            step = laws[surface].get("integrationStepSeconds", STEP)
+            if step not in (STEP, STEP / 4):
+                raise ValueError(f"Unsupported impact integration step {step}")
+            xml = scene(height, laws[surface], step)
+            count = round(0.018 / step)
             y = hw.native(cli, xml, name, out, steps=count)[:count]
-            predicted = sampled_force(y, STEP)
+            predicted = sampled_force(y, step)
             delta = float(np.max(abs(y - oracle(xml, count))))
-            if delta >= 1e-5:
+            if not np.isfinite(delta) or delta >= 1e-5:
                 raise ValueError(f"{name} diverges from MuJoCo by {delta} N")
             sens = {}
-            for dt in (25e-6, 12.5e-6, 6.25e-6):
+            for dt in (2 * step, step, step / 2):
                 ref = oracle(scene(height, laws[surface], dt), round(0.018 / dt))
                 sens[str(dt)] = sampled_force(ref, dt).mean(axis=0).tolist()
             mean = predicted.mean(axis=0)
             records.append(
-                dict(
-                    case=name,
-                    reference=target.tolist(),
-                    prediction=mean.tolist(),
-                    errorPct=(100 * (mean / target - 1)).tolist(),
-                    oracleMaxN=delta,
-                    stepSensitivity=sens,
-                    phaseMin=predicted.min(axis=0).tolist(),
-                    phaseMax=predicted.max(axis=0).tolist(),
-                    trials=len(peak),
-                    peakTrialRMSE_N=float(np.mean((mean[0] - peak) ** 2) ** 0.5),
-                )
+                {
+                    "case": name,
+                    "integrationStepSeconds": step,
+                    "reference": target.tolist(),
+                    "prediction": mean.tolist(),
+                    "errorPct": (100 * (mean / target - 1)).tolist(),
+                    "oracleMaxN": delta,
+                    "stepSensitivity": sens,
+                    "phaseMin": predicted.min(axis=0).tolist(),
+                    "phaseMax": predicted.max(axis=0).tolist(),
+                    "trials": len(peak),
+                    "peakTrialRMSE_N": float(np.mean((mean[0] - peak) ** 2) ** 0.5),
+                }
             )
     hw.dump(out / "impact-results.json", records)
     return records

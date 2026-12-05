@@ -78,3 +78,43 @@ python "$D/register_transfer.py" jaw-registers.csv jaw-register-results.json jaw
 python "$D/jaw_bench.py" "$CLI" jaw-register-transfer.json "$OUT/jaw-static"
 python "$D/check_results.py" "$OUT/impact/impact-results.json" "$OUT/tool/tool-results.json" jaw-test-result.json "$OUT/jaw-static/jaw-static-results.json"
 ~~~
+
+## Transferring the impact response to another surface
+
+The backing-aware profile uses the measured 0.61 m drop and layer thickness for the target. Three other materials supply the speed response. The 1.39 m target drop is reserved for scoring each fold. At a 3.125 µs integration step, worst high-drop errors across the four previously studied surfaces were 4.684% for published rise rate and 2.529% for peak. The alternate fixed-10-N convention gave 5.671% on bare plate. A new material still needs independent validation. The original three-argument transfer command reproduces the earlier damping-ratio model. [Smith and Ditroilo](https://doi.org/10.1371/journal.pone.0293959)
+
+~~~sh
+python impact_transfer.py force_profiles/low-height-transfer.json force_profiles/measured-materials.json "$OUT/backed.json" --workbook "$SOURCE/force.xlsx"
+python impact_contact.py "$SOURCE/force.xlsx" "$OUT/backed.json" "$CLI" "$OUT/impact"
+~~~
+
+## Replaying measured gripper closure
+
+The Robotiq 2F-85 study uses encoder aperture and the HBM S9M/500 N load cell with ClipX readout. Patni and colleagues list a Kinova Gen3 for the 2F-85 setup. Seven recordings calibrate parallel elastic, relaxation and sliding elements for black and white foam. The native fixture receives branch extensions derived from the encoder. The recorded contact channel measures the compressive load through the specimen. A second run can estimate one stiffness multiplier from the first complete squeeze and release. Its scoring starts at 34 s, beyond the samples used to register clocks or fit that multiplier. Two manual-speed files omit encoder timestamps and use an assumed 100 Hz cadence. [Methods](https://doi.org/10.1007/s00170-024-13678-6) · [Data](https://osf.io/dxsg8/) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+Across the six scored recordings, the fixed material passed the waveform limit six times and the peak limit twice. After one setup squeeze all six passed both limits. Waveform RMS ranged from 2.70 to 4.41 N and worst absolute peak error was 14.05%. The six include two exploratory manual-speed captures. These comparisons use later cycles on the same two fixtures.
+
+Run these commands from examples/mechanisms with NumPy, SciPy and MuJoCo 4.1.0. CLI is the path to metalrobo_task_rollout in the Mac app. The fetcher verifies each source against its SHA-256 before installation. The force profile can be regenerated with foam_material.py, passing the downloaded source directory and an output JSON path.
+
+~~~sh
+python force_hardware/fetch_force_recordings.py foam "$SOURCE/foam"
+python force_hardware/foam_native.py "$SOURCE/foam" force_profiles/foam-compression.json force_profiles/foam-sources.json "$CLI" "$OUT/fixed"
+python force_hardware/foam_native.py "$SOURCE/foam" force_profiles/foam-compression.json force_profiles/foam-sources.json "$CLI" "$OUT/calibrated" --commission
+python force_hardware/check_transfer.py "$OUT"
+~~~
+
+For a single-clock capture, supply a CSV containing time_s, aperture_mm and normal_force_N. Use measured jaw separation and an independently tared contact load on a common clock. Supply a continuous segment of at most 100 s with gaps of at most 20 ms. Output includes the replayable Closure.numibench and the measured force, Numi prediction and MuJoCo result at 100 Hz. Adding --commission uses one complete squeeze within the first 18 seconds and scores the remainder. The supplied profiles cover only the two measured foam fixtures.
+
+~~~sh
+python force_hardware/replay_aperture.py capture.csv force_profiles/foam-compression.json white_foam "$CLI" "$OUT/capture"
+~~~
+
+## UR5e bilateral contact timing
+
+PoseIt records a Weiss WSG-50 on a UR5e. The estimator learns an aperture threshold from ten training grasps and predicts contact independently of the held-out pads' readings. Each pad is evaluated against its 84 raw taxels using observed whole-second bins. Reports include thresholds of 30, 100 and 200 counts, false contacts, missed contacts, first and last observed contact error, pad activity and missing bins. The two manifests contain the pilot's nine test recordings and a subsequent replication on 31 different recordings. Some closing jaws produce little or no signal on one or both pads. Each pad's response and the independent load-cell benchmark have different physical units. [Kanitkar, Jiang and Yuan](https://arxiv.org/abs/2209.05022) · [PoseIt data, CC BY-SA 4.0](https://github.com/Robo-Touch/PoseIt/tree/5e290eb024f25b1f4aa602724e6869e512aca434)
+
+~~~sh
+python force_hardware/fetch_force_recordings.py poseit "$SOURCE/poseit"
+python force_hardware/pose_contact.py "$SOURCE/poseit" force_profiles/poseit-split.json "$OUT/pose-pilot"
+python force_hardware/pose_contact.py "$SOURCE/poseit" force_profiles/poseit-replication.json "$OUT/pose-replication"
+~~~

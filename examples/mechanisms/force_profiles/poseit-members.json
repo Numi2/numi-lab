@@ -1,0 +1,905 @@
+{
+  "archiveID": "124lVr6WTHDo5XbIGO-DWWcNpq7BBm8Mg",
+  "members": {
+    "Subset/ductTape_1608076912_F80_pose6/gripper.csv": {
+      "offset": 709089696525,
+      "compressed": 362,
+      "size": 17913,
+      "sha256": "30802524d7d7cad68dd18aca563d5c90318f482c6be0100862c5d72ebd064b8f"
+    },
+    "Subset/ductTape_1608076912_F80_pose6/stages.csv": {
+      "offset": 709271568200,
+      "compressed": 74,
+      "size": 116,
+      "sha256": "bedb2cd1bcff3748e9dc6ceda21866b5fc898ae4ffb0a95f5531bed835eb6c68"
+    },
+    "Subset/ductTape_1608076912_F80_pose6/weiss.csv": {
+      "offset": 708918790153,
+      "compressed": 31566,
+      "size": 151809,
+      "sha256": "96735623232e3efd0282cdb13b2e7d91a9afae2cd36bc65578a21b78e92c3ace"
+    },
+    "Subset/ductTape_1608077783_F5_pose2/gripper.csv": {
+      "offset": 456401270798,
+      "compressed": 390,
+      "size": 17893,
+      "sha256": "4000ccbe56402275a2e3d09bfabe322e4281aeb2c650c9de3f0f132b35ffcab6"
+    },
+    "Subset/ductTape_1608077783_F5_pose2/stages.csv": {
+      "offset": 456584246227,
+      "compressed": 78,
+      "size": 116,
+      "sha256": "ef4393860094b454f5bc2ca4901935fe05032f583f546129652c651a46efc53c"
+    },
+    "Subset/ductTape_1608077783_F5_pose2/weiss.csv": {
+      "offset": 456229262217,
+      "compressed": 17908,
+      "size": 126970,
+      "sha256": "6bd905b961719851cfe0bad1f7928f1919116bb172992d5984683ef0cedd5b95"
+    },
+    "Subset/ductTape_1608077822_F5_pose3/gripper.csv": {
+      "offset": 763497037058,
+      "compressed": 339,
+      "size": 16849,
+      "sha256": "960c56d50380041461b188b3dbce9a1228a914fa00cdc7f06fd6b62e9b6c0e5f"
+    },
+    "Subset/ductTape_1608077822_F5_pose3/stages.csv": {
+      "offset": 763668651833,
+      "compressed": 75,
+      "size": 116,
+      "sha256": "4d084e663dc37864aef125da90bffe45eb600c22d0f3e5e7d42a26ffae9b5f10"
+    },
+    "Subset/ductTape_1608077822_F5_pose3/weiss.csv": {
+      "offset": 763334633466,
+      "compressed": 17492,
+      "size": 119686,
+      "sha256": "9e456d490b6f1ae505c6b3ce7edb3e5f34e40c7b807913521135ada4430871b0"
+    },
+    "Subset/ductTape_1608078183_F5_pose12/gripper.csv": {
+      "offset": 110105075167,
+      "compressed": 356,
+      "size": 17243,
+      "sha256": "3f3e50fc639a498ea858aa32a9a74e23c7e954be373af7dc6516bee7df642d37"
+    },
+    "Subset/ductTape_1608078183_F5_pose12/stages.csv": {
+      "offset": 110286074219,
+      "compressed": 78,
+      "size": 116,
+      "sha256": "2b800c713d80488f311d0de40460be55ec20bdfa3591dd5e5f60e8615487ea59"
+    },
+    "Subset/ductTape_1608078183_F5_pose12/weiss.csv": {
+      "offset": 109938816591,
+      "compressed": 17045,
+      "size": 122020,
+      "sha256": "a1d516bf07e1abe0f487aed1d420b195ba249b5bca715552f4cea1c8b31ca20d"
+    },
+    "Subset/ductTape_1608078264_F5_pose14/gripper.csv": {
+      "offset": 653912369240,
+      "compressed": 416,
+      "size": 19797,
+      "sha256": "7c7ec91c977f719acd16adaf028b2bd8a97a8bcd6b37a41243481405eb8f5100"
+    },
+    "Subset/ductTape_1608078264_F5_pose14/stages.csv": {
+      "offset": 654108806756,
+      "compressed": 74,
+      "size": 116,
+      "sha256": "40c28c4dd5424593c6c87e0a61faea3a80a5b1d6f43d57b5ae3b4ce08729f374"
+    },
+    "Subset/ductTape_1608078264_F5_pose14/weiss.csv": {
+      "offset": 653724387155,
+      "compressed": 19183,
+      "size": 140404,
+      "sha256": "91575c430a25216d839eb60a8de89822c74169dce4edcc33b0b98501fd4bc9b6"
+    },
+    "Subset/ductTape_1608836896_F5_pose2/gripper.csv": {
+      "offset": 110631490735,
+      "compressed": 408,
+      "size": 14215,
+      "sha256": "1b1c0cad71bd104906fc500bba5d9681f3935f1ee961a7a0c3c3875e9b20a63c"
+    },
+    "Subset/ductTape_1608836896_F5_pose2/stages.csv": {
+      "offset": 110740599902,
+      "compressed": 76,
+      "size": 116,
+      "sha256": "0958fa26bc794cb748ab0503ce0307ab82b58dce7c6ab1cf81e0d703b8f6592e"
+    },
+    "Subset/ductTape_1608836896_F5_pose2/weiss.csv": {
+      "offset": 110470740463,
+      "compressed": 10114,
+      "size": 97250,
+      "sha256": "325f63e333b9e116c5577b8db16c92a75d067073c4e1fdf740966fc94c16d388"
+    },
+    "Subset/ductTape_1608837078_F5_pose7/gripper.csv": {
+      "offset": 454925832259,
+      "compressed": 691,
+      "size": 14771,
+      "sha256": "5e471bee0139cacebdfc0adcf4ec8ad9a6ad6641fafa25cb7543f87a2e403ce6"
+    },
+    "Subset/ductTape_1608837078_F5_pose7/stages.csv": {
+      "offset": 455038316261,
+      "compressed": 75,
+      "size": 116,
+      "sha256": "67925667ae540392e7f32512f85340e28154d7afca23a2ab7853be51eed20e97"
+    },
+    "Subset/ductTape_1608837078_F5_pose7/weiss.csv": {
+      "offset": 454760870462,
+      "compressed": 11746,
+      "size": 102869,
+      "sha256": "a59f31fa351bfae9115a9f4788a5e91573bc4e9f8a249a48c1cb82925286dd80"
+    },
+    "Subset/ductTape_1608837544_F80_pose3/gripper.csv": {
+      "offset": 817932940500,
+      "compressed": 330,
+      "size": 14949,
+      "sha256": "514116999cede463b5344a08e5e878b4740b99253ec31e9dee411c32dc51117a"
+    },
+    "Subset/ductTape_1608837544_F80_pose3/stages.csv": {
+      "offset": 818041663060,
+      "compressed": 75,
+      "size": 116,
+      "sha256": "16c8d17601c33a21c86e30effc760827b21bc51c4bf31656210cf08db03775e1"
+    },
+    "Subset/ductTape_1608837544_F80_pose3/weiss.csv": {
+      "offset": 817769020190,
+      "compressed": 17937,
+      "size": 117622,
+      "sha256": "c8e59fe9d7457bfbe71d4f39c471761a468a6377a4127a32397c4ea6a98337c5"
+    },
+    "Subset/ductTape_1608837893_F80_pose13/gripper.csv": {
+      "offset": 365290319895,
+      "compressed": 343,
+      "size": 17133,
+      "sha256": "a1c15e09867bbb9bfe8e31160130576bed921e77e2d1b8d60234b09e30183853"
+    },
+    "Subset/ductTape_1608837893_F80_pose13/stages.csv": {
+      "offset": 365410649963,
+      "compressed": 76,
+      "size": 116,
+      "sha256": "3bbb31422dbf312b848fb9ff6025fd75d21ab10685a3f007add42b8951acb27d"
+    },
+    "Subset/ductTape_1608837893_F80_pose13/weiss.csv": {
+      "offset": 365106408339,
+      "compressed": 20567,
+      "size": 135155,
+      "sha256": "96bc1744233baafc97b50c9e951cff2fabea3a816411d1a4f09e1ee78e83bc2b"
+    },
+    "Subset/ductTape_1608837968_F80_pose15/gripper.csv": {
+      "offset": 92425688566,
+      "compressed": 375,
+      "size": 19079,
+      "sha256": "aff9a4bb08e47309513f3ed7f251afcc671968928e266aad621ee43c26e9b61a"
+    },
+    "Subset/ductTape_1608837968_F80_pose15/stages.csv": {
+      "offset": 92555509329,
+      "compressed": 78,
+      "size": 116,
+      "sha256": "215261207e2ed7e1ddc8fece56945701d0721099cd9253ca95acd498a465b862"
+    },
+    "Subset/ductTape_1608837968_F80_pose15/weiss.csv": {
+      "offset": 92223894560,
+      "compressed": 23945,
+      "size": 150677,
+      "sha256": "151d77d9906d221eba76704c8ff85aaa78316d97efb91a078f77650592638ffa"
+    },
+    "Subset/ductTape_1608838009_F80_pose16/gripper.csv": {
+      "offset": 401195332273,
+      "compressed": 369,
+      "size": 19601,
+      "sha256": "74b44076538133ac1b0f973a77c1e48997a409d5637ac8f2bf30751863cd3886"
+    },
+    "Subset/ductTape_1608838009_F80_pose16/stages.csv": {
+      "offset": 401327519748,
+      "compressed": 75,
+      "size": 116,
+      "sha256": "3723c417766ea463fbc75e39b3707b59e4d74974d6362cb98a3fd6fdd72af190"
+    },
+    "Subset/ductTape_1608838009_F80_pose16/weiss.csv": {
+      "offset": 400989404745,
+      "compressed": 24655,
+      "size": 155099,
+      "sha256": "31b396949162bf7b94a1145db034017729bd63de7406de32fc52aed3e6bd02f2"
+    },
+    "Subset/ductTape_1609172168_F5_pose3/gripper.csv": {
+      "offset": 691392201298,
+      "compressed": 340,
+      "size": 15391,
+      "sha256": "8eb20856d9068ea13833696188f326b2cf30711f3841de8d0f0ae4307211fabd"
+    },
+    "Subset/ductTape_1609172168_F5_pose3/stages.csv": {
+      "offset": 691505895911,
+      "compressed": 76,
+      "size": 116,
+      "sha256": "81d0bb5bb9edd3716a0083b35214153addc212fdc6e3cd3886205fac538acbf8"
+    },
+    "Subset/ductTape_1609172168_F5_pose3/weiss.csv": {
+      "offset": 691222422599,
+      "compressed": 17093,
+      "size": 109600,
+      "sha256": "aa57d10183cc73019b4dd1b28f838952af6ef016092ce583e4be0382abf7aa3f"
+    },
+    "Subset/ductTape_1609173129_F80_pose4/gripper.csv": {
+      "offset": 382177297033,
+      "compressed": 340,
+      "size": 16045,
+      "sha256": "318216a091cd7101919ebc5701797855d5da81e0e78070fac15364d9f75ddc6f"
+    },
+    "Subset/ductTape_1609173129_F80_pose4/stages.csv": {
+      "offset": 382291634981,
+      "compressed": 73,
+      "size": 116,
+      "sha256": "837baa8fb6a4b642cb44e2dbbab6b739a3621f9451b48c41b5b48a4b5fe500ec"
+    },
+    "Subset/ductTape_1609173129_F80_pose4/weiss.csv": {
+      "offset": 382003341265,
+      "compressed": 33861,
+      "size": 141152,
+      "sha256": "a635b1011f7ee3e4d7f83213c9b1592fe12f8d0bd998727efb4c6c1905cf0973"
+    },
+    "Subset/ductTape_1609173164_F80_pose5/gripper.csv": {
+      "offset": 1416619823,
+      "compressed": 325,
+      "size": 17021,
+      "sha256": "2a4e2fd976d774a28c64131757567e1480db1b6b706ca8e58c014c5dae9b59f1"
+    },
+    "Subset/ductTape_1609173164_F80_pose5/stages.csv": {
+      "offset": 1535632640,
+      "compressed": 74,
+      "size": 116,
+      "sha256": "af192c5b8b34121c0ec0e41913c0e31feaf9b3e2e0e6f8633fff60dee3f267ba"
+    },
+    "Subset/ductTape_1609173164_F80_pose5/weiss.csv": {
+      "offset": 1234416947,
+      "compressed": 35890,
+      "size": 149255,
+      "sha256": "64e7d30eeb3b2d1b096baffa11ba76ab3c6e6606a802c8d960050959b8d38970"
+    },
+    "Subset/ductTape_1609173205_F80_pose6/gripper.csv": {
+      "offset": 618088244151,
+      "compressed": 362,
+      "size": 18509,
+      "sha256": "cf202f53276fe0223fd40f3933850565d1619ab71654968c107c04d95926693d"
+    },
+    "Subset/ductTape_1609173205_F80_pose6/stages.csv": {
+      "offset": 618215784890,
+      "compressed": 76,
+      "size": 116,
+      "sha256": "074da2d0b70702ab7aa841ba86bedceef735b346b1758aa6931fa332683be298"
+    },
+    "Subset/ductTape_1609173205_F80_pose6/weiss.csv": {
+      "offset": 617892356780,
+      "compressed": 39421,
+      "size": 163530,
+      "sha256": "25ccc651da8e9c51c3fb29d5f22fb89c0082e850dfcda7c4141a3d91a5a8c656"
+    },
+    "Subset/ductTape_1609173277_F80_pose8/gripper.csv": {
+      "offset": 583129872261,
+      "compressed": 336,
+      "size": 15803,
+      "sha256": "707b49fae0a883b7a24e3b7e5477fb00404502bb3d4070555c0f60f99fa062aa"
+    },
+    "Subset/ductTape_1609173277_F80_pose8/stages.csv": {
+      "offset": 583248004030,
+      "compressed": 75,
+      "size": 116,
+      "sha256": "eb152e613e9c9cbe04ae65c50d570d999b1d1a0f845ac2549d281394d9092108"
+    },
+    "Subset/ductTape_1609173277_F80_pose8/weiss.csv": {
+      "offset": 582953702169,
+      "compressed": 35360,
+      "size": 145363,
+      "sha256": "dc4f67b45073cc598ea375e9127ce6569331fd16ad6d609538977b1ac132a035"
+    },
+    "Subset/fork_1611942055_F80_pose1/gripper.csv": {
+      "offset": 710426616729,
+      "compressed": 288,
+      "size": 11545,
+      "sha256": "2496b999d940dacfd1b9a4d3ceadd7296b006ec1f2b1f63223e93ff02fd0973c"
+    },
+    "Subset/fork_1611942055_F80_pose1/stages.csv": {
+      "offset": 710517562753,
+      "compressed": 76,
+      "size": 116,
+      "sha256": "acc9027d85d32bb6a0318eca804ecfa273e5b3595202ac60dc3e953ed7728d44"
+    },
+    "Subset/fork_1611942055_F80_pose1/weiss.csv": {
+      "offset": 710291449638,
+      "compressed": 13101,
+      "size": 90563,
+      "sha256": "02d2724f9eb532daa0252d5caa9d6cc5791dd027fa47d06dff3d023e11ee1de5"
+    },
+    "Subset/fork_1611942397_F80_pose11/gripper.csv": {
+      "offset": 383529603111,
+      "compressed": 341,
+      "size": 16129,
+      "sha256": "7aca0a727255c5b232beeb99b68ad82e3b9acce43367e83e961fa94bde9b3697"
+    },
+    "Subset/fork_1611942397_F80_pose11/stages.csv": {
+      "offset": 383641295482,
+      "compressed": 76,
+      "size": 116,
+      "sha256": "7be0f725db7c7eeb8e7d0c1a3834926aca9dec3f15cacdafb5d8a955945ee69b"
+    },
+    "Subset/fork_1611942397_F80_pose11/weiss.csv": {
+      "offset": 383355658554,
+      "compressed": 17135,
+      "size": 125622,
+      "sha256": "947a4b291ddaa366567be27756843a57dae7dc70e7a1419a507218b7f1f87051"
+    },
+    "Subset/fork_1611942464_F80_pose13/gripper.csv": {
+      "offset": 781874218635,
+      "compressed": 336,
+      "size": 16241,
+      "sha256": "4ff5c94180f06e5178a9771b2d403ae19c02c1cc52d6a0a01335992042e86bc9"
+    },
+    "Subset/fork_1611942464_F80_pose13/stages.csv": {
+      "offset": 781991787935,
+      "compressed": 75,
+      "size": 116,
+      "sha256": "73215b7cfda9af170f4402773fb32c249db1793aba634bf620aad1d0fa3a9823"
+    },
+    "Subset/fork_1611942464_F80_pose13/weiss.csv": {
+      "offset": 781692861086,
+      "compressed": 18073,
+      "size": 130877,
+      "sha256": "3634af63c2a22783a0e2b2a2216f31cdf948446e93b7b634806a359fc3908300"
+    },
+    "Subset/fork_1611943917_F5_pose13/gripper.csv": {
+      "offset": 127972531933,
+      "compressed": 348,
+      "size": 16043,
+      "sha256": "d2b89daedc2b4e0777301d3d3ed4c8138f48494fe04e2126cf82ab19f78695c5"
+    },
+    "Subset/fork_1611943917_F5_pose13/stages.csv": {
+      "offset": 128089188609,
+      "compressed": 74,
+      "size": 116,
+      "sha256": "c8e488e048cf223263f66a5f7d30e18d5a7c2d5fc3de647e844d83251125dcc7"
+    },
+    "Subset/fork_1611943917_F5_pose13/weiss.csv": {
+      "offset": 127793317529,
+      "compressed": 18089,
+      "size": 124420,
+      "sha256": "aa200403526dcbefa990ab64306d8eb6dc310dc3bb4ed4050224e98883ff839d"
+    },
+    "Subset/fork_1611944201_F80_pose3/gripper.csv": {
+      "offset": 588728561,
+      "compressed": 296,
+      "size": 14477,
+      "sha256": "cedf83e1e33f82ed16b78621016a76a2b7ebd626ce1dd34063b07743ad371f0c"
+    },
+    "Subset/fork_1611944201_F80_pose3/stages.csv": {
+      "offset": 692038281,
+      "compressed": 76,
+      "size": 116,
+      "sha256": "a657f3d869df4ba7b529863451df1ac71a5e8123b4210ab84185ddcb6e631060"
+    },
+    "Subset/fork_1611944201_F80_pose3/weiss.csv": {
+      "offset": 429464461,
+      "compressed": 15631,
+      "size": 111831,
+      "sha256": "5800c13a9c64b9fde8772b0d583a9ad966ef91836e8285d17e6cad21220c5759"
+    },
+    "Subset/fork_1611944236_F80_pose4/gripper.csv": {
+      "offset": 38921848244,
+      "compressed": 340,
+      "size": 14989,
+      "sha256": "cd6bc1cf709a16598bb4a24612904a0708afab8a6db5ee0b6f83e3144d33da74"
+    },
+    "Subset/fork_1611944236_F80_pose4/stages.csv": {
+      "offset": 39026450342,
+      "compressed": 75,
+      "size": 116,
+      "sha256": "020726baf1a38a940c7b88b2bafa0ad69f0ea10ed9109ff2ddb64aadea3e09f6"
+    },
+    "Subset/fork_1611944236_F80_pose4/weiss.csv": {
+      "offset": 38758489948,
+      "compressed": 15238,
+      "size": 115518,
+      "sha256": "f4e38d6b08613e9a1000265d69c271e8f1a12b5a63b312cb7f4bb3de1d3315cd"
+    },
+    "Subset/fork_1611944788_F5_pose3/gripper.csv": {
+      "offset": 654475414368,
+      "compressed": 324,
+      "size": 14387,
+      "sha256": "6e0b689a5cbb0fc1835e86d6a94ed3dd0fa84f1d046ee4e8cc58e0a5f08849a0"
+    },
+    "Subset/fork_1611944788_F5_pose3/stages.csv": {
+      "offset": 654578263579,
+      "compressed": 76,
+      "size": 116,
+      "sha256": "fc9fce4b6cde649115fde14936f334ee77290d318392b48af2d1d30b08095123"
+    },
+    "Subset/fork_1611944788_F5_pose3/weiss.csv": {
+      "offset": 654317229447,
+      "compressed": 15052,
+      "size": 105676,
+      "sha256": "2bb39a406951bda6932417f891527ee851d26d43b9c1d51ee624d7c66217685f"
+    },
+    "Subset/fork_1611946357_F80_pose13/gripper.csv": {
+      "offset": 799447496240,
+      "compressed": 336,
+      "size": 15997,
+      "sha256": "e65467bb4b304097ea468afaec4b9439eb47d6b743213996efe7b08c752db7e7"
+    },
+    "Subset/fork_1611946357_F80_pose13/stages.csv": {
+      "offset": 799559110044,
+      "compressed": 74,
+      "size": 116,
+      "sha256": "82ecf8aef4a82124b32743967be390a88d63079b79842310fe5e169be51ef24e"
+    },
+    "Subset/fork_1611946357_F80_pose13/weiss.csv": {
+      "offset": 799273536679,
+      "compressed": 19528,
+      "size": 129827,
+      "sha256": "d56fcc863e778933ab645c36f43efc38aa6652b16119af3d0a97c9ca5ebd7b64"
+    },
+    "Subset/fork_1611946430_F80_pose15/gripper.csv": {
+      "offset": 454453658330,
+      "compressed": 864,
+      "size": 18457,
+      "sha256": "0b18b63c7a24fd21a9b74c15f1c0eefb9ab8aa66cf6bc3ed4b9c889778a091c0"
+    },
+    "Subset/fork_1611946430_F80_pose15/stages.csv": {
+      "offset": 454578663491,
+      "compressed": 75,
+      "size": 116,
+      "sha256": "f9566074d4d82be0ae49ffeac7afa585ee6494c5cedd54bce08a7e67e9b2a2d3"
+    },
+    "Subset/fork_1611946430_F80_pose15/weiss.csv": {
+      "offset": 454256630635,
+      "compressed": 23062,
+      "size": 146813,
+      "sha256": "7e1b2c612081923705de3dd414626254eefcafa86a740ec6ca9a82d0722ae188"
+    },
+    "Subset/fork_1611946798_F5_pose3/gripper.csv": {
+      "offset": 20696959599,
+      "compressed": 1109,
+      "size": 13803,
+      "sha256": "1d8f7ddc103aff8dd42a3a466cc0f58b462ed91f2a24df2577b810445db3c5c4"
+    },
+    "Subset/fork_1611946798_F5_pose3/stages.csv": {
+      "offset": 20796108673,
+      "compressed": 75,
+      "size": 116,
+      "sha256": "d98514c20570b8211e9b4598324946aaf2c3467e871f35276de72ac2cc1f4ecd"
+    },
+    "Subset/fork_1611946798_F5_pose3/weiss.csv": {
+      "offset": 20543924773,
+      "compressed": 5966,
+      "size": 90261,
+      "sha256": "5eee2fa7fa8f14a0f2642164c8cbc1120effe197e51a45d9c63356026b6dc026"
+    },
+    "Subset/fork_1611946876_F5_pose4/gripper.csv": {
+      "offset": 455357290376,
+      "compressed": 342,
+      "size": 15041,
+      "sha256": "3481111fff670f52b49a4f1207da5331449599377ae3700fbd2c6687adc032b9"
+    },
+    "Subset/fork_1611946876_F5_pose4/stages.csv": {
+      "offset": 455462857422,
+      "compressed": 76,
+      "size": 116,
+      "sha256": "2f68056f06480290cda3de34887b83c5bd0858e087df880e19cb64a40016bdad"
+    },
+    "Subset/fork_1611946876_F5_pose4/weiss.csv": {
+      "offset": 455191860037,
+      "compressed": 14524,
+      "size": 107120,
+      "sha256": "09d28b97543d39aebe5d1c035a8b4a786ccb0dcf6e4fc38d7cb8271b64fc022b"
+    },
+    "Subset/fork_1611947067_F5_pose7/gripper.csv": {
+      "offset": 291996942726,
+      "compressed": 335,
+      "size": 13875,
+      "sha256": "bc52605daad201c4f8ccabdc30c1cb784d4b0ddd0fa49b4fe3670f7684188155"
+    },
+    "Subset/fork_1611947067_F5_pose7/stages.csv": {
+      "offset": 292103060774,
+      "compressed": 74,
+      "size": 116,
+      "sha256": "4c79cc1cfd17499c8780d4c3129319cd40ede16b048aa5713ac0aeb1c81d5445"
+    },
+    "Subset/fork_1611947067_F5_pose7/weiss.csv": {
+      "offset": 291839740955,
+      "compressed": 7925,
+      "size": 94363,
+      "sha256": "96488401183c4a4542128524a6e4c046e73e060b28eb0121f82c5d525039cb55"
+    },
+    "Subset/fork_1611947476_F5_pose15/gripper.csv": {
+      "offset": 73437784605,
+      "compressed": 363,
+      "size": 17609,
+      "sha256": "098ed8e24552a2001746624e5a085d1da8f5e2f848a3d41c318b4142f10d2f6d"
+    },
+    "Subset/fork_1611947476_F5_pose15/stages.csv": {
+      "offset": 73557344987,
+      "compressed": 76,
+      "size": 116,
+      "sha256": "b3d645e28a2d6a28b1bad872b0359f0ea1f99191f85efccf57bafb9544618f9d"
+    },
+    "Subset/fork_1611947476_F5_pose15/weiss.csv": {
+      "offset": 73248107049,
+      "compressed": 18037,
+      "size": 128154,
+      "sha256": "c566e8d7bccb7b59896ab66e493d1b80707f0c942843e369e77cfe3c843fe2f5"
+    },
+    "Subset/rubikCube_1613066879_F80_pose6/gripper.csv": {
+      "offset": 490483185959,
+      "compressed": 903,
+      "size": 15691,
+      "sha256": "1f7af88cc7eec9e13a6c2b879b0e4b2c5c8d67622cb037fbe3686d99b249e212"
+    },
+    "Subset/rubikCube_1613066879_F80_pose6/stages.csv": {
+      "offset": 490587135250,
+      "compressed": 76,
+      "size": 116,
+      "sha256": "176047bd26309e8be58e5a46efe92d5bfc173fd07cda392e8592d506c7438975"
+    },
+    "Subset/rubikCube_1613066879_F80_pose6/weiss.csv": {
+      "offset": 490322506500,
+      "compressed": 1431,
+      "size": 100007,
+      "sha256": "88483a3e79cdfcb90cc599faa0e77296486d2e087d936b47848f8fd82a333cfc"
+    },
+    "Subset/rubikCube_1613067036_F80_pose11/gripper.csv": {
+      "offset": 238461382161,
+      "compressed": 1039,
+      "size": 15917,
+      "sha256": "8f5cc55b39bbd3512f007e5036fd19bc87989f8d0013e538fdb5178fb4552c40"
+    },
+    "Subset/rubikCube_1613067036_F80_pose11/stages.csv": {
+      "offset": 238568813785,
+      "compressed": 74,
+      "size": 116,
+      "sha256": "797638ed29cf2a87f337e1671d23d54a5087dbe8b55db644990a7ae84849e391"
+    },
+    "Subset/rubikCube_1613067036_F80_pose11/weiss.csv": {
+      "offset": 238298510047,
+      "compressed": 1466,
+      "size": 102452,
+      "sha256": "94417ed3bb1b3e8526514d71152e6efbe1263162d8454e2d7903646a979e850a"
+    },
+    "Subset/rubikCube_1613067167_F80_pose15/gripper.csv": {
+      "offset": 764032171125,
+      "compressed": 1027,
+      "size": 17803,
+      "sha256": "7f0f284c2545f6d51983c464a1d967b8ff1eb26f87e4d30a0577732bf4de9b45"
+    },
+    "Subset/rubikCube_1613067167_F80_pose15/stages.csv": {
+      "offset": 764150104019,
+      "compressed": 77,
+      "size": 116,
+      "sha256": "33bd743ef6bc723e8cbf2f0ebbdc921d0c12d63344ffb7bfa2de6ca9cc880fb5"
+    },
+    "Subset/rubikCube_1613067167_F80_pose15/weiss.csv": {
+      "offset": 763850541121,
+      "compressed": 1557,
+      "size": 113946,
+      "sha256": "eba0f90e1f661c9e7c3297f4ab2d34533c8ce6556ddd92edbb7e5cf75ef15113"
+    },
+    "Subset/rubikCube_1613074456_F5_pose5/gripper.csv": {
+      "offset": 291186403183,
+      "compressed": 500,
+      "size": 14927,
+      "sha256": "006b99d4839402c8d98b1edfe54651c18711e1ce456699c84b08c6f3104d27b1"
+    },
+    "Subset/rubikCube_1613074456_F5_pose5/stages.csv": {
+      "offset": 291286903076,
+      "compressed": 75,
+      "size": 116,
+      "sha256": "ebffa57bd56f3a10a6f622c59fe8cc357eb5e2e4274d513b7d1a2ec781e0e69c"
+    },
+    "Subset/rubikCube_1613074456_F5_pose5/weiss.csv": {
+      "offset": 291030127260,
+      "compressed": 1166,
+      "size": 96370,
+      "sha256": "276db4382ddcf402854004a474af7273125744ab9fa874b79bba193b53484eaf"
+    },
+    "Subset/rubikCube_1613074681_F5_pose11/gripper.csv": {
+      "offset": 37570471194,
+      "compressed": 730,
+      "size": 15967,
+      "sha256": "c5830ace2e8aedb4a65de5a96e77e8232496a5746e3f76508fb3bc6508eacbde"
+    },
+    "Subset/rubikCube_1613074681_F5_pose11/stages.csv": {
+      "offset": 37677380254,
+      "compressed": 75,
+      "size": 116,
+      "sha256": "28fd65ec4d8fc057f7114cb8d158219340ed4113ad63d63098c3f5707203a915"
+    },
+    "Subset/rubikCube_1613074681_F5_pose11/weiss.csv": {
+      "offset": 37405741955,
+      "compressed": 1197,
+      "size": 101937,
+      "sha256": "388d269112df008f9de1f79b150b3a72596eee4db1bfa552a4ebed0b258a6543"
+    },
+    "Subset/rubikCube_1613075588_F80_pose12/gripper.csv": {
+      "offset": 2659078097,
+      "compressed": 1190,
+      "size": 14017,
+      "sha256": "76d1160b94305303233032619062ff42d2576db7cab069d3dda097769aa58d9b"
+    },
+    "Subset/rubikCube_1613075588_F80_pose12/stages.csv": {
+      "offset": 2757012382,
+      "compressed": 76,
+      "size": 116,
+      "sha256": "9ef0c9e2dc02c1f3564cb607e16b61cc41931454acadddd7aa8c9e9501491d43"
+    },
+    "Subset/rubikCube_1613075588_F80_pose12/weiss.csv": {
+      "offset": 2513952574,
+      "compressed": 10326,
+      "size": 96824,
+      "sha256": "624229ea99687f3fd76732d688396079b04ddb0794148159c053dd2efa8c1a45"
+    },
+    "Subset/rubikCube_1613075683_F80_pose15/gripper.csv": {
+      "offset": 419142445377,
+      "compressed": 1237,
+      "size": 17453,
+      "sha256": "6e9af81265df8d419fcb6b225b9f9f063978789de3e18a5dd1077580eeea2559"
+    },
+    "Subset/rubikCube_1613075683_F80_pose15/stages.csv": {
+      "offset": 419257774313,
+      "compressed": 76,
+      "size": 116,
+      "sha256": "0f1829aa2b4a447a2c6ca22e95691ac3da6fa878f88317796906008d7e942ec4"
+    },
+    "Subset/rubikCube_1613075683_F80_pose15/weiss.csv": {
+      "offset": 418965146521,
+      "compressed": 13097,
+      "size": 119841,
+      "sha256": "94cfdbb591313e465bab41b2428573943f63fc7476e45014aa4b72228723e52b"
+    },
+    "Subset/rubikCube_1613080609_F5_pose2/gripper.csv": {
+      "offset": 601534633851,
+      "compressed": 852,
+      "size": 13265,
+      "sha256": "351fe14ec07ba305df26de0e730c0551ad034cad1555a382cbc04561c14d95ce"
+    },
+    "Subset/rubikCube_1613080609_F5_pose2/stages.csv": {
+      "offset": 601627808397,
+      "compressed": 74,
+      "size": 116,
+      "sha256": "bff38dbac15db5163991680ae5c4bb4ddaa94db3ea3fde73bae917160a2efb1a"
+    },
+    "Subset/rubikCube_1613080609_F5_pose2/weiss.csv": {
+      "offset": 601396037509,
+      "compressed": 7741,
+      "size": 89254,
+      "sha256": "624bde76df39d2201ae296aeb1fbb8005cbf64dad31012d9feb421e686746e61"
+    },
+    "Subset/rubikCube_1613080735_F5_pose6/gripper.csv": {
+      "offset": 508686539210,
+      "compressed": 864,
+      "size": 15669,
+      "sha256": "819695c5712e8f9fe500f396cc3d827eed5aaedd5ea354011cd645eb5dd78687"
+    },
+    "Subset/rubikCube_1613080735_F5_pose6/stages.csv": {
+      "offset": 508791254421,
+      "compressed": 74,
+      "size": 116,
+      "sha256": "d54beac57d1ebae532c95729810816622425b85b5d0f37078a7b213edc03b046"
+    },
+    "Subset/rubikCube_1613080735_F5_pose6/weiss.csv": {
+      "offset": 508523293310,
+      "compressed": 10789,
+      "size": 108465,
+      "sha256": "5b483a7ab4e5989c67f36060410316fc00a5936b6554fb5b52d9ea4e5fa3a451"
+    },
+    "Subset/rubikCube_1613080831_F5_pose9/gripper.csv": {
+      "offset": 474600189673,
+      "compressed": 1092,
+      "size": 15411,
+      "sha256": "dcbdbb1b346e13347850f761284e46daf39483cd1d3a5dbc2dce5e0f27995d49"
+    },
+    "Subset/rubikCube_1613080831_F5_pose9/stages.csv": {
+      "offset": 474702570457,
+      "compressed": 74,
+      "size": 116,
+      "sha256": "479772a6479832d3ab143529ef11826b248fa8d1647e5f9fbe88c6ec472a0670"
+    },
+    "Subset/rubikCube_1613080831_F5_pose9/weiss.csv": {
+      "offset": 474442114252,
+      "compressed": 10315,
+      "size": 106078,
+      "sha256": "e0df9792588006364a286d13f3f4ec71fc8852a5bf6cfd8d53d57a98eb82ce52"
+    },
+    "Subset/tissuePaperRoll_1613157426_F80_pose4/gripper.csv": {
+      "offset": 545714102107,
+      "compressed": 323,
+      "size": 14025,
+      "sha256": "17222f9478d55619a6701f41059b5e4d382ccb4b96538586356086030e9339cc"
+    },
+    "Subset/tissuePaperRoll_1613157426_F80_pose4/stages.csv": {
+      "offset": 545813834984,
+      "compressed": 74,
+      "size": 116,
+      "sha256": "f0f6b8111745a88849e3c1c757cf7e934f52f6c275e9c408ac9702c6cefdbaf8"
+    },
+    "Subset/tissuePaperRoll_1613157426_F80_pose4/weiss.csv": {
+      "offset": 545558901540,
+      "compressed": 15973,
+      "size": 106581,
+      "sha256": "024404d329ea8ce48489170c50fb35df793a9a1bc2ba5492cc7c098d8a121274"
+    },
+    "Subset/tissuePaperRoll_1613157492_F80_pose6/gripper.csv": {
+      "offset": 509535965894,
+      "compressed": 331,
+      "size": 15557,
+      "sha256": "a5e1b87632a6475ed879fdbbca8e5b914b0142eab9dd14c7df8a250021015d23"
+    },
+    "Subset/tissuePaperRoll_1613157492_F80_pose6/stages.csv": {
+      "offset": 509641761707,
+      "compressed": 76,
+      "size": 116,
+      "sha256": "877d138958f7385da651ff24120b397f43d0ec5dc7d851502a75cb53d12604b8"
+    },
+    "Subset/tissuePaperRoll_1613157492_F80_pose6/weiss.csv": {
+      "offset": 509370392153,
+      "compressed": 18234,
+      "size": 115328,
+      "sha256": "b4a0ac9826d494dbaa784ac2ffa2c67726e04a9210cb0ae283f7103654163118"
+    },
+    "Subset/tissuePaperRoll_1613157889_F80_pose13/gripper.csv": {
+      "offset": 164845340,
+      "compressed": 345,
+      "size": 15395,
+      "sha256": "8509abb63e389f5f3e89263a9f92bdb29bd970d03bf68504a5776108614ea57b"
+    },
+    "Subset/tissuePaperRoll_1613157889_F80_pose13/stages.csv": {
+      "offset": 273309255,
+      "compressed": 78,
+      "size": 116,
+      "sha256": "6d9e76f3cae117fe813621285c1e2467ce1c5c7b65e49d745e71b8892da78dee"
+    },
+    "Subset/tissuePaperRoll_1613157889_F80_pose13/weiss.csv": {
+      "offset": 168,
+      "compressed": 19267,
+      "size": 116839,
+      "sha256": "692b7b6fe3e3ac2c275fb48baad03ecf4531fecc38e10be80f21f91cefb8ad34"
+    },
+    "Subset/tissuePaperRoll_1613157932_F80_pose14/gripper.csv": {
+      "offset": 418223717613,
+      "compressed": 362,
+      "size": 16889,
+      "sha256": "6ab48f57886ca5442582a0c5a74944b97330e64e060ce063a7a6b4e6bd7b908c"
+    },
+    "Subset/tissuePaperRoll_1613157932_F80_pose14/stages.csv": {
+      "offset": 418341138572,
+      "compressed": 74,
+      "size": 116,
+      "sha256": "32dea12770a69148c2309d551008060a2f56b8f1c61bfd175b2ca0eb0cc0ed55"
+    },
+    "Subset/tissuePaperRoll_1613157932_F80_pose14/weiss.csv": {
+      "offset": 418045514903,
+      "compressed": 21150,
+      "size": 128326,
+      "sha256": "d13d30355f95163adb2f5190108533a41d475be4906a918bdf84471dced515d6"
+    },
+    "Subset/tissuePaperRoll_1613158608_F5_pose13/gripper.csv": {
+      "offset": 472866223239,
+      "compressed": 699,
+      "size": 15675,
+      "sha256": "b349997d5fade86296314cb8a9b8da364a2631e40e6ce3d73f25f854540e56e5"
+    },
+    "Subset/tissuePaperRoll_1613158608_F5_pose13/stages.csv": {
+      "offset": 472976656135,
+      "compressed": 75,
+      "size": 116,
+      "sha256": "99807862e046536fab786cb48bb8cea4240630a2a35ed9220c20cd6180675223"
+    },
+    "Subset/tissuePaperRoll_1613158608_F5_pose13/weiss.csv": {
+      "offset": 472698144905,
+      "compressed": 1332,
+      "size": 98551,
+      "sha256": "dc42c837f220486eb82a613c877a74234ea2f61455687fb7aa759dbfacbe9f83"
+    },
+    "Subset/tissuePaperRoll_1613235409_F5_pose10/gripper.csv": {
+      "offset": 583566922890,
+      "compressed": 1662,
+      "size": 15285,
+      "sha256": "d301be894dde57caccc62dd49e32e47906826a1e4cb61b5378010cc9e67f9759"
+    },
+    "Subset/tissuePaperRoll_1613235409_F5_pose10/stages.csv": {
+      "offset": 583668705166,
+      "compressed": 73,
+      "size": 116,
+      "sha256": "3e16cde5b680b2519eef285fb38aed5178dc95155409e30ad9fb2acd829e55c1"
+    },
+    "Subset/tissuePaperRoll_1613235409_F5_pose10/weiss.csv": {
+      "offset": 583412769962,
+      "compressed": 6099,
+      "size": 101280,
+      "sha256": "0794bbdef29d9a01714d5a5de40ea22357f85301a53a247b4a9626559f80b271"
+    },
+    "Subset/tissuePaperRoll_1613235475_F5_pose12/gripper.csv": {
+      "offset": 200326220963,
+      "compressed": 1324,
+      "size": 13823,
+      "sha256": "32d60bae89648b02e9c347781ebb18892a8404bf28582df46b7cb5ad0c638e7e"
+    },
+    "Subset/tissuePaperRoll_1613235475_F5_pose12/stages.csv": {
+      "offset": 200419653796,
+      "compressed": 75,
+      "size": 116,
+      "sha256": "5827f6efbddedeeab93fe54db7cf47c08a703b2d5bc61855b47fc0911b779539"
+    },
+    "Subset/tissuePaperRoll_1613235475_F5_pose12/weiss.csv": {
+      "offset": 200186276763,
+      "compressed": 6345,
+      "size": 92662,
+      "sha256": "e49f7049f6181aeffd7f03052712cf69c293edf50ae0083c9c297719f1c2eeb2"
+    },
+    "Subset/tissuePaperRoll_1613236560_F80_pose7/gripper.csv": {
+      "offset": 472474206704,
+      "compressed": 1980,
+      "size": 13359,
+      "sha256": "21ef7687e536ca05ff35fdb76d76c5d3f138a3b067d01983303e200f1c23e2b6"
+    },
+    "Subset/tissuePaperRoll_1613236560_F80_pose7/stages.csv": {
+      "offset": 472567126921,
+      "compressed": 74,
+      "size": 116,
+      "sha256": "949975070902227ed04c53673eb566bc048b0c6d532997d45589d8d41b0e9cef"
+    },
+    "Subset/tissuePaperRoll_1613236560_F80_pose7/weiss.csv": {
+      "offset": 472338504005,
+      "compressed": 4893,
+      "size": 88156,
+      "sha256": "e1549a08b245fb88ad7a0ad578a02140b78199a480076d23b49cd8e0c84f34b1"
+    },
+    "Subset/tissuePaperRoll_1613236618_F80_pose9/gripper.csv": {
+      "offset": 19896111547,
+      "compressed": 2562,
+      "size": 15997,
+      "sha256": "5611340e27f1437431015709b7649c6ce7f236b1a11b56e7d67f5a1f649ccd58"
+    },
+    "Subset/tissuePaperRoll_1613236618_F80_pose9/stages.csv": {
+      "offset": 20002395553,
+      "compressed": 75,
+      "size": 116,
+      "sha256": "a1a6cb13509edfebf05459db4f5c88c8ae678b4498e3408ea2cc4a2c7f2f4a99"
+    },
+    "Subset/tissuePaperRoll_1613236618_F80_pose9/weiss.csv": {
+      "offset": 19735863126,
+      "compressed": 6117,
+      "size": 105676,
+      "sha256": "78447ec2dbfd92345fe78964c9ca5ee6791a320798d885f0d74dd02dec803260"
+    },
+    "Subset/tissuePaperRoll_1613236987_F5_pose3/gripper.csv": {
+      "offset": 819660426013,
+      "compressed": 737,
+      "size": 14245,
+      "sha256": "85c15d3883573048ad8c162ec9637435d2a05041f07e56bebf438c91c02d1702"
+    },
+    "Subset/tissuePaperRoll_1613236987_F5_pose3/stages.csv": {
+      "offset": 819756155327,
+      "compressed": 79,
+      "size": 116,
+      "sha256": "04354396905ec15e1e723842d7d5dfa0e038263b544976441621e25ed556cac5"
+    },
+    "Subset/tissuePaperRoll_1613236987_F5_pose3/weiss.csv": {
+      "offset": 819517441202,
+      "compressed": 4718,
+      "size": 92516,
+      "sha256": "3371f853288f0c9c95d5b421fdd63a27df596912d2e0da38b5185e5aa547da87"
+    },
+    "Subset/tissuePaperRoll_1613237241_F5_pose11/gripper.csv": {
+      "offset": 800321349626,
+      "compressed": 1544,
+      "size": 16237,
+      "sha256": "4d1422f6dc3c245da2fe35c6afd5fa75e286341ae19923a1e01577d66e3a739d"
+    },
+    "Subset/tissuePaperRoll_1613237241_F5_pose11/stages.csv": {
+      "offset": 800430657959,
+      "compressed": 72,
+      "size": 116,
+      "sha256": "ef9174763bca506cdc5192ddc1109ff85cd6388169e2b68bd18c17b1a08c3f70"
+    },
+    "Subset/tissuePaperRoll_1613237241_F5_pose11/weiss.csv": {
+      "offset": 800157938431,
+      "compressed": 4600,
+      "size": 106668,
+      "sha256": "08c50b690f069e1f46051d13aeb0c8b466fa2b550d481e9718aa3925dbd30341"
+    }
+  }
+}
