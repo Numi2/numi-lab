@@ -506,6 +506,12 @@ private struct BenchView: View {
                 if let contact = s.contact, let normal = s.contactNormal {
                   Text(
                     "Strongest matching contact · " + contact + " · " + normal.formatted() + " N")
+                  if let point = s.contactPoint {
+                    Text(
+                      "World XYZ (m) · "
+                        + point.map { $0.formatted(.number.precision(.significantDigits(1...6))) }
+                        .joined(separator: ", "))
+                  }
                 } else {
                   Text("No matching active contact at this step.")
                 }

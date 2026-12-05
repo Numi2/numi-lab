@@ -252,6 +252,7 @@ struct MechanismSceneView: NSViewRepresentable {
         if kind > 7 { mat.fillMode = .lines }
         shape?.materials = [mat]
         let node = SCNNode()
+        if kind == 0 { node.name = "ground-plane" }
         let geom = SCNNode(geometry: shape)
         if kind == 3 || kind == 5 { geom.eulerAngles.x = .pi / 2 }
         if kind == 4 { geom.scale = SCNVector3(x, y, z) }
@@ -271,9 +272,10 @@ struct MechanismSceneView: NSViewRepresentable {
           node.isHidden = surfaces.instances[g].group >= 3 && !showHiddenGroups
         }
         let highlighted = focus?.geoms.contains(g) == true
-        if highlighted { node.isHidden = false }
+        if let hit = focus?.contact, g == hit.a || g == hit.b { node.isHidden = false }
         node.childNodes.first?.geometry?.firstMaterial?.emission.contents =
-          highlighted ? NSColor.systemOrange.withAlphaComponent(0.65) : NSColor.black
+          highlighted && node.name != "ground-plane"
+          ? NSColor.systemOrange.withAlphaComponent(0.65) : NSColor.black
         let i = 1 + g * 7
         node.simdPosition = SIMD3(val(i), val(i + 1), val(i + 2))
         node.simdOrientation = simd_quatf(
@@ -315,15 +317,29 @@ struct MechanismSceneView: NSViewRepresentable {
     v.identifier = .init(focus == nil ? "mechanism.preview" : "recording.focusedScene")
     if let peak = focus?.contact, peak.a >= 0 {
       if c.marker == nil {
-        let sphere = SCNSphere(radius: 1)
-        sphere.firstMaterial?.diffuse.contents = NSColor.systemYellow
-        sphere.firstMaterial?.lightingModel = .constant
-        let node = SCNNode(geometry: sphere)
+        // A contact lies between opaque surfaces. Draw a two-tone pin at its true
+        // world coordinate after the geometry pass, including in offscreen exports.
+        let node = SCNNode()
+        for (order, radius, color) in [
+          (1000, 1.0, NSColor.black),
+          (1001, 0.74, NSColor(srgbRed: 1, green: 0.9, blue: 0.04, alpha: 1)),
+        ] {
+          let sphere = SCNSphere(radius: radius)
+          let paint = SCNMaterial()
+          paint.lightingModel = .constant
+          paint.diffuse.contents = color
+          paint.readsFromDepthBuffer = false
+          paint.writesToDepthBuffer = false
+          sphere.materials = [paint]
+          let dot = SCNNode(geometry: sphere)
+          dot.renderingOrder = order
+          node.addChildNode(dot)
+        }
         v.scene?.rootNode.addChildNode(node)
         c.marker = node
       }
       let point = SIMD3<Float>(Float(peak.x), Float(peak.y), Float(peak.z))
-      let radius = max(0.001, simd_distance(c.camera?.simdPosition ?? point, point) * 0.009)
+      let radius = max(0.001, simd_distance(c.camera?.simdPosition ?? point, point) * 0.013)
       c.marker?.simdScale = SIMD3(repeating: radius)
       c.marker?.simdPosition = point
     } else {

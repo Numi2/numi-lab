@@ -9,6 +9,7 @@ from pathlib import Path
 import plistlib
 import shutil
 import subprocess
+import struct
 import tempfile
 
 import mujoco
@@ -184,6 +185,35 @@ def exercise(cli, root, render):
             if render:
                 run(cli, "--render-error", doc, "pair.0.1", root / "contact.png")
                 run(cli, "--render-error", doc, "q.1", root / "joint.png")
+                # Detect an occluded contact pin in the actual SceneKit snapshot.
+                for name, contact_expected in [("contact", True), ("joint", False)]:
+                    bmp = root / (name + ".bmp")
+                    subprocess.run(
+                        [
+                            "sips",
+                            "-s",
+                            "format",
+                            "bmp",
+                            root / (name + ".png"),
+                            "--out",
+                            bmp,
+                        ],
+                        check=True,
+                        stdout=subprocess.DEVNULL,
+                    )
+                    raw = bmp.read_bytes()
+                    offset = struct.unpack_from("<I", raw, 10)[0]
+                    assert (
+                        raw[:2] == b"BM" and struct.unpack_from("<H", raw, 28)[0] == 32
+                    )
+                    blue, green, red, _ = (
+                        np.frombuffer(raw, dtype=np.uint8, offset=offset)
+                        .reshape(-1, 4)
+                        .T
+                    )
+                    yellow = np.count_nonzero((red > 230) & (green > 210) & (blue < 90))
+                    assert (yellow >= 20) == contact_expected, (name, yellow)
+                    bmp.unlink()
         result[mode] = dict(
             maxOracleDifference=float(
                 np.max(
