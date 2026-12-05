@@ -13,6 +13,7 @@ from aurova_closure import (
     infer_effort,
     rise,
 )
+from drive_stop import load_profiles
 from jaw_fixture import oracle, replay
 from replay_aperture import read_samples
 
@@ -52,6 +53,7 @@ def score(
     max_bracketed_rate_error_pct=None,
     max_peak_error_pct=None,
     digit_estimates=None,
+    drive_stop_profile=None,
 ):
     if max_bracketed_rate_error_pct is not None and (
         not np.isfinite(max_bracketed_rate_error_pct)
@@ -72,7 +74,12 @@ def score(
     # The independent load-cell target is used only for scoring.
     model = source["profile"]
     contact = None if digit_estimates is None else digit_ceiling(digit_estimates, grid)
-    effort = infer_effort(closure, model, digit_force=contact)
+    stop = None
+    if drive_stop_profile is not None:
+        stop = load_profiles(drive_stop_profile, manifest, source["records"])[
+            "allObjects"
+        ]
+    effort = infer_effort(closure, model, digit_force=contact, stop_profile=stop)
     native, trace = replay(cli, out, FIXTURE, effort, actuator="squeeze", unit="N")
     independent = oracle(FIXTURE, effort)
     oracle_error = float(np.max(np.abs(native - independent)))
@@ -131,6 +138,11 @@ def score(
         "oracleMaxN": oracle_error,
         "nativeTraceSHA256": trace,
     }
+    if stop is not None:
+        result["driveStopCalibration"] = stop
+        result["driveStopProfileSHA256"] = hashlib.sha256(
+            drive_stop_profile.read_bytes()
+        ).hexdigest()
     if calibration:
         result["captureRole"] = (
             "calibration replay"
@@ -184,6 +196,11 @@ if __name__ == "__main__":
         "--digit-estimates",
         type=Path,
         help="Time-aligned DIGIT estimate CSV on the same elapsed clock",
+    )
+    p.add_argument(
+        "--drive-stop-profile",
+        type=Path,
+        help="Optional stop calibration bound to the original geometry and effort manifest",
     )
     result = score(**vars(p.parse_args()))
     if (

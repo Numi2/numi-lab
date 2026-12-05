@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+from drive_stop import DriveStop, load_profiles
 from jaw_fixture import effort_fixture, oracle, replay
 
 # This reduced fixture transmits inferred squeeze effort into a unilateral contact.
@@ -44,7 +45,7 @@ def digit_ceiling(path, grid):
     return contact
 
 
-def infer_effort(closure, profile, *, digit_force=None):
+def infer_effort(closure, profile, *, digit_force=None, stop_profile=None):
     if digit_force is not None and (
         len(digit_force) != len(closure)
         or not np.all(np.isfinite(digit_force))
@@ -53,6 +54,7 @@ def infer_effort(closure, profile, *, digit_force=None):
         raise ValueError(
             "Expected one nonnegative optical force estimate per jaw sample"
         )
+    stop = DriveStop(closure, stop_profile) if stop_profile is not None else None
     position = np.empty_like(closure)
     effort = np.empty_like(closure)
     filtered = baseline = float(closure[0])
@@ -84,15 +86,18 @@ def infer_effort(closure, profile, *, digit_force=None):
             closing = loaded = False
             baseline = furthest = filtered
             fastest = 0.0
+        rate_scale, ceiling_scale = (
+            stop.update(i, loaded) if stop is not None else (1.0, 1.0)
+        )
         if loaded:
             # Onward jaw travel relieves some spring compression as motor effort builds.
             advance = max(0.0, filtered - (position[i - 1] if i else filtered))
             increment = max(
                 0.0,
-                0.01 * profile["motorLoadingRateNPerS"]
+                0.01 * profile["motorLoadingRateNPerS"] * rate_scale
                 - profile["travelStiffnessNPerHousingWidth"] * advance,
             )
-            current = min(held_effort, current + increment)
+            current = min(held_effort * ceiling_scale, current + increment)
         else:
             current *= np.exp(-0.01 / 0.045)
         effort[i] = current
@@ -172,7 +177,7 @@ def check_sampled_rate(reference, predicted, limit_pct):
     }
 
 
-def run_trial(root, record, profile, cli, out, digit_estimates=None):
+def run_trial(root, record, profile, cli, out, digit_estimates=None, stop_profile=None):
     file = root / record["file"]
     if hashlib.sha256(file.read_bytes()).hexdigest() != record["sha256"]:
         raise ValueError(f"Source mismatch in {file}")
@@ -193,7 +198,7 @@ def run_trial(root, record, profile, cli, out, digit_estimates=None):
     ):
         raise ValueError(f"Invalid camera trajectory in {file}")
     contact = None if digit_estimates is None else digit_ceiling(digit_estimates, t)
-    effort = infer_effort(x, profile, digit_force=contact)
+    effort = infer_effort(x, profile, digit_force=contact, stop_profile=stop_profile)
     native, trace = replay(cli, out, FIXTURE, effort, actuator="squeeze", unit="N")
     comparison = oracle(FIXTURE, effort)
     if native.shape != t.shape or np.max(abs(native - comparison)) >= 1e-5:
@@ -221,7 +226,10 @@ def run_trial(root, record, profile, cli, out, digit_estimates=None):
     observed_rise = rise(t, np.where(mask, measured, np.nan))
     predicted_rise = rise(t, np.where(mask, native, np.nan))
     peak_error = abs(predicted_peak - peak)
-    alternative = oracle(FIXTURE, infer_effort(other, profile, digit_force=contact))
+    alternative = oracle(
+        FIXTURE,
+        infer_effort(other, profile, digit_force=contact, stop_profile=stop_profile),
+    )
     np.savetxt(
         out / "comparison.csv",
         np.c_[t, x, effort, measured, native, comparison],
@@ -347,8 +355,22 @@ def main():
         type=Path,
         help="Folder of timestamped DIGIT force estimates, one OBJECT_ID.csv per grasp",
     )
+    parser.add_argument(
+        "--detect-drive-stop",
+        action="store_true",
+        help="Use the stop model calibrated on the other objects",
+    )
     args = parser.parse_args()
     manifest = json.loads((args.dataset / "manifest.json").read_text())
+    stops = None
+    if args.detect_drive_stop:
+        if not args.object_held_out:
+            parser.error("Drive-stop comparison requires --object-held-out")
+        stops = load_profiles(
+            args.dataset / "drive-stop.json",
+            args.dataset / "manifest.json",
+            manifest["records"],
+        )["objectHeldOut"]
     chart = None
     if args.chart_readings is not None:
         chart = load_chart_readings(
@@ -382,9 +404,13 @@ def main():
             args.digit_estimates / f"{idx}.csv"
             if args.digit_estimates is not None
             else None,
+            stops[idx] if stops is not None else None,
         )
         for idx, rec in manifest["records"].items()
     }
+    if stops is not None:
+        for idx, row in scores.items():
+            row["driveStopCalibration"] = stops[idx]
     if chart is not None:
         for idx, row in scores.items():
             row["chartAgreement"] = chart_agreement(

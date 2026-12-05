@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 from aurova_closure import chart_agreement, check_sampled_rate, digit_ceiling, rise
+from drive_stop import DriveStop
 
 
 class SampledRateTests(unittest.TestCase):
@@ -60,6 +61,24 @@ class SampledRateTests(unittest.TestCase):
             np.testing.assert_array_equal(force[:40], digit_ceiling(p, grid[:40]))
             with self.assertRaises(ValueError):
                 digit_ceiling(p, np.arange(52) * 0.01)
+
+    def test_stop_retains_load_until_release_and_resets(self):
+        config = {
+            "ceilingScale": 1.0,
+            "slewScale": 1.0,
+            "speedExponent": 0.0,
+            "stopDelayS": 0.05,
+        }
+        track = np.zeros(60)
+        track[30:] = 0.04
+        state = DriveStop(track, config)
+        for i in range(30):
+            state.update(i, False)
+        for i in range(30, 36):
+            self.assertEqual(state.update(i, True), (1.0, 1.0))
+        self.assertEqual(state.update(36, True), (0.0, 1.0))
+        self.assertEqual(state.update(37, False), (1.0, 1.0))
+        self.assertEqual(state.update(38, True), (1.0, 1.0))
 
     def test_invalid_limit(self):
         for limit in [0.0, -1.0, np.inf, np.nan]:
