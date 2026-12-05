@@ -87,11 +87,7 @@ def fixture_response(fixture):
     return reaction
 
 
-def condition_recording(time, effort, sensor, uncertainty_n, integrate, measure):
-    if not np.isfinite(uncertainty_n) or uncertainty_n <= 0:
-        raise ValueError(
-            "Supply a positive independent force calibration RMS in newtons"
-        )
+def read_optical(sensor, time):
     table = np.atleast_1d(np.genfromtxt(sensor, delimiter=",", names=True))
     if set(table.dtype.names or ()) != {"time_s", "digit_estimated_normal_N"}:
         raise ValueError(
@@ -112,14 +108,23 @@ def condition_recording(time, effort, sensor, uncertainty_n, integrate, measure)
         raise ValueError(
             "The independent tactile clock must increase and cover the entire 100 Hz grasp"
         )
+    within = (t >= time[0] - 1e-8) & (t <= time[-1] + 1e-8)
+    return t[within] - time[0], f[within]
+
+
+def condition_recording(time, effort, sensor, uncertainty_n, integrate, measure):
+    if not np.isfinite(uncertainty_n) or uncertainty_n <= 0:
+        raise ValueError(
+            "Supply a positive independent force calibration RMS in newtons"
+        )
+    t, f = read_optical(sensor, time)
     details = {
         "inputSHA256": hashlib.sha256(sensor.read_bytes()).hexdigest(),
         "calibrationRMSN": uncertainty_n,
     }
     nominal = integrate(effort)
     rise = measure(time, nominal)
-    within = (t >= time[0] - 1e-8) & (t <= time[-1] + 1e-8)
-    tactile = optical_crossings(t[within] - time[0], f[within])
+    tactile = optical_crossings(t, f)
     if not rise or tactile is None:
         return effort, {**details, "status": "missing loading interval"}
     peak = float(np.max(nominal))
@@ -151,3 +156,122 @@ def condition_recording(time, effort, sensor, uncertainty_n, integrate, measure)
     ):
         return effort, {**details, "status": "incompatible effort envelope"}
     return result, {**details, "status": "limited", "effortSlewNPerS": slew}
+
+
+def recorded_rate(time, force, measure):
+    # Crossing samples must be present throughout the recorded loading interval.
+    valid = (time >= 0.25) & np.isfinite(force)
+    if np.count_nonzero(valid) < 10:
+        return None
+    event = measure(time, np.where(valid, force, np.nan))
+    if not event:
+        return None
+    observed = time[valid]
+    first = max(0, np.searchsorted(observed, event["t10"]) - 1)
+    last = min(len(observed) - 1, np.searchsorted(observed, event["t90"]))
+    if last <= first or np.max(np.diff(observed[first : last + 1])) > 0.055:
+        return None
+    return event["meanLoadingRateNPerS"], float(max(force[valid]))
+
+
+def retime_loading(time, effort, event, target, integrate, measure):
+    idx = np.arange(len(time))
+    open_samples = np.flatnonzero((time < event["t10"]) & (effort < 1e-6))
+    start = open_samples[-1] if len(open_samples) else 0
+    peak = np.argmax(effort)
+    near_peak = np.flatnonzero((idx > start) & (effort >= 0.96 * effort[peak]))
+    if not len(near_peak):
+        return effort
+    last = near_peak[0]
+
+    def warp(ratio):
+        arrival = start + (last - start) / ratio
+        end = min(len(time) - 1, max(last, int(np.ceil(arrival))) + 30)
+        if not start < arrival < end:
+            return effort
+        original = np.interp(idx, [start, arrival, end], [start, last, end])
+        use = (idx > start) & (idx < end)
+        result = effort.copy()
+        result[use] = np.interp(original[use], idx, effort)
+        if start < peak < end:
+            closest = np.argmin(np.where(use, np.abs(original - peak), np.inf))
+            result[closest] = effort[peak]
+        return result
+
+    prior = event["meanLoadingRateNPerS"]
+    best = effort
+    error = abs(prior - target)
+    ratio = target / prior
+    for _ in range(2):
+        trial = warp(ratio)
+        measured = measure(time, integrate(trial))
+        if not measured or measured["meanLoadingRateNPerS"] <= 0:
+            break
+        rate = measured["meanLoadingRateNPerS"]
+        if abs(rate - target) < error:
+            best, error = trial, abs(rate - target)
+        ratio *= target / rate
+    return best
+
+
+def reconcile_recordings(
+    time, effort, clocked, portable, rms, cadence, prior_status, integrate, measure
+):
+    if not np.isfinite(cadence) or cadence <= 0:
+        raise ValueError("The original jaw acquisition interval must be positive")
+    data = [read_optical(path, time) for path in (clocked, portable)]
+    if np.array_equal(data[0][0], data[1][0]) and np.array_equal(
+        data[0][1], data[1][1], equal_nan=True
+    ):
+        raise ValueError("Two distinct optical force estimates are required")
+    details = {
+        "portableSHA256": hashlib.sha256(portable.read_bytes()).hexdigest(),
+        "jawSampleIntervalS": cadence,
+        "status": "retained",
+    }
+    if prior_status in ("limited", "missing loading interval"):
+        return effort, details
+    observed = [recorded_rate(t, f, measure) for t, f in data]
+    trace = integrate(effort)
+    event = measure(time, trace)
+    if not event or any(item is None for item in observed):
+        return effort, {**details, "status": "missing loading interval"}
+    first, second = [item[0] for item in observed]
+    low, high = sorted((first, second))
+    rate = event["meanLoadingRateNPerS"]
+    details.update(
+        clockedRateNPerS=first, portableRateNPerS=second, priorRateNPerS=rate
+    )
+    if low <= rate <= high or rate <= 0:
+        return effort, details
+    peak = float(max(trace))
+    optical_peak = observed[1][1]
+    scale = optical_peak / peak
+    if (
+        prior_status != "inconsistent peak estimates"
+        and abs(optical_peak - peak) > rms
+        and low <= rate * scale <= high
+    ):
+        return effort * scale, {
+            **details,
+            "status": "rescaled peak",
+            "peakScale": scale,
+        }
+    nearest = float(np.clip(rate, low, high))
+    if abs(rate - nearest) * event["riseS"] <= rms:
+        return effort, details
+    optical_rate = (
+        (first + second) / 2 if (high - low) * event["riseS"] <= rms else nearest
+    )
+    # Two uniformly sampled crossings have dt^2/6 duration variance. Express
+    # their nominal timing error in force units to weight the optical correction.
+    variance = (rate * cadence) ** 2 / 6
+    weight = variance / (variance + rms**2)
+    target = rate + weight * (optical_rate - rate)
+    result = retime_loading(time, effort, event, target, integrate, measure)
+    return result, {
+        **details,
+        "status": "retimed loading" if result is not effort else "retained",
+        "opticalWeight": weight,
+        "targetRateNPerS": target,
+    }

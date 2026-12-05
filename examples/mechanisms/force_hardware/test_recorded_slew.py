@@ -51,6 +51,73 @@ class RecordedSlewTests(unittest.TestCase):
         sensor[(t > 0.54) & (t < 0.67)] = np.nan
         self.assertIsNone(optical_crossings(t, sensor))
 
+    def test_paired_estimates_distinguish_amplitude_and_duration(self):
+        t = np.arange(301) * 0.01
+        motor = np.clip((t - 0.45) * 40, 0, 8)
+        motor[t >= 2] = 0
+        with tempfile.TemporaryDirectory() as folder:
+
+            def write(name, signal):
+                path = Path(folder) / name
+                np.savetxt(
+                    path,
+                    np.c_[t, signal],
+                    delimiter=",",
+                    header="time_s,digit_estimated_normal_N",
+                    comments="",
+                )
+                return path
+
+            def ramp(rate, peak):
+                signal = np.clip((t - 0.45) * rate, 0, peak)
+                signal[t >= 2] = 0
+                return signal
+
+            clocked = write("clocked.csv", ramp(45, 8.2))
+            portable = write("portable.csv", ramp(55, 10))
+            options = dict(reconcile=True, portable=portable, cadence=0.08)
+            scaled, info = recorded_effort(t, motor, clocked, 0.5, **options)
+            self.assertEqual(
+                info["recordedTactileAgreement"]["status"], "rescaled peak"
+            )
+            self.assertGreater(max(scaled), max(motor))
+            np.testing.assert_array_equal(scaled[t >= 2], motor[t >= 2])
+
+            clocked = write("clocked.csv", ramp(59, 8.1))
+            portable = write("portable.csv", ramp(62, 8))
+            changed, info = recorded_effort(t, motor, clocked, 0.5, **options)
+            self.assertEqual(
+                info["recordedTactileAgreement"]["status"], "retimed loading"
+            )
+            self.assertEqual(max(changed), max(motor))
+            self.assertGreater(changed[55], motor[55])
+            np.testing.assert_array_equal(changed[t >= 2], motor[t >= 2])
+
+            gap = ramp(59, 8.1)
+            gap[49:58] = np.nan
+            write("clocked.csv", gap)
+            kept, info = recorded_effort(t, motor, clocked, 0.5, **options)
+            self.assertIs(kept, motor)
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                write("portable.csv", gap)
+                recorded_effort(t, motor, clocked, 0.5, **options)
+
+    def test_retiming_a_slower_rise_preserves_release(self):
+        from aurova_closure import rise
+        from recorded_slew import retime_loading
+
+        time = np.arange(301) * 0.01
+        effort = np.clip((time - 0.45) * 40, 0, 8)
+        effort[time >= 2] = 0
+        reaction = fixture_response(FIXTURE)
+        event = rise(time, reaction(effort))
+        slower = retime_loading(time, effort, event, 31, reaction, rise)
+        self.assertLess(
+            abs(rise(time, reaction(slower))["meanLoadingRateNPerS"] - 31), 1
+        )
+        self.assertEqual(max(slower), max(effort))
+        np.testing.assert_array_equal(slower[time >= 2], effort[time >= 2])
+
 
 if __name__ == "__main__":
     unittest.main()

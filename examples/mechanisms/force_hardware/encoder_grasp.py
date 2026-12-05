@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from aurova_closure import (
     TACTILE_HELP,
+    RECONCILE_HELP,
     recorded_effort,
     FIXTURE,
     check_sampled_rate,
@@ -58,6 +59,7 @@ def score(
     drive_stop_profile=None,
     recorded_tactile_slew=None,
     tactile_calibration_rms_n=None,
+    reconcile_tactile_rates=False,
 ):
     if max_bracketed_rate_error_pct is not None and (
         not np.isfinite(max_bracketed_rate_error_pct)
@@ -85,7 +87,13 @@ def score(
         ]
     effort = infer_effort(closure, model, digit_force=contact, stop_profile=stop)
     effort, recorded = recorded_effort(
-        grid, effort, recorded_tactile_slew, tactile_calibration_rms_n
+        grid,
+        effort,
+        recorded_tactile_slew,
+        tactile_calibration_rms_n,
+        reconcile=reconcile_tactile_rates,
+        portable=digit_estimates,
+        cadence=float(np.median(np.diff(t))),
     )
     native, trace = replay(cli, out, FIXTURE, effort, actuator="squeeze", unit="N")
     independent = oracle(FIXTURE, effort)
@@ -215,6 +223,9 @@ if __name__ == "__main__":
         "--tactile-calibration-rms-n",
         type=float,
         help="Independent force calibration RMS in newtons",
+    )
+    p.add_argument(
+        "--reconcile-tactile-rates", action="store_true", help=RECONCILE_HELP
     )
     result = score(**vars(p.parse_args()))
     if (

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-from recorded_slew import condition_recording, fixture_response
+from recorded_slew import condition_recording, fixture_response, reconcile_recordings
 from drive_stop import DriveStop, load_profiles
 from jaw_fixture import effort_fixture, oracle, replay
 
@@ -184,17 +184,40 @@ TACTILE_HELP = (
 )
 
 
-def recorded_effort(time, prior, recording, rms_n):
+RECONCILE_HELP = "Use agreement between two recorded optical force estimates to correct peak or loading duration."
+
+
+def recorded_effort(
+    time, prior, recording, rms_n, *, reconcile=False, portable=None, cadence=None
+):
+    if reconcile and (recording is None or portable is None or cadence is None):
+        raise ValueError(
+            "Tactile rate reconciliation needs both force estimates and the original jaw sampling interval"
+        )
     if (recording is None) != (rms_n is None):
         raise ValueError(
             "Supply both the recorded tactile estimate and its calibration RMS"
         )
     if recording is None:
         return prior, {}
+    integrate = fixture_response(FIXTURE)
     result, evidence = condition_recording(
-        time, prior, recording, rms_n, fixture_response(FIXTURE), rise
+        time, prior, recording, rms_n, integrate, rise
     )
-    return result, {"recordedTactileSlew": evidence}
+    details = {"recordedTactileSlew": evidence}
+    if reconcile:
+        result, details["recordedTactileAgreement"] = reconcile_recordings(
+            time,
+            result,
+            recording,
+            portable,
+            rms_n,
+            cadence,
+            evidence["status"],
+            integrate,
+            rise,
+        )
+    return result, details
 
 
 def run_trial(
@@ -207,6 +230,7 @@ def run_trial(
     stop_profile=None,
     recorded_tactile_slew=None,
     tactile_calibration_rms_n=None,
+    reconcile_tactile_rates=False,
 ):
     file = root / record["file"]
     if hashlib.sha256(file.read_bytes()).hexdigest() != record["sha256"]:
@@ -229,8 +253,13 @@ def run_trial(
         raise ValueError(f"Invalid camera trajectory in {file}")
     contact = None if digit_estimates is None else digit_ceiling(digit_estimates, t)
     effort = infer_effort(x, profile, digit_force=contact, stop_profile=stop_profile)
+    options = dict(
+        reconcile=reconcile_tactile_rates,
+        portable=digit_estimates,
+        cadence=record.get("medianClockStepMs", 0.0) / 1000.0,
+    )
     effort, recorded = recorded_effort(
-        t, effort, recorded_tactile_slew, tactile_calibration_rms_n
+        t, effort, recorded_tactile_slew, tactile_calibration_rms_n, **options
     )
     native, trace = replay(cli, out, FIXTURE, effort, actuator="squeeze", unit="N")
     comparison = oracle(FIXTURE, effort)
@@ -263,7 +292,7 @@ def run_trial(
         other, profile, digit_force=contact, stop_profile=stop_profile
     )
     alternate_effort, _ = recorded_effort(
-        t, alternate_effort, recorded_tactile_slew, tactile_calibration_rms_n
+        t, alternate_effort, recorded_tactile_slew, tactile_calibration_rms_n, **options
     )
     alternative = oracle(FIXTURE, alternate_effort)
     np.savetxt(
@@ -408,6 +437,9 @@ def main():
         type=float,
         help="Independent force calibration RMS in newtons",
     )
+    parser.add_argument(
+        "--reconcile-tactile-rates", action="store_true", help=RECONCILE_HELP
+    )
     args = parser.parse_args()
     manifest = json.loads((args.dataset / "manifest.json").read_text())
     stops = None
@@ -457,6 +489,7 @@ def main():
             if args.recorded_tactile_slew is not None
             else None,
             args.tactile_calibration_rms_n,
+            args.reconcile_tactile_rates,
         )
         for idx, rec in manifest["records"].items()
     }
