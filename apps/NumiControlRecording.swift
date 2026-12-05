@@ -41,6 +41,7 @@ struct LogUnit {
 struct LogTarget: Identifiable {
   let id, name, alias, unit: String
   let joint: Int?, body: Int?
+  var isInput: Bool { id.hasPrefix("ctrl.") || id.hasPrefix("applied.") }
 }
 struct MechanismChannels {
   let targets: [LogTarget]
@@ -130,6 +131,10 @@ struct MechanismChannels {
               unit: linear ? "m/s" : "rad/s", joint: i, body: body))
           result.append(
             .init(
+              id: "applied.\(v+j)", name: label + (linear ? " applied force" : " applied torque"),
+              alias: "applied." + label, unit: linear ? "N" : "Nm", joint: i, body: body))
+          result.append(
+            .init(
               id: "effort.\(v+j)", name: label + " actuator effort", alias: "effort." + label,
               unit: linear ? "N" : "Nm", joint: i, body: body))
         }
@@ -212,6 +217,10 @@ struct LogMapping: Codable, Equatable {
               ]
             case "q": names += ["position." + joint, joint + ".position", joint]
             case "v": names += ["velocity." + joint, joint + ".velocity", joint]
+            case "applied":
+              names += [
+                "input." + joint + ".effort", "applied." + joint + ".effort", joint + ".applied",
+              ]
             case "effort":
               names += [
                 "effort." + joint, joint + ".effort", "torque." + joint, joint + ".torque", joint,
@@ -276,7 +285,8 @@ struct PreparedRecording {
     }
     origin = first * factor
     times = t.map { ($0 - first) * factor }
-    let ticks = (times.last! / model.dt).rounded()
+    let count = times.last! / model.dt
+    let ticks = ceil(count - 8 * Double.ulpOfOne * max(1, count))
     guard origin.isFinite, ticks.isFinite, ticks <= 10000,
       zip(times, times.dropFirst()).allSatisfy({ $0 < $1 })
     else {
@@ -320,7 +330,7 @@ struct PreparedRecording {
     units = us
   }
   func write(to url: URL) throws {
-    let kinds = ["ctrl": 0, "q": 1, "v": 2, "effort": 3, "normal": 4, "pair": 5]
+    let kinds = ["ctrl": 0, "q": 1, "v": 2, "effort": 3, "normal": 4, "pair": 5, "applied": 6]
     var output = "NREC1 \(times.count) \(targets.count) \(linear ? 1:0)\n"
     for t in targets {
       let c = t.id.components(separatedBy: ".")
@@ -424,7 +434,7 @@ struct LogAnalysis {
     let n = plan.times.count
     let k = plan.targets.count
     let strideBytes = (1 + model.geomNames.count * 7) * 4
-    let measurementCount = plan.targets.filter { !$0.id.hasPrefix("ctrl.") }.count
+    let measurementCount = plan.targets.filter { !$0.isInput }.count
     guard ins.samples.count == n * (k + 1) * 8, ins.peaks.count == k,
       ins.poses.count == strideBytes * measurementCount, plan.steps == m.steps
     else { throw NetworkError("Recorded sample or pose count changed.") }
@@ -439,7 +449,7 @@ struct LogAnalysis {
       let target = plan.targets[j]
       let p = ins.peaks[j]
       let ys = (0..<n).map { flat[$0 * (k + 1) + j + 1] }
-      let isCommand = target.id.hasPrefix("ctrl.")
+      let isCommand = target.isInput
       guard (0...plan.steps).contains(p.clipped), [p.normal, p.x, p.y, p.z].allSatisfy(\.isFinite),
         p.a == -1 && p.b == -1
           || model.geomNames.indices.contains(p.a) && model.geomNames.indices.contains(p.b)
@@ -526,7 +536,7 @@ struct LogAnalysis {
     }
     var out = "log_time_s,model_time_s"
     for s in scores {
-      let roles = s.id.hasPrefix("ctrl.") ? ["requested", "applied"] : ["measured", "simulated"]
+      let roles = s.peak == nil ? ["requested", "applied"] : ["measured", "simulated"]
       for role in roles { out += "," + quote(s.column + " " + role + " [" + s.unit + "]") }
     }
     out += "\n"

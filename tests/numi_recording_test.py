@@ -289,6 +289,73 @@ def exercise(cli, root, render):
         and rr[4]["contactNormal"] > 1
     )
     assert rr[3]["peak"] < 1e-10 and rr[1]["joint"] == "shaft"
+    # URDF supplies no actuator here. Apply a translational force and rotational torque independently.
+    urdf = root / "passive.urdf"
+    urdf.write_text("""<robot name="passive"><link name="base"/>
+<link name="slide"><inertial><mass value="1"/><inertia ixx=".02" ixy="0" ixz="0" iyy=".02" iyz="0" izz=".02"/></inertial>
+<collision><geometry><box size=".04 .04 .04"/></geometry></collision></link>
+<link name="wheel"><inertial><mass value=".2"/><inertia ixx=".003" ixy="0" ixz="0" iyy=".003" iyz="0" izz=".003"/></inertial>
+<collision><geometry><sphere radius=".03"/></geometry></collision></link>
+<joint name="rail" type="prismatic"><parent link="base"/><child link="slide"/><axis xyz="1 0 0"/><limit lower="-2" upper="2" effort="10" velocity="20"/></joint>
+<joint name="shaft" type="continuous"><parent link="slide"/><child link="wheel"/><origin xyz="0 0 .1"/><axis xyz="0 0 1"/></joint></robot>""")
+    um = mujoco.MjModel.from_xml_path(str(urdf))
+    ud = mujoco.MjData(um)
+    assert um.nu == 0 and um.nv == 2
+    ut = np.array([0.0, 0.019, 0.04, 0.12, 0.21, 0.2104])
+    force = np.array([1.0, 1.3, -0.7, 0.1, 1.0, 0.0])
+    torque = np.array([0.02, -0.03, 0.03, 0.0, -0.01, 0.0])
+    expected = []
+    for k in range(math.ceil(ut[-1] / um.opt.timestep) + 1):
+        now = k * um.opt.timestep
+        j = np.searchsorted(ut, now + 1e-14, side="right") - 1
+        ud.qfrc_applied[:] = [force[j], torque[j]]
+        mujoco.mj_forward(um, ud)
+        for _ in np.where(np.floor(ut / um.opt.timestep + 0.5).astype(int) == k)[0]:
+            expected.append(ud.qpos.copy())
+        mujoco.mj_step(um, ud)
+    up = root / "passive-base.numibench"
+    run(cli, "--make-mechanism", urdf, up)
+    source = root / "passive.csv"
+    with source.open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            [
+                "time [s]",
+                "applied.rail [mN]",
+                "applied.shaft [Nmm]",
+                "q.rail [mm]",
+                "q.shaft [deg]",
+            ]
+        )
+        for i, t in enumerate(ut):
+            writer.writerow(
+                [
+                    t,
+                    force[i] * 1000,
+                    torque[i] * 1000,
+                    expected[i][0] * 1000,
+                    math.degrees(expected[i][1]),
+                ]
+            )
+    passive = root / "passive.numibench"
+    run(cli, "--record-controls", up, source, passive)
+    run(cli, "--verify-bench", passive)
+    run(cli, "--inspect-errors", passive, root / "passive.json")
+    rs = json.loads((root / "passive.json").read_text())
+    assert [s["id"] for s in rs] == ["applied.0", "applied.1", "q.0", "q.1"]
+    assert (
+        all("peak" not in s for s in rs[:2]) and max(s["peak"] for s in rs[2:]) < 1e-11
+    )
+    assert (
+        np.linalg.norm(expected[-1]) > 0.01
+        and json.loads(passive.read_text())["mechanism"]["steps"] == 106
+    )
+    result["passiveURDF"] = dict(
+        axes=2,
+        actuators=0,
+        maxPositionError=max(s["peak"] for s in rs[2:]),
+        terminal=expected[-1].tolist(),
+    )
     (root / "oracle.json").write_text(json.dumps(result, indent=2))
     print(
         "Recorded controls, sample alignment, clipping, peak poses, contact context, cross-checks and rejection cases passed."

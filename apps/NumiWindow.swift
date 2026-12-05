@@ -1863,7 +1863,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         benchWindows[id]=editor;editor.present()
     }
     private func chooseMechanism() {
-        let panel=NSOpenPanel();panel.allowedContentTypes=[.xml];panel.title="Inspect a mechanism";guard panel.runModal() == .OK,let url=panel.url else{return}
+        let panel=NSOpenPanel();panel.allowedContentTypes=[.xml,Self.urdfType];panel.title="Inspect a mechanism";guard panel.runModal() == .OK,let url=panel.url else{return}
         openMechanism(url)
     }
     private func openMechanism(_ url:URL) {

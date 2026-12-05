@@ -90,7 +90,8 @@ struct RecordingSheet: View {
           Text("Ignore").tag("")
           ForEach(
             [
-              ("Actuator commands", "ctrl"), ("Joint positions", "q"), ("Joint velocities", "v"),
+              ("Actuator commands", "ctrl"), ("Applied joint forces and torques", "applied"),
+              ("Joint positions", "q"), ("Joint velocities", "v"),
               ("Actuator efforts", "effort"), ("Contact forces", "normal"),
             ], id: \.0
           ) { group in
@@ -264,6 +265,8 @@ struct RecordedSignalsView: View {
         Text(
           "RMS \(rms.formatted(.number.precision(.significantDigits(1...6)))) \(s.unit) across \(s.samples) measurements"
         ).font(.caption)
+      } else if s.id.hasPrefix("applied.") {
+        Text("Applied directly to the joint in " + s.unit).font(.caption)
       } else {
         Text("\(s.clippedSteps) integration steps limited by the actuator range").font(.caption)
       }

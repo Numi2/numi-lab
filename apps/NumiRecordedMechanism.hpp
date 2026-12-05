@@ -53,7 +53,7 @@ inline void controlCatalog(const mjModel *m, std::ostream &out) {
 // One cursor walks the commands at integration time. A separate cursor scores
 // every original measurement, including multiple readings near one solver step.
 class RecordedMechanism {
-  enum Kind { control, position, velocity, effort, normal, pair };
+  enum Kind { control, position, velocity, effort, normal, pair, applied };
   struct Contact {
     int a = -1, b = -1;
     double force = 0, point[3]{};
@@ -112,7 +112,7 @@ public:
     signals.resize(k);
     for (auto &s : signals) {
       require(bool(f >> s.kind >> s.id >> s.other) && s.kind >= control &&
-                  s.kind <= pair,
+                  s.kind <= applied,
               "Unknown recorded channel.");
       int limit = s.kind == control    ? m->nu
                   : s.kind == position ? m->nq
@@ -145,9 +145,12 @@ public:
     std::string extra;
     require(!(f >> extra), "Unexpected recorded data.");
     const double count = times.back() / m->opt.timestep;
-    require(std::isfinite(count) && count <= 10000.499999999 &&
-                std::max(1, int(std::floor(count + .5))) == steps,
-            "Run duration must match the recording.");
+    require(
+        std::isfinite(count) && count <= 10000.000000001 &&
+            std::max(1, int(std::ceil(
+                            count - 8 * std::numeric_limits<double>::epsilon() *
+                                        std::max(1., count)))) == steps,
+        "Run duration must match the recording.");
     samples.exceptions(std::ios::failbit | std::ios::badbit);
     samples.open(path + ".samples", std::ios::binary);
   }
@@ -160,13 +163,17 @@ public:
       ++cursor;
     for (int j = 0; j < int(signals.size()); ++j) {
       auto &s = signals[j];
-      if (s.kind != control)
+      if (s.kind != control && s.kind != applied)
         continue;
       double x = value(cursor, j);
       if (linear && cursor + 1 < int(times.size())) {
         const double w = std::clamp(
             (t - times[cursor]) / (times[cursor + 1] - times[cursor]), 0., 1.);
         x = std::lerp(x, value(cursor + 1, j), w);
+      }
+      if (s.kind == applied) {
+        d->qfrc_applied[s.id] = x;
+        continue;
       }
       if (m->actuator_ctrllimited[s.id] &&
           !(m->opt.disableflags & mjDSBL_CLAMPCTRL)) {
@@ -209,6 +216,9 @@ public:
         case control:
           y = d->ctrl[s.id];
           break;
+        case applied:
+          y = d->qfrc_applied[s.id];
+          break;
         case position:
           y = d->qpos[s.id];
           break;
@@ -230,7 +240,7 @@ public:
         const double e = std::abs(y - value(next, j));
         require(std::isfinite(e), "Nonfinite recorded comparison.");
         samples.write(reinterpret_cast<const char *>(&y), sizeof(y));
-        if (s.kind != control && e > s.error) {
+        if (s.kind != control && s.kind != applied && e > s.error) {
           s.error = e;
           s.peak = next;
           s.step = step;
