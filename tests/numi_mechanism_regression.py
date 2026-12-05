@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import statistics
 import subprocess
@@ -17,6 +18,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("helper", type=Path)
 parser.add_argument("--models", type=Path)
 parser.add_argument("--report", type=Path)
+parser.add_argument("--prove-independence", action="store_true",
+                    help="Interpose forbidden constraint calls in a development helper on macOS")
 args = parser.parse_args()
 helper = args.helper.resolve()
 manifest = json.loads((Path(__file__).resolve().parents[1] /
@@ -79,6 +82,12 @@ with tempfile.TemporaryDirectory() as folder:
     xml = root / "ant.xml"
     xml.write_bytes(model_xml("ant"))
     ant = mj.MjModel.from_xml_path(str(xml))
+    if args.prove_independence:
+        trap = root / "constraint-trap.dylib"
+        lib = next(Path(mj.__file__).parent.glob("libmujoco*.dylib"))
+        subprocess.run(["clang", "-dynamiclib", Path(__file__).with_name("numi_constraint_call_trap.c"),
+                        lib, "-o", trap], check=True)
+        trap_env = dict(os.environ, DYLD_INSERT_LIBRARIES=str(trap))
     for drive, perturb in ((0.30, False), (0.23, False), (0.37, False), (0.19, False), (0.34, False), (0.30, True)):
         if perturb:
             tree = ET.parse(xml)
@@ -111,6 +120,38 @@ with tempfile.TemporaryDirectory() as folder:
             original = errors(np.loadtxt(trace, delimiter=",", skiprows=1), ref, ant.nq)
             report["independent_active_set"] = original
             assert original["root_m"] > 1., original
+    # Change the pair material, separation margin and the orientation of the
+    # original ground. Also exercise an excluded body pair and a contact override.
+    for variant in ("inclined", "excluded", "override"):
+        tree = ET.fromstring(model_xml("ant"))
+        plane = next(g for g in tree.iter("geom") if g.get("type") == "plane")
+        plane.set("quat", "0.99995 0.01 0 0")
+        plane.set("gap", ".004")
+        plane.set("margin", ".002")
+        if variant == "excluded":
+            contact = tree.find("contact")
+            if contact is None:
+                contact = ET.SubElement(tree, "contact")
+            ET.SubElement(contact, "exclude", body1="world", body2="torso")
+        if variant == "override":
+            option = tree.find("option")
+            if option is None:
+                option = ET.SubElement(tree, "option")
+            flags = option.find("flag")
+            if flags is None:
+                flags = ET.SubElement(option, "flag")
+            flags.set("override", "enable")
+        ET.ElementTree(tree).write(xml)
+        call("--compile-mechanism", xml, packed)
+        call("--run-mechanism", packed, trace, "active-set", 100, .26, 0, 1,
+             "--controls-out", controls_file)
+        controls = np.fromfile(controls_file, dtype="<f8").reshape(100, ant.nu)
+        ref = reference(xml, controls)
+        assert np.max(ref[:, -1]) > 0
+        err = errors(np.loadtxt(trace, delimiter=",", skiprows=1), ref, ant.nq)
+        assert err["contact_count_mismatches"] == 0 and err["force_N"] < 1e-5, err
+        assert err["q"] < 1e-7 and err["velocity"] < 1e-6, err
+        report["plane_" + variant] = err
     xml = root / "car.xml"
     xml.write_bytes(model_xml("car"))
     call("--compile-mechanism", xml, packed)

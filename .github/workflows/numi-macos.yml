@@ -60,7 +60,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/numi-mechanism"
           "$RUNNER_TEMP/numi-mechanism/bin/pip" install mujoco==4.1.0
-          "$RUNNER_TEMP/numi-mechanism/bin/python" tests/numi_mechanism_regression.py build/bin/metalrobo_mechanism
+          "$RUNNER_TEMP/numi-mechanism/bin/python" tests/numi_mechanism_regression.py build/bin/metalrobo_mechanism --prove-independence
       - name: Exercise CLI and training dispatch
         run: |
           python3 -m venv "$RUNNER_TEMP/numi-cli"
