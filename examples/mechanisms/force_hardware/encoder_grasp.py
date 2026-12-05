@@ -7,6 +7,8 @@ from pathlib import Path
 
 import numpy as np
 from aurova_closure import (
+    TACTILE_HELP,
+    recorded_effort,
     FIXTURE,
     check_sampled_rate,
     digit_ceiling,
@@ -54,6 +56,8 @@ def score(
     max_peak_error_pct=None,
     digit_estimates=None,
     drive_stop_profile=None,
+    recorded_tactile_slew=None,
+    tactile_calibration_rms_n=None,
 ):
     if max_bracketed_rate_error_pct is not None and (
         not np.isfinite(max_bracketed_rate_error_pct)
@@ -80,6 +84,9 @@ def score(
             "allObjects"
         ]
     effort = infer_effort(closure, model, digit_force=contact, stop_profile=stop)
+    effort, recorded = recorded_effort(
+        grid, effort, recorded_tactile_slew, tactile_calibration_rms_n
+    )
     native, trace = replay(cli, out, FIXTURE, effort, actuator="squeeze", unit="N")
     independent = oracle(FIXTURE, effort)
     oracle_error = float(np.max(np.abs(native - independent)))
@@ -110,6 +117,7 @@ def score(
             - 1
         )
     result = {
+        **recorded,
         **(
             {
                 "effortInput": "encoder and calibrated DIGIT force",
@@ -201,6 +209,12 @@ if __name__ == "__main__":
         "--drive-stop-profile",
         type=Path,
         help="Optional stop calibration bound to the original geometry and effort manifest",
+    )
+    p.add_argument("--recorded-tactile-slew", type=Path, help=TACTILE_HELP)
+    p.add_argument(
+        "--tactile-calibration-rms-n",
+        type=float,
+        help="Independent force calibration RMS in newtons",
     )
     result = score(**vars(p.parse_args()))
     if (

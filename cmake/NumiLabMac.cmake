@@ -53,7 +53,7 @@ set(numi_grip_tools "${CMAKE_CURRENT_SOURCE_DIR}/examples/mechanisms/force_hardw
 set(numi_grip_resources "${numi_mac_contents}/Resources/GripperCalibration")
 install(PROGRAMS "${numi_grip_tools}/grip-calibration" DESTINATION "${numi_grip_resources}"
         COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
-foreach(module digit_force digit_response drive_stop aurova_closure encoder_grasp jaw_fixture replay_aperture)
+foreach(module digit_force digit_response drive_stop recorded_slew aurova_closure encoder_grasp jaw_fixture replay_aperture)
     install(FILES "${numi_grip_tools}/${module}.py" DESTINATION "${numi_grip_resources}/force_hardware"
             COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
 endforeach()

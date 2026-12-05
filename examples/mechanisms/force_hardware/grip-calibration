@@ -11,6 +11,7 @@ Numi Lab gripper calibration
   estimate PROFILE FRAMES.csv FORCE.csv [--view raw|display]
   benchmark OUTPUT_DIR [--object-held-out] [--digit-estimates DIR] [--detect-drive-stop] [scoring options]
   encoder LOG.csv MANIFEST OUTPUT_DIR --mm-per-housing-width SCALE [scoring options]
+  For recorded optical slew, pass --recorded-tactile-slew and --tactile-calibration-rms-n.
 Provide Python 3.11 or newer with numpy and pillow. Native comparisons use mujoco 4.1.0.
 USAGE
 }

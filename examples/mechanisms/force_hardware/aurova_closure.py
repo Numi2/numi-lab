@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+from recorded_slew import condition_recording, fixture_response
 from drive_stop import DriveStop, load_profiles
 from jaw_fixture import effort_fixture, oracle, replay
 
@@ -177,7 +178,36 @@ def check_sampled_rate(reference, predicted, limit_pct):
     }
 
 
-def run_trial(root, record, profile, cli, out, digit_estimates=None, stop_profile=None):
+TACTILE_HELP = (
+    "Separate recorded optical force estimate on the same clock. "
+    "Offline reconstruction uses the complete loading limb."
+)
+
+
+def recorded_effort(time, prior, recording, rms_n):
+    if (recording is None) != (rms_n is None):
+        raise ValueError(
+            "Supply both the recorded tactile estimate and its calibration RMS"
+        )
+    if recording is None:
+        return prior, {}
+    result, evidence = condition_recording(
+        time, prior, recording, rms_n, fixture_response(FIXTURE), rise
+    )
+    return result, {"recordedTactileSlew": evidence}
+
+
+def run_trial(
+    root,
+    record,
+    profile,
+    cli,
+    out,
+    digit_estimates=None,
+    stop_profile=None,
+    recorded_tactile_slew=None,
+    tactile_calibration_rms_n=None,
+):
     file = root / record["file"]
     if hashlib.sha256(file.read_bytes()).hexdigest() != record["sha256"]:
         raise ValueError(f"Source mismatch in {file}")
@@ -199,6 +229,9 @@ def run_trial(root, record, profile, cli, out, digit_estimates=None, stop_profil
         raise ValueError(f"Invalid camera trajectory in {file}")
     contact = None if digit_estimates is None else digit_ceiling(digit_estimates, t)
     effort = infer_effort(x, profile, digit_force=contact, stop_profile=stop_profile)
+    effort, recorded = recorded_effort(
+        t, effort, recorded_tactile_slew, tactile_calibration_rms_n
+    )
     native, trace = replay(cli, out, FIXTURE, effort, actuator="squeeze", unit="N")
     comparison = oracle(FIXTURE, effort)
     if native.shape != t.shape or np.max(abs(native - comparison)) >= 1e-5:
@@ -226,10 +259,13 @@ def run_trial(root, record, profile, cli, out, digit_estimates=None, stop_profil
     observed_rise = rise(t, np.where(mask, measured, np.nan))
     predicted_rise = rise(t, np.where(mask, native, np.nan))
     peak_error = abs(predicted_peak - peak)
-    alternative = oracle(
-        FIXTURE,
-        infer_effort(other, profile, digit_force=contact, stop_profile=stop_profile),
+    alternate_effort = infer_effort(
+        other, profile, digit_force=contact, stop_profile=stop_profile
     )
+    alternate_effort, _ = recorded_effort(
+        t, alternate_effort, recorded_tactile_slew, tactile_calibration_rms_n
+    )
+    alternative = oracle(FIXTURE, alternate_effort)
     np.savetxt(
         out / "comparison.csv",
         np.c_[t, x, effort, measured, native, comparison],
@@ -239,6 +275,7 @@ def run_trial(root, record, profile, cli, out, digit_estimates=None, stop_profil
         header="time_s,optical_closure_housing_widths,inferred_motor_effort_N,measured_N,numi_N,mujoco_N",
     )
     return {
+        **recorded,
         **(
             {
                 "effortInput": "jaw motion and calibrated DIGIT force",
@@ -360,6 +397,17 @@ def main():
         action="store_true",
         help="Use the stop model calibrated on the other objects",
     )
+    parser.add_argument(
+        "--recorded-tactile-slew",
+        type=Path,
+        metavar="DIRECTORY",
+        help=TACTILE_HELP + " Supply one OBJECT_ID.csv per grasp.",
+    )
+    parser.add_argument(
+        "--tactile-calibration-rms-n",
+        type=float,
+        help="Independent force calibration RMS in newtons",
+    )
     args = parser.parse_args()
     manifest = json.loads((args.dataset / "manifest.json").read_text())
     stops = None
@@ -405,6 +453,10 @@ def main():
             if args.digit_estimates is not None
             else None,
             stops[idx] if stops is not None else None,
+            args.recorded_tactile_slew / f"{idx}.csv"
+            if args.recorded_tactile_slew is not None
+            else None,
+            args.tactile_calibration_rms_n,
         )
         for idx, rec in manifest["records"].items()
     }
