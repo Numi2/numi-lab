@@ -64,3 +64,19 @@ with tempfile.TemporaryDirectory() as folder:
     assert imported["backend"] == "mujoco" and imported["requiresNoSlip"] is True
     assert log.read_text().splitlines() == ["--compile-mechanism", run]
     subprocess.run([app, "--verify-bench", doc], env=env, check=True, capture_output=True)
+
+    # A colleague importing the same relative mesh tree from another folder
+    # gets the same embedded model, with asset names relative to the source.
+    models = []
+    for folder_name in ("engineer-one", "engineer-two"):
+        directory = root / folder_name
+        directory.mkdir()
+        (directory / "tet.obj").write_text("v 0 0 0\nv .1 0 0\nv 0 .1 0\nv 0 0 .1\n"
+                                         "f 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n")
+        scene = directory / "model.xml"
+        scene.write_text('<mujoco><asset><mesh name="shape" file="tet.obj"/></asset>'
+                         '<worldbody><body><joint/><geom type="mesh" mesh="shape"/></body></worldbody></mujoco>')
+        result = subprocess.run([app, "--make-mechanism", scene, doc], env=env, capture_output=True)
+        assert result.returncode == 0, result.stderr
+        models.append(json.loads(doc.read_text())["mechanism"]["packed"])
+    assert models[0] == models[1], "relative mesh import captured the authoring directory"

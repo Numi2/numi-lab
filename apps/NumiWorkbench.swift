@@ -43,11 +43,12 @@ struct MechanismRecord: Codable {
     defer { try? FileManager.default.removeItem(at: dir) }
     return try action(dir)
   }
-  @discardableResult static func helper(_ args: [String], _ dir: URL) throws -> String {
+  @discardableResult static func helper(_ args: [String], _ dir: URL, workingDirectory: URL? = nil) throws -> String {
     let process = Process()
     process.executableURL = Bundle.main.bundleURL.appending(
       path: "Contents/Helpers/metalrobo_mechanism")
     process.arguments = args
+    if let workingDirectory { process.currentDirectoryURL = workingDirectory }
     let path = dir.appending(path: "command.log")
     try Data().write(to: path)
     let file = try FileHandle(forWritingTo: path)
@@ -67,7 +68,8 @@ struct MechanismRecord: Codable {
       let model = dir.appending(path: "model.mjb")
       let inventory = dir.appending(path: "inventory.tsv")
       let capabilities = try helper(
-        ["--compile-mechanism", xml.path, model.path, "--inventory-out", inventory.path], dir)
+        ["--compile-mechanism", xml.lastPathComponent, model.path, "--inventory-out", inventory.path],
+        dir, workingDirectory: xml.deletingLastPathComponent())
       let info = try String(contentsOf: inventory, encoding: .utf8)
       guard let size = try model.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 48 << 20
       else { throw NetworkError("Embedded model exceeds 48 MiB.") }
