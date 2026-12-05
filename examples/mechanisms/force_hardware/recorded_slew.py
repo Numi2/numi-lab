@@ -172,7 +172,12 @@ def recorded_rate(time, force, measure):
     last = min(len(observed) - 1, np.searchsorted(observed, event["t90"]))
     if last <= first or np.max(np.diff(observed[first : last + 1])) > 0.055:
         return None
-    return event["meanLoadingRateNPerS"], float(max(force[valid])), event
+    peak = float(max(force[valid]))
+    open_samples = force[np.isfinite(force) & (time <= 0.25)]
+    tared_peak = (
+        peak - float(np.median(open_samples)) if len(open_samples) >= 10 else None
+    )
+    return event["meanLoadingRateNPerS"], peak, event, tared_peak
 
 
 def retime_loading(time, effort, event, target, integrate, measure):
@@ -253,7 +258,44 @@ def reconcile_recordings(
         clockedRateNPerS=first, portableRateNPerS=second, priorRateNPerS=rate
     )
 
-    def retain_or_use_linkage():
+    if rate <= 0:
+        return effort, details
+    peak = float(max(trace))
+    # Two uniformly sampled crossings contribute dt^2/6 duration variance.
+    variance = (rate * cadence) ** 2 / 6
+    weight = variance / (variance + rms**2)
+
+    def resolve_remaining():
+        # Torque limiting can miss both the amplitude and the time scale.
+        # Require agreement of both open-jaw tares before moving the peak.
+        tared = [item[3] for item in observed]
+        if all(value is not None and value > 0 for value in tared):
+            common_bias = min(tared) > peak + 2 * rms or max(tared) < peak - 2 * rms
+            if (
+                common_bias
+                and abs(tared[0] - tared[1]) <= 2 * rms
+                and not low <= rate <= high
+            ):
+                target = rate + weight * (np.clip(rate, low, high) - rate)
+                scale = float(np.mean(tared)) / peak
+                scaled = effort * scale
+                scaled_event = measure(time, integrate(scaled))
+                if scaled_event:
+                    trial = retime_loading(
+                        time, scaled, scaled_event, target, integrate, measure
+                    )
+                    achieved = measure(time, integrate(trial))
+                    if achieved and abs(
+                        achieved["meanLoadingRateNPerS"] - target
+                    ) < abs(rate - target):
+                        return trial, {
+                            **details,
+                            "status": "rescaled and retimed loading",
+                            "taredPeaksN": tared,
+                            "peakScale": scale,
+                            "opticalWeight": weight,
+                            "targetRateNPerS": target,
+                        }
         if linkage is None:
             return effort, details
         profile, width = linkage
@@ -272,11 +314,8 @@ def reconcile_recordings(
             "targetRateNPerS": rate * gain,
         }
 
-    if rate <= 0:
-        return effort, details
     if low <= rate <= high:
-        return retain_or_use_linkage()
-    peak = float(max(trace))
+        return resolve_remaining()
     optical_peak = observed[1][1]
     scale = optical_peak / peak
     if (
@@ -291,14 +330,10 @@ def reconcile_recordings(
         }
     nearest = float(np.clip(rate, low, high))
     if abs(rate - nearest) * event["riseS"] <= rms:
-        return retain_or_use_linkage()
+        return resolve_remaining()
     optical_rate = (
         (first + second) / 2 if (high - low) * event["riseS"] <= rms else nearest
     )
-    # Two uniformly sampled crossings have dt^2/6 duration variance. Express
-    # their nominal timing error in force units to weight the optical correction.
-    variance = (rate * cadence) ** 2 / 6
-    weight = variance / (variance + rms**2)
     target = rate + weight * (optical_rate - rate)
     result = retime_loading(time, effort, event, target, integrate, measure)
     return result, {

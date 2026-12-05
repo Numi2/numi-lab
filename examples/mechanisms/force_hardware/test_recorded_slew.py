@@ -93,6 +93,17 @@ class RecordedSlewTests(unittest.TestCase):
             self.assertGreater(changed[55], motor[55])
             np.testing.assert_array_equal(changed[t >= 2], motor[t >= 2])
 
+            # Static tare offsets differ between reconstructions. Both report a
+            # larger actual force but a loading slope near the nominal slope.
+            write("clocked.csv", 1 + ramp(42, 12))
+            write("portable.csv", 2 + ramp(43, 12.25))
+            joint, info = recorded_effort(t, motor, clocked, 0.5, **options)
+            paired = info["recordedTactileAgreement"]
+            self.assertEqual(paired["status"], "rescaled and retimed loading")
+            np.testing.assert_allclose(paired["taredPeaksN"], [12, 12.25])
+            self.assertGreater(max(joint), max(motor))
+            np.testing.assert_array_equal(joint[t >= 2], motor[t >= 2])
+
             gap = ramp(59, 8.1)
             gap[49:58] = np.nan
             write("clocked.csv", gap)
