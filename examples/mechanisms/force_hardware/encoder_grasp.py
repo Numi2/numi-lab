@@ -16,6 +16,7 @@ from aurova_closure import (
     infer_effort,
     rise,
 )
+from jaw_linkage import load_response
 from drive_stop import load_profiles
 from jaw_fixture import oracle, replay
 from replay_aperture import read_samples
@@ -60,6 +61,7 @@ def score(
     recorded_tactile_slew=None,
     tactile_calibration_rms_n=None,
     reconcile_tactile_rates=False,
+    linkage_response=None,
 ):
     if max_bracketed_rate_error_pct is not None and (
         not np.isfinite(max_bracketed_rate_error_pct)
@@ -86,11 +88,17 @@ def score(
             "allObjects"
         ]
     effort = infer_effort(closure, model, digit_force=contact, stop_profile=stop)
+    linkage = None
+    if linkage_response is not None:
+        response = load_response(linkage_response, manifest)
+        latest = (np.searchsorted(t, grid + 1e-9, side="right") - 1).clip(0, len(t) - 1)
+        linkage = response["allObjects"], width[latest]
     effort, recorded = recorded_effort(
         grid,
         effort,
         recorded_tactile_slew,
         tactile_calibration_rms_n,
+        linkage=linkage,
         reconcile=reconcile_tactile_rates,
         portable=digit_estimates,
         cadence=float(np.median(np.diff(t))),
@@ -154,6 +162,10 @@ def score(
         "oracleMaxN": oracle_error,
         "nativeTraceSHA256": trace,
     }
+    if linkage_response is not None:
+        result["linkageResponseSHA256"] = hashlib.sha256(
+            linkage_response.read_bytes()
+        ).hexdigest()
     if stop is not None:
         result["driveStopCalibration"] = stop
         result["driveStopProfileSHA256"] = hashlib.sha256(
@@ -226,6 +238,11 @@ if __name__ == "__main__":
     )
     p.add_argument(
         "--reconcile-tactile-rates", action="store_true", help=RECONCILE_HELP
+    )
+    p.add_argument(
+        "--linkage-response",
+        type=Path,
+        help="2F-140 aperture response calibration JSON",
     )
     result = score(**vars(p.parse_args()))
     if (

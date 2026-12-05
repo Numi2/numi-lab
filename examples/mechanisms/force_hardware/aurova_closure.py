@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from recorded_slew import condition_recording, fixture_response, reconcile_recordings
+from jaw_linkage import load_response
 from drive_stop import DriveStop, load_profiles
 from jaw_fixture import effort_fixture, oracle, replay
 
@@ -188,8 +189,18 @@ RECONCILE_HELP = "Use agreement between two recorded optical force estimates to 
 
 
 def recorded_effort(
-    time, prior, recording, rms_n, *, reconcile=False, portable=None, cadence=None
+    time,
+    prior,
+    recording,
+    rms_n,
+    *,
+    reconcile=False,
+    portable=None,
+    cadence=None,
+    linkage=None,
 ):
+    if linkage is not None and not reconcile:
+        raise ValueError("Linkage response requires paired tactile reconciliation")
     if reconcile and (recording is None or portable is None or cadence is None):
         raise ValueError(
             "Tactile rate reconciliation needs both force estimates and the original jaw sampling interval"
@@ -216,6 +227,7 @@ def recorded_effort(
             evidence["status"],
             integrate,
             rise,
+            linkage,
         )
     return result, details
 
@@ -231,6 +243,7 @@ def run_trial(
     recorded_tactile_slew=None,
     tactile_calibration_rms_n=None,
     reconcile_tactile_rates=False,
+    linkage=None,
 ):
     file = root / record["file"]
     if hashlib.sha256(file.read_bytes()).hexdigest() != record["sha256"]:
@@ -254,6 +267,7 @@ def run_trial(
     contact = None if digit_estimates is None else digit_ceiling(digit_estimates, t)
     effort = infer_effort(x, profile, digit_force=contact, stop_profile=stop_profile)
     options = dict(
+        linkage=linkage,
         reconcile=reconcile_tactile_rates,
         portable=digit_estimates,
         cadence=record.get("medianClockStepMs", 0.0) / 1000.0,
@@ -440,9 +454,21 @@ def main():
     parser.add_argument(
         "--reconcile-tactile-rates", action="store_true", help=RECONCILE_HELP
     )
+    parser.add_argument(
+        "--linkage-response", type=Path, help="Calibrated 2F-140 aperture response JSON"
+    )
     args = parser.parse_args()
     manifest = json.loads((args.dataset / "manifest.json").read_text())
     stops = None
+    linkage = None
+    if args.linkage_response is not None:
+        if not args.object_held_out or not args.reconcile_tactile_rates:
+            parser.error(
+                "Benchmark linkage response requires object holdout and paired tactile reconciliation"
+            )
+        linkage = load_response(
+            args.linkage_response, args.dataset / "manifest.json", manifest["records"]
+        )
     if args.detect_drive_stop:
         if not args.object_held_out:
             parser.error("Drive-stop comparison requires --object-held-out")
@@ -490,9 +516,16 @@ def main():
             else None,
             args.tactile_calibration_rms_n,
             args.reconcile_tactile_rates,
+            (linkage["objectHeldOut"][idx], linkage["contactApertureMm"][idx])
+            if linkage is not None
+            else None,
         )
         for idx, rec in manifest["records"].items()
     }
+    if linkage is not None:
+        sha = hashlib.sha256(args.linkage_response.read_bytes()).hexdigest()
+        for row in scores.values():
+            row["linkageResponseSHA256"] = sha
     if stops is not None:
         for idx, row in scores.items():
             row["driveStopCalibration"] = stops[idx]

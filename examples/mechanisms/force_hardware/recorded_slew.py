@@ -4,6 +4,7 @@ import hashlib
 from xml.etree import ElementTree
 
 import numpy as np
+from jaw_linkage import supported_gain
 
 
 def optical_crossings(time, force):
@@ -171,7 +172,7 @@ def recorded_rate(time, force, measure):
     last = min(len(observed) - 1, np.searchsorted(observed, event["t90"]))
     if last <= first or np.max(np.diff(observed[first : last + 1])) > 0.055:
         return None
-    return event["meanLoadingRateNPerS"], float(max(force[valid]))
+    return event["meanLoadingRateNPerS"], float(max(force[valid])), event
 
 
 def retime_loading(time, effort, event, target, integrate, measure):
@@ -215,7 +216,16 @@ def retime_loading(time, effort, event, target, integrate, measure):
 
 
 def reconcile_recordings(
-    time, effort, clocked, portable, rms, cadence, prior_status, integrate, measure
+    time,
+    effort,
+    clocked,
+    portable,
+    rms,
+    cadence,
+    prior_status,
+    integrate,
+    measure,
+    linkage=None,
 ):
     if not np.isfinite(cadence) or cadence <= 0:
         raise ValueError("The original jaw acquisition interval must be positive")
@@ -242,8 +252,30 @@ def reconcile_recordings(
     details.update(
         clockedRateNPerS=first, portableRateNPerS=second, priorRateNPerS=rate
     )
-    if low <= rate <= high or rate <= 0:
+
+    def retain_or_use_linkage():
+        if linkage is None:
+            return effort, details
+        profile, width = linkage
+        gain = supported_gain(
+            time, event, width, profile, [item[2] for item in observed]
+        )
+        if gain is None:
+            return effort, details
+        result = retime_loading(time, effort, event, rate * gain, integrate, measure)
+        if result is effort:
+            return effort, details
+        return result, {
+            **details,
+            "status": "aperture-adjusted loading",
+            "linkageGain": gain,
+            "targetRateNPerS": rate * gain,
+        }
+
+    if rate <= 0:
         return effort, details
+    if low <= rate <= high:
+        return retain_or_use_linkage()
     peak = float(max(trace))
     optical_peak = observed[1][1]
     scale = optical_peak / peak
@@ -259,7 +291,7 @@ def reconcile_recordings(
         }
     nearest = float(np.clip(rate, low, high))
     if abs(rate - nearest) * event["riseS"] <= rms:
-        return effort, details
+        return retain_or_use_linkage()
     optical_rate = (
         (first + second) / 2 if (high - low) * event["riseS"] <= rms else nearest
     )

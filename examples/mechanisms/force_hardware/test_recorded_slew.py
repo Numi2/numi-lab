@@ -118,6 +118,43 @@ class RecordedSlewTests(unittest.TestCase):
         self.assertEqual(max(slower), max(effort))
         np.testing.assert_array_equal(slower[time >= 2], effort[time >= 2])
 
+    def test_linkage_requires_both_optical_durations_to_support_the_full_shift(self):
+        from jaw_linkage import contact_gain, supported_gain
+
+        config = {"intercept": 0.02, "slope": 0.4}
+        event = {"t10": 0.4, "riseS": 0.2}
+        time = np.arange(50) * 0.01
+        width = np.linspace(50, 15, len(time))
+        eyes = [{"riseS": 0.17}, {"riseS": 0.18}]
+        gain = supported_gain(time, event, width, config, eyes)
+        self.assertAlmostEqual(gain, contact_gain(width[40], config))
+        self.assertGreater(gain, 1)
+        self.assertIsNone(
+            supported_gain(time, event, width, config, [eyes[0], {"riseS": 0.1999}])
+        )
+        self.assertIsNone(supported_gain(time, event, 250, config, eyes))
+
+    def test_linkage_profile_cannot_train_on_held_object(self):
+        from jaw_linkage import load_response
+        import hashlib
+        import json
+
+        with tempfile.TemporaryDirectory() as folder:
+            manifest = Path(folder) / "base"
+            manifest.write_text("fixture")
+            profile = {"intercept": 0.01, "slope": 0.4, "training": ["a"]}
+            config = {
+                "format": "numi.2f140.linkage-response.v1",
+                "baseManifestSHA256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                "contactApertureMm": {"a": 30},
+                "allObjects": profile,
+                "objectHeldOut": {"a": profile},
+            }
+            path = Path(folder) / "linkage.json"
+            path.write_text(json.dumps(config))
+            with self.assertRaisesRegex(ValueError, "split"):
+                load_response(path, manifest, {"a"})
+
 
 if __name__ == "__main__":
     unittest.main()
