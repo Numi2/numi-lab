@@ -16,10 +16,12 @@ struct MechanismRecord: Codable {
   var trace = ""
   var diagnostics = ""
   var executableBackend: String {
+    if backend == "active-set" { return solverRevision == 4 ? backend : "active-set-v3" }
     guard backend == "projected" else { return backend }
     switch solverRevision {
     case nil: return "projected-v1"
     case 2: return "projected-v2"
+    case 3: return "projected-v3"
     default: return "projected"
     }
   }
@@ -27,7 +29,7 @@ struct MechanismRecord: Codable {
     switch executableBackend {
     case "mujoco": return "MuJoCo"
     case "projected-v1": return "Numi projected (build 26)"
-    case "projected-v2", "active-set": return "Numi active-set"
+    case "projected-v2", "active-set", "active-set-v3": return "Numi active-set"
     default:
       let usedSharedConstraints = diagnostics.split(whereSeparator: { $0.isWhitespace })
         .contains { $0.hasPrefix("compatible_stages=") && $0 != "compatible_stages=0" }
@@ -70,11 +72,11 @@ struct MechanismRecord: Codable {
       else { throw NetworkError("Embedded model exceeds 48 MiB.") }
       return Self(
         name: xml.lastPathComponent, packed: try Data(contentsOf: model), inventory: info,
-        solverRevision: 3)
+        solverRevision: 4)
     }
   }
   mutating func run(recordPoses: Bool = true) throws {
-    guard solverRevision == nil || [2, 3].contains(solverRevision ?? 0) else {
+    guard solverRevision == nil || [2, 3, 4].contains(solverRevision ?? 0) else {
       throw NetworkError("Unknown mechanism solver revision.")
     }
     guard packed.count <= 48 << 20, ["projected", "active-set", "mujoco"].contains(backend),
@@ -206,10 +208,10 @@ struct BenchProject: Codable {
     if lift != nil {
       try lift!.run()
     } else {
-      guard mechanism!.solverRevision == nil || [2, 3].contains(mechanism!.solverRevision ?? 0) else {
+      guard mechanism!.solverRevision == nil || [2, 3, 4].contains(mechanism!.solverRevision ?? 0) else {
         throw NetworkError("Unknown mechanism solver revision.")
       }
-      mechanism!.solverRevision = 3
+      mechanism!.solverRevision = 4
       try mechanism!.run()
     }
   }

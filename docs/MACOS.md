@@ -395,6 +395,8 @@ To reproduce the ten-model comparison and an additional closed-loop linkage, run
 uv run --with mujoco==4.1.0 python examples/mechanisms/qualify.py "/Applications/Numi Lab.app" /tmp/numi-models /tmp/numi-results
 ~~~
 
+Build 30 uses Numi's independent unilateral active-set solver for supported dense, single-tree RK4 mechanisms with floating rotations and pyramidal contacts. Numi chooses the warm start, solves for the active constraints and computes the forces. The bundled runtime supplies geometry, Jacobians, inertia and linear algebra. Both **Numi automatic** and **Numi active-set** use this path. Run diagnostics count these stages under `unilateral_stages` and upstream constraint calls under `compatible_stages`. Recorded workbenches retain their numerical revision for replay. Running an existing workbench again upgrades the new run to revision 4.
+
 Build 29 defaults to **Numi automatic**. Constrained RK4 stages with a free or ball joint use the bundled MuJoCo constraint solve, including its warm start and rotation convention. Other supported stages use Numi's active-set solver. When friction bounds cycle, Numi searches along the Newton direction using the assembled inertia and Jacobian. Automatic mode can use the bundled constraint solve if that bounded search fails. **Numi active-set (independent constraints)** always uses Numi's constraint solve and reports a convergence error if its budget is exhausted. The graph and run diagnostics identify which solver ran.
 
 **Replay saved results** uses the solver revision saved in each document. Fresh runs record revision 3. Build 26 and 27 documents retain their original replay paths.

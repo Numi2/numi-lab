@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory() as folder:
     xml = root / "ant.xml"
     xml.write_bytes(model_xml("ant"))
     ant = mj.MjModel.from_xml_path(str(xml))
-    for drive, perturb in ((0.30, False), (0.23, False), (0.37, False), (0.30, True)):
+    for drive, perturb in ((0.30, False), (0.23, False), (0.37, False), (0.19, False), (0.34, False), (0.30, True)):
         if perturb:
             tree = ET.parse(xml)
             pose = ant.qpos0.copy()
@@ -90,22 +90,27 @@ with tempfile.TemporaryDirectory() as folder:
             keys.insert(0, ET.Element("key", qpos=" ".join(format(x, ".17g") for x in pose)))
             tree.write(xml)
         call("--compile-mechanism", xml, packed)
-        log = call("--run-mechanism", packed, trace, "projected", 1000, drive, 0, 1,
+        log = call("--run-mechanism", packed, trace, "active-set", 1000, drive, 0, 1,
                    "--controls-out", controls_file)
         controls = np.fromfile(controls_file, dtype="<f8").reshape(1000, ant.nu)
         ref = reference(xml, controls)
         err = errors(np.loadtxt(trace, delimiter=",", skiprows=1), ref, ant.nq)
         print(drive, perturb, err, flush=True)
         usage = work(log)
-        assert usage["compatible_stages"] and usage["legacy_fallbacks"] == 0
+        assert usage["unilateral_stages"] > 0 and usage["compatible_stages"] == usage["legacy_fallbacks"] == 0
         assert err["root_m"] <= .001 and err["q"] < 1e-7 and err["velocity"] < 1e-6
         assert err["force_N"] < 1e-5 and err["contact_count_mismatches"] == 0
         report[f"ant_{drive}_{perturb}"] = dict(errors=err, work=usage)
+        for mode in ("active-set", "projected"):
+            timing = work(call("--time-mechanism", packed, trace, mode, 1000, drive, 0, 1))
+            np.testing.assert_allclose(np.loadtxt(trace, delimiter=",", skiprows=1),
+                                       ref[-1], rtol=0, atol=1e-7)
+            assert timing["unilateral_stages"] and timing["compatible_stages"] == 0
         if drive == .30 and not perturb:
-            call("--run-mechanism", packed, trace, "projected-v2", 1000, drive, 0, 1)
+            call("--run-mechanism", packed, trace, "active-set-v3", 1000, drive, 0, 1)
             original = errors(np.loadtxt(trace, delimiter=",", skiprows=1), ref, ant.nq)
             report["independent_active_set"] = original
-            assert original["root_m"] > .001, original
+            assert original["root_m"] > 1., original
     xml = root / "car.xml"
     xml.write_bytes(model_xml("car"))
     call("--compile-mechanism", xml, packed)

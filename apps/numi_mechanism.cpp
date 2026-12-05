@@ -1,6 +1,8 @@
 // The compiler, collision geometry, inertia and constraint Jacobians come from
 // MuJoCo. Numi selects active-set or runtime-compatible constraints per stage.
 #include "NumiMechanismSolver.hpp"
+#include "NumiPlaneBroadphase.hpp"
+#include "NumiUnilateralSolver.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -93,6 +95,9 @@ struct Diagnostics {
   double normal = 0;
   int contacts = 0;
   bool revision3 = false, independent = false, compatibleRotation = false;
+  std::unique_ptr<numi::UnilateralSolver> unilateral;
+  std::unique_ptr<numi::PlaneBroadphase> planePairs;
+  unsigned unilateralStages = 0;
   unsigned compatibleStages = 0, activeSetStages = 0, legacyFallbacks = 0;
 };
 V acceleration(const mjModel *m, mjData *d, Diagnostics &stats) {
@@ -261,7 +266,8 @@ void acceleratedForward(const mjModel *m, mjData *d,
       mj_tendon(m, d);
     mj_makeM(m, d);
     mj_factorM(m, d);
-    mj_collision(m, d);
+    if (stats.planePairs) stats.planePairs->collide(m, d);
+    else mj_collision(m, d);
     mj_makeConstraint(m, d);
     if (m->nu)
       mj_transmission(m, d);
@@ -292,7 +298,22 @@ void acceleratedForward(const mjModel *m, mjData *d,
       }
     }
   };
-  if (stats.compatibleRotation && d->nefc) {
+  if (stats.unilateral && d->nefc && !d->ne && !d->nf && d->nefc <= 512) {
+    const int iterations = stats.unilateral->solve(d);
+    stats.iterations = std::max(stats.iterations, iterations);
+    ++stats.activeSetStages;
+    ++stats.unilateralStages;
+    stats.normal = 0;
+    if (observe) {
+      for (int c = 0; c < d->ncon; ++c) {
+        mjtNum force[6]{};
+        mj_contactForce(m, d, c, force);
+        stats.normal += force[0];
+      }
+    }
+    return;
+  }
+  if (stats.compatibleRotation && !stats.independent && d->nefc) {
     mj_fwdAcceleration(m, d);
     compatibleConstraint();
     return;
@@ -500,7 +521,9 @@ int numiMechanism(int argc, const char *const *argv) {
   const std::string backend = argv[4];
   const int steps = std::stoi(argv[5]), body = std::stoi(argv[7]);
   const double drive = std::stod(argv[6]), scale = std::stod(argv[8]);
-  const bool current = backend == "projected" || backend == "active-set" || backend == "projected-v2";
+  const bool revision4 = backend == "projected" || backend == "active-set";
+  const bool current = revision4 || backend == "active-set-v3" ||
+                       backend == "projected-v3" || backend == "projected-v2";
   const bool native = current || backend == "projected-v1";
   check(native || backend == "mujoco", "Choose projected or mujoco.");
   check(m->nv > 0 && m->nv <= 128 && steps >= 1 && steps <= 10000 &&
@@ -573,12 +596,18 @@ int numiMechanism(int argc, const char *const *argv) {
   }
   const int stride = std::max(1, (steps + 99) / 100);
   Diagnostics stats;
-  stats.independent = backend == "active-set";
-  stats.revision3 = stats.independent || backend == "projected";
-  stats.compatibleRotation = backend == "projected" && m->opt.integrator == mjINT_RK4 &&
+  stats.independent = backend == "active-set" || backend == "active-set-v3";
+  stats.revision3 = revision4 || backend == "projected-v3" || backend == "active-set-v3";
+  stats.compatibleRotation = (revision4 || backend == "projected-v3") && m->opt.integrator == mjINT_RK4 &&
       std::any_of(m->jnt_type, m->jnt_type + m->njnt, [](int type) {
         return type == mjJNT_FREE || type == mjJNT_BALL;
       });
+  if (revision4 && stats.compatibleRotation && m->ntree == 1 && !mj_isSparse(m.get()) &&
+      m->opt.cone == mjCONE_PYRAMIDAL && m->opt.solver == mjSOL_NEWTON &&
+      !(m->opt.enableflags & mjENBL_SLEEP)) {
+    stats.unilateral = std::make_unique<numi::UnilateralSolver>(m.get());
+    stats.planePairs = std::make_unique<numi::PlaneBroadphase>(m.get());
+  }
   numi::MechanismSolver solver(m.get());
   double stepSeconds = 0;
   const auto rolloutStart = std::chrono::steady_clock::now();
@@ -674,6 +703,7 @@ int numiMechanism(int argc, const char *const *argv) {
             << " max_constraint_rows=" << stats.rows << " max_iterations="
             << std::max(stats.iterations, solver.iterations)
             << " active_set_stages=" << stats.activeSetStages
+            << " unilateral_stages=" << stats.unilateralStages
             << " compatible_stages=" << stats.compatibleStages
             << " damped_steps=" << solver.dampedSteps
             << " legacy_fallbacks=" << stats.legacyFallbacks
