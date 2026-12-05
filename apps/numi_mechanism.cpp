@@ -2,6 +2,7 @@
 // MuJoCo. Numi selects active-set or runtime-compatible constraints per stage.
 #include "NumiMechanismSolver.hpp"
 #include "NumiPlaneBroadphase.hpp"
+#include "NumiPreviewMeshes.hpp"
 #include "NumiUnilateralSolver.hpp"
 #include <algorithm>
 #include <array>
@@ -497,6 +498,8 @@ int numiMechanism(int argc, const char *const *argv) {
                  mj_deleteModel);
     check(bool(frozen), error);
     mj_saveModel(frozen.get(), argv[3], nullptr, 0);
+    if (frozen->opt.noslip_iterations > 0)
+      std::cout << "requires_mujoco_noslip\n";
     if (inventory)
       writeInventoryFile(inventory, frozen.get());
     check(std::filesystem::file_size(argv[3]) ==
@@ -504,12 +507,18 @@ int numiMechanism(int argc, const char *const *argv) {
           "Incomplete compiled model.");
     return 0;
   }
-  check(argc == 3 || argc == 9 || argc == 10 || argc == 11,
+  const bool preview = std::string_view(argv[1]) == "--preview-meshes";
+  check((preview && argc == 4) || argc == 3 || argc == 9 || argc == 10 || argc == 11,
         "--inspect-mechanism MODEL.mjb or --run-mechanism MODEL.mjb TRACE.csv "
         "projected|mujoco STEPS DRIVE BODY MASS_SCALE");
   Model m(mj_loadModel(argv[2], nullptr), mj_deleteModel);
   check(bool(m), "Cannot open this compiled mechanism.");
   check(!m->nplugin, "External plugins are unsupported.");
+  if (preview) {
+    check(argc == 4, "--preview-meshes MODEL.mjb OUTPUT.bin");
+    numi::writePreviewMeshes(argv[3], m.get());
+    return 0;
+  }
   if (inventory)
     writeInventoryFile(inventory, m.get());
   if (std::string(argv[1]) == "--inspect-mechanism") {
@@ -531,8 +540,9 @@ int numiMechanism(int argc, const char *const *argv) {
             std::abs(drive) <= 1,
         "Invalid model size, body, scale, drive or step count.");
   if (native)
-    check(!m->na && !m->nflex && !m->nmocap && !m->nplugin &&
-              m->opt.noslip_iterations == 0,
+    check(!m->opt.noslip_iterations, "No-slip iterations require the MuJoCo solver.");
+  if (native)
+    check(!m->na && !m->nflex && !m->nmocap && !m->nplugin,
           "Projected solver requires stateless drives and rigid bodies.");
   if (native)
     check(m->opt.integrator == mjINT_RK4 || m->opt.integrator == mjINT_EULER ||
@@ -716,6 +726,7 @@ int main(int argc, const char *const *argv) {
     check(
         argc >= 3 && (std::string(argv[1]) == "--compile-mechanism" ||
                       std::string(argv[1]) == "--inspect-mechanism" ||
+                      std::string(argv[1]) == "--preview-meshes" ||
                       std::string(argv[1]) == "--run-mechanism" ||
                       std::string(argv[1]) == "--time-mechanism"),
         "Choose --compile-mechanism, --inspect-mechanism or --run-mechanism.");

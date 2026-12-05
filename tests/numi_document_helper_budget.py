@@ -54,3 +54,13 @@ with tempfile.TemporaryDirectory() as folder:
     doc.write_text(json.dumps(saved))
     result = subprocess.run([app, "--compare-bench", doc, doc], env=env, capture_output=True)
     assert result.returncode != 0, "comparison accepted a corrupted saved reference"
+
+    # The original no-slip request must survive import, including the backend
+    # selection. Geometry extraction is lazy and adds no physics helper calls.
+    xml.write_text(xml.read_text().replace("<mujoco>", '<mujoco><option noslip_iterations="1"/>'))
+    log.write_text("")
+    subprocess.run([app, "--make-mechanism", xml, doc], env=env, check=True, capture_output=True)
+    imported = json.loads(doc.read_text())["mechanism"]
+    assert imported["backend"] == "mujoco" and imported["requiresNoSlip"] is True
+    assert log.read_text().splitlines() == ["--compile-mechanism", run]
+    subprocess.run([app, "--verify-bench", doc], env=env, check=True, capture_output=True)

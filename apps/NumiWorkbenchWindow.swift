@@ -396,10 +396,14 @@ private struct BenchView: View {
             Text("Drive fraction")
             TextField("Drive", text: $driveText).frame(width: 65)
           }
+          if mech.requiresNoSlip == true {
+            Text("This model requests no-slip iterations. MuJoCo runs it with the authored settings.")
+              .font(.caption)
+          }
           HStack {
             Picker("Solver", selection: $backend) {
-              Text("Numi automatic").tag("projected")
-              Text("Numi active-set (independent constraints)").tag("active-set")
+              Text("Numi automatic").tag("projected").disabled(mech.requiresNoSlip == true)
+              Text("Numi active-set (independent constraints)").tag("active-set").disabled(mech.requiresNoSlip == true)
               Text("MuJoCo reference").tag("mujoco")
             }
             Stepper("\(durationSteps) steps", value: $durationSteps, in: 10...2000, step: 10)

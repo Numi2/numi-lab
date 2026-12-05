@@ -10,6 +10,7 @@ struct MechanismRecord: Codable {
   var body = 0
   var massScale = 1.0
   var backend = "projected"
+  var requiresNoSlip: Bool?
   var solverRevision: Int?
   var referenceTrace: String?
   var poses: Data?
@@ -65,14 +66,15 @@ struct MechanismRecord: Codable {
     try scratch { dir in
       let model = dir.appending(path: "model.mjb")
       let inventory = dir.appending(path: "inventory.tsv")
-      try helper(
+      let capabilities = try helper(
         ["--compile-mechanism", xml.path, model.path, "--inventory-out", inventory.path], dir)
       let info = try String(contentsOf: inventory, encoding: .utf8)
       guard let size = try model.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 48 << 20
       else { throw NetworkError("Embedded model exceeds 48 MiB.") }
+      let noSlip = capabilities.split(whereSeparator: \.isNewline).contains("requires_mujoco_noslip")
       return Self(
         name: xml.lastPathComponent, packed: try Data(contentsOf: model), inventory: info,
-        solverRevision: 4)
+        backend: noSlip ? "mujoco" : "projected", requiresNoSlip: noSlip ? true : nil, solverRevision: 4)
     }
   }
   mutating func run(recordPoses: Bool = true) throws {
@@ -293,6 +295,11 @@ struct BenchProject: Codable {
         try (doc.lift?.csv() ?? doc.mechanism!.trace).write(
           to: url(2), atomically: true, encoding: .utf8)
       }
+    case "--render-bench":
+      guard args.count == 4, let fraction = Double(args[2]), let mechanism = try read(url(1)).mechanism else {
+        throw NetworkError("--render-bench MECHANISM FRACTION OUTPUT.png")
+      }
+      try MainActor.assumeIsolated { try MechanismSceneView.exportPNG(mechanism, fraction: fraction, to: url(3)) }
     case "--compare-bench":
       guard args.count == 3 else { throw NetworkError("--compare-bench MECHANISM OUTPUT") }
       var doc = try read(url(1))
