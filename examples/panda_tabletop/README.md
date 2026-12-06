@@ -188,3 +188,33 @@ witness, or pose beyond the reuse bounds. Set
 every substep. The bundled Panda project's observations and outcomes matched
 byte for byte at batch sizes 1, 7, 37, and 370 on the M4 Pro and M6.
 Run `tests/numi_mac_panda_chunk_test.py APP PROJECT` to repeat that check.
+
+## Experimental towel fold on macOS
+
+Configure the Mac build with `-DNUMI_MAC_EXPERIMENTAL_CLOTH=ON` and build the ordinary `numi_lab_macos` target. The build fetches a pinned Numi Solver revision and installs its Metal library, weights and notice. The app runs offline.
+
+Open **Start Here → Fold a towel with Panda (experimental)…**, choose **Panda fold trial**, and click **Run**. The 40 cm towel starts with an upright hem between the two rounded inner finger pads. The arm closes, lifts, folds, releases, and retreats. Compare with **Panda with open fingers**, or reduce **Finger friction** to 0.05. The same window includes a pinned towel, fingertip pressure and a two-layer drape.
+
+**Play**, **Step** and the timeline inspect accepted states. **Peak contact** jumps to the largest finger load. **Worst residual** highlights the vertex where the largest unbalanced force occurred. **Save** preserves all substeps, controls, both finger reactions, material, asset identities and solver settings. **Verify replay** executes the saved joint controls again on the current Mac and reports position and impulse differences.
+
+For headless verification use the installed helpers. Paths below are relative to the app's Contents directory.
+
+```sh
+r="$PWD/Resources"
+p="$r/Examples/Panda Tabletop.numiproject"
+Helpers/numi-panda-cloth "$r" "$p" fold 350 fold.json
+Helpers/numi-panda-cloth "$r" "$p" open 350 open.json
+Helpers/numi-panda-cloth "$r" "$p" low-friction 350 slip.json
+Helpers/numi-panda-cloth "$r" "$p" rollback 1 rollback.json
+Helpers/numi-panda-cloth "$r" "$p" --replay fold.json replay.json
+MacOS/metalrobo_task_rollout --check-towel-view fold.json viewer.png
+```
+
+The optional numerical baseline uses `NUMI_TOWEL_MODE=vbd` and `NUMI_TOWEL_REPAIR_SWEEPS=48`. It uses the same geometry, integration step, residual tolerance, contacts, and recorded controls. The solver repository includes the independent `numi-cloth-audit` executable and `qualify.py` for overlap, corner error, slip, and integrated finger reaction.
+
+For a complete run, place the solver’s `qualify.py` beside `numi-cloth-audit`. Run the following with NumPy and Shapely installed. The output directory must be new. Omit the M6 timing limit on the older Mac.
+
+```sh
+python verify_towel.py "/path/to/Numi Lab.app" /path/to/verification-tools /tmp/towel-qualification \
+  --peer /path/to/other-mac-fold.json --max-tick-ms 20
+```

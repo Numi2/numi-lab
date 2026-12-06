@@ -1,3 +1,5 @@
+#include "metalrobo/VisualPresentation.hpp"
+#include "metalrobo/TaskRolloutMechanics.hpp"
 #include "metalrobo/c_api.h"
 #include "SerialArmTask.hpp"
 
@@ -2883,6 +2885,21 @@ std::runtime_error worldFamilyError(
 }
 
 } // namespace
+
+namespace metalrobo {
+bool bindTaskMechanics(MRTaskRolloutHandle* handle,MetalWorldDeviceMechanicsProgram program) {
+    if (!handle || !program.valid() || handle->residentState.valid() ||
+        handle->stepConfig.deviceMechanicsProgram.configured() || handle->environmentCount != 1) return false;
+    handle->stepConfig.deviceMechanicsProgram = program;
+    return true;
+}
+uint32_t taskBodyIndex(const MRTaskRolloutHandle* handle,const char* name) {
+    if (!handle || !name) return MR_INVALID_INDEX;
+    const auto& names=handle->model.bodyNames;
+    auto found=std::ranges::find(names,name);
+    return found==names.end()?MR_INVALID_INDEX:static_cast<uint32_t>(found-names.begin());
+}
+}
 
 extern "C" {
 
@@ -6587,3 +6604,30 @@ const MRTactileSummaryC* mr_tactile_summaries(
 }
 
 } // extern "C"
+
+int mr_visit_visual_mesh(const char* path,void* context,MRVisualMeshVisitorC visitor) {
+    if (!path || !visitor) return -1;
+    try {
+        metalrobo::VisualAssetPackV2 pack;
+        std::string reason;
+        if (!metalrobo::readVisualAssetPack(path,pack,&reason)) return -1;
+        std::vector<float> vertices;
+        vertices.reserve(6 * pack.vertices.size());
+        for (const auto& vertex : pack.vertices) {
+            auto p=vertex.position,n=vertex.normalAndTangentSign;
+            vertices.insert(vertices.end(),{p.x,p.y,p.z,n.x,n.y,n.z});
+        }
+        for (const auto& primitive : pack.primitives) {
+            auto g=primitive.geometry;
+            if (!g.y || g.x>pack.indices.size() || g.y>pack.indices.size()-g.x) return -1;
+            const auto& instance=pack.instances.at(g.w);
+            auto t=instance.translationAndScale,q=instance.orientation;
+            float transform[]={t.x,t.y,t.z,t.w,q.x,q.y,q.z,q.w};
+            auto m=pack.materials.at(g.z).baseColorAndOpacity;
+            float color[]={m.x,m.y,m.z,m.w};
+            visitor(context,instance.binding.y,transform,color,vertices.data(),static_cast<uint32_t>(pack.vertices.size()),
+                    pack.indices.data()+g.x,g.y);
+        }
+        return 0;
+    }catch(const std::exception&){return -1;}
+}

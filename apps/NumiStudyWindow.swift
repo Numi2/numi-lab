@@ -396,8 +396,8 @@ final class NumiStartWindow {
     enum Example { case measuredLift, lift, panda, effort, circuit }
     private var examples: [Example: NSButton] = [:]
     private let heaterButton: NSButton
-    init(lift: @escaping () -> Void, measuredLift: @escaping () -> Void, mechanism: @escaping () -> Void, open: @escaping () -> Void, panda: @escaping () -> Void, effort: @escaping () -> Void, circuit: @escaping () -> Void, pendulum: @escaping () -> Void, heater: @escaping () -> Void, fit: @escaping () -> Void, resume: (() -> Void)?) {
-        let panel = NSWindow(contentRect: NSRect(x:0,y:0,width:530,height:520), styleMask:[.titled,.closable],backing:.buffered,defer:false)
+    init(lift: @escaping () -> Void, measuredLift: @escaping () -> Void, mechanism: @escaping () -> Void, open: @escaping () -> Void, panda: @escaping () -> Void, effort: @escaping () -> Void, circuit: @escaping () -> Void, pendulum: @escaping () -> Void, heater: @escaping () -> Void, fit: @escaping () -> Void, cloth: (() -> Void)? = nil, resume: (() -> Void)?) {
+        let panel = NSWindow(contentRect: NSRect(x:0,y:0,width:530,height:cloth == nil ? 520 : 560), styleMask:[.titled,.closable],backing:.buffered,defer:false)
         window = panel
         panel.title = "Start Here"; panel.isReleasedWhenClosed = false
         func button(_ title: String, _ action: @escaping () -> Void) -> NSButton {
@@ -426,6 +426,7 @@ final class NumiStartWindow {
         heaterButton = button("Which resistance keeps a heater below 35 °C?",heater)
         examples = [.measuredLift:measuredButton,.lift:liftButton,.panda: pandaButton, .effort: effortButton, .circuit: circuitButton]
         stack.addArrangedSubview(heaterButton)
+        if let cloth { stack.addArrangedSubview(button("Fold a towel with Panda (experimental)…",cloth)) }
         stack.addArrangedSubview(button("Fit a heater step from CSV…",fit))
         if let resume { stack.addArrangedSubview(button("Reopen last document",resume)) }
         if let area = panel.contentView {

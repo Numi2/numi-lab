@@ -3824,6 +3824,11 @@ private enum TaskRolloutMain {
         let bundleDefault = resources != nil && (rawArguments.count == 1 || bundleCheck)
         do {
             let args = Array(rawArguments.dropFirst())
+            if args.first=="--check-towel-view",(args.count==3 || args.count==4) {
+                try MainActor.assumeIsolated {try checkTowelViewer(URL(fileURLWithPath:args[1]),URL(fileURLWithPath:args[2]),
+                    args.count==4 ? URL(fileURLWithPath:args[3]):nil)}
+                return
+            }
             if try BenchProject.command(args) { return }
             if try JointEffortRecord.command(args) { return }
             if args.first=="--joint-effort" {

@@ -1,0 +1,362 @@
+import AppKit
+import MetalRoboC
+import ImageIO
+import SceneKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ClothRecording: Decodable {
+    struct Frame: Decodable {
+        let steps: Int, status: Int, rms: Double, worstNode: Int, worstForceResidualN: Double
+        let positions: [[Float]], pads: [[Float]], q: [Float], action: [Float]
+        let arm: [[Float]]?, armQuaternions: [[Float]]?
+    }
+    let format: String, scene: String, dt: Double, triangles: [[Int]], frames: [Frame]
+    func validated() throws -> Self {
+        guard format == "numi.cloth.v1", dt.isFinite, dt > 0, !triangles.isEmpty,
+              let n = frames.first?.positions.count, n > 0, n <= 16384, frames.count <= 10000,
+              triangles.allSatisfy({ $0.count == 3 && $0.allSatisfy { (0..<n).contains($0) } }),
+              frames.allSatisfy({ f in f.positions.count == n && f.positions.allSatisfy { $0.count == 3 && $0.allSatisfy(\.isFinite) }
+                  && f.pads.allSatisfy { $0.count == 7 && $0.allSatisfy(\.isFinite) && $0[3] > 0 }
+                  && (f.arm ?? []).allSatisfy { $0.count == 3 && $0.allSatisfy(\.isFinite) }
+                  && (f.armQuaternions ?? []).allSatisfy { $0.count == 4 && $0.allSatisfy(\.isFinite) }
+                  && (f.armQuaternions == nil || f.armQuaternions?.count == f.arm?.count)
+                  && (0..<n).contains(f.worstNode) }) else { throw CocoaError(.fileReadCorruptFile) }
+        return self
+    }
+}
+
+@MainActor
+final class ClothSession: ObservableObject {
+    @Published var recording: ClothRecording?
+    @Published var frame=0
+    @Published var running=false
+    @Published var playing=false
+    @Published var highlight=false
+    @Published var mode="Panda fold trial"
+    @Published var stiffness=1.0
+    @Published var friction=0.7
+    @Published var message="Choose a scene, then run the simulation."
+    let modes=["Pinned towel","Two-layer drape","Fingertip pressure","Panda fold trial","Panda with open fingers"]
+    private var data: Data?
+    let resources: URL
+    private var process: Process?
+    private var playback: Timer?
+    init(_ resources: URL){ self.resources=resources }
+    private func load(_ contents: Data) throws {
+        let result=try JSONDecoder().decode(ClothRecording.self,from:contents).validated()
+        pause();recording=result;data=contents;frame=0
+    }
+    func pause(){playback?.invalidate();playback=nil;playing=false}
+    func step(){guard let r=recording else{return};frame=min(frame+1,r.frames.count-1)}
+    func play(){
+        guard let r=recording,r.frames.count>1 else{return}
+        if playing {pause();return}
+        if frame>=r.frames.count-1{frame=0}
+        let start=Date(),first=frame,period=r.dt*Double(max(1,r.frames[1].steps-r.frames[0].steps));playing=true
+        playback=Timer.scheduledTimer(withTimeInterval:1.0/60,repeats:true){[weak self] _ in
+            Task { @MainActor in guard let self,self.playing else{return}
+                self.frame=min(r.frames.count-1,first+Int(Date().timeIntervalSince(start)/period))
+                if self.frame==r.frames.count-1{self.pause()}
+            }
+        }
+    }
+    func inspectWorst(){
+        guard let frames=recording?.frames,let worst=frames.indices.max(by:{frames[$0].worstForceResidualN<frames[$1].worstForceResidualN}) else{return}
+        pause();frame=worst;highlight=true
+    }
+    func inspectPeak(){
+        guard let frames=recording?.frames else{return}
+        func load(_ i:Int)->Float{frames[i].pads.map{p in p[4]*p[4]+p[5]*p[5]+p[6]*p[6]}.max() ?? 0}
+        if let peak=frames.indices.max(by:{load($0)<load($1)}){pause();frame=peak}
+    }
+    func verifyReplay(){
+        guard !running,let data,recording?.scene.hasPrefix("panda-")==true else{return}
+        pause()
+        let work=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let input=work.appendingPathComponent("original.json"),output=work.appendingPathComponent("replay.json")
+        let process=Process()
+        do {
+            try FileManager.default.createDirectory(at:work,withIntermediateDirectories:false)
+            try data.write(to:input,options:.atomic)
+            process.executableURL=resources.deletingLastPathComponent().appendingPathComponent("Helpers/numi-panda-cloth")
+            process.arguments=[resources.path,resources.appendingPathComponent("Examples/Panda Tabletop.numiproject").path,
+                               "--replay",input.path,output.path]
+            let log=work.appendingPathComponent("verification.log")
+            FileManager.default.createFile(atPath:log.path,contents:nil)
+            let file=try FileHandle(forWritingTo:log);process.standardOutput=file;process.standardError=file
+            process.terminationHandler={ [weak self] task in
+                try? file.close()
+                let detail=(try? String(contentsOf:log,encoding:.utf8)) ?? ""
+                let last=detail.split(separator:"\n").last.map(String.init) ?? ""
+                let summary=(try? JSONSerialization.jsonObject(with:Data(last.utf8))) as? [String:Any]
+                let worst=summary?["worstFrameRmsM"] as? Double,impulse=summary?["impulseRelativeDifference"] as? Double
+                try? FileManager.default.removeItem(at:work)
+                Task { @MainActor in guard let self else{return}
+                    self.running=false;self.process=nil
+                    if let worst,let impulse {
+                        let status=task.terminationStatus==0 ? "Replay verified":"Replay outside tolerance"
+                        self.message=String(format:"%@ · worst frame %.4f mm RMS · finger impulse difference %.3f%%",status,worst*1000,impulse*100)
+                    }else{self.message=last.isEmpty ? "Replay stopped before verification.":String(last.prefix(350))}
+                }
+            }
+            self.process=process;running=true;message="Re-running the recorded controls…";try process.run()
+        } catch {running=false;self.process=nil;message=error.localizedDescription;try? FileManager.default.removeItem(at:work)}
+    }
+    func open(){
+        let panel=NSOpenPanel();panel.allowedContentTypes=[.json]
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        do {let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
+            guard size<=256*1024*1024 else{throw CocoaError(.fileReadTooLarge)}
+            try load(Data(contentsOf:url));message="Opened "+url.lastPathComponent}
+        catch {message=error.localizedDescription}
+    }
+    func save(){
+        guard let data else{return};let panel=NSSavePanel();panel.allowedContentTypes=[.json];panel.nameFieldStringValue="Towel recording.json"
+        if panel.runModal() == .OK,let url=panel.url{do{try data.write(to:url,options:.atomic);message="Saved "+url.lastPathComponent}
+            catch{message=error.localizedDescription}}
+    }
+    func run(){
+        guard !running else{return};pause();running=true;message="Simulating…"
+        let panda=mode.hasPrefix("Panda"),name=mode,work=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let output=work.appendingPathComponent("recording.json"),log=work.appendingPathComponent("run.log")
+        let p=Process();let helpers=resources.deletingLastPathComponent().appendingPathComponent("Helpers")
+        p.executableURL=helpers.appendingPathComponent(panda ? "numi-panda-cloth":"numi-cloth")
+        let physics=resources.appendingPathComponent("NeuralCloth")
+        if panda {p.arguments=[resources.path,resources.appendingPathComponent("Examples/Panda Tabletop.numiproject").path,
+            mode=="Panda with open fingers" ? "open":"fold","350",output.path,"11","4",String(stiffness),String(friction)]}
+        else {p.arguments=[physics.appendingPathComponent("NumiNeuralCloth.metallib").path,physics.appendingPathComponent("nedo-fp32.bin").path,
+            mode=="Pinned towel" ? "drape":(mode=="Two-layer drape" ? "layers":"press"),"neural","11","150","12",output.path,String(stiffness),String(friction)]}
+        do {try FileManager.default.createDirectory(at:work,withIntermediateDirectories:false)
+            FileManager.default.createFile(atPath:log.path,contents:nil)
+            let file=try FileHandle(forWritingTo:log);p.standardOutput=file;p.standardError=file
+            p.terminationHandler={ [weak self] task in
+                let contents=try? Data(contentsOf:output),detail=(try? String(contentsOf:log,encoding:.utf8)) ?? ""
+                try? file.close();try? FileManager.default.removeItem(at:work)
+                Task { @MainActor in guard let self else{return};self.running=false;self.process=nil
+                    do {guard let contents else{throw CocoaError(.fileReadNoSuchFile)};try self.load(contents)
+                        let count=self.recording?.frames.last?.steps ?? 0
+                        self.message=task.terminationStatus==0 ? "\(name) · \(count) accepted substeps" :
+                            "Solver stopped after \(count) accepted substeps. The recording ends at the last accepted state."
+                        self.play()
+                    } catch {self.message=String(detail.prefix(350)).isEmpty ? error.localizedDescription:String(detail.prefix(350))}
+                }
+            }
+            process=p;try p.run()
+        } catch {running=false;process=nil;message=error.localizedDescription;try? FileManager.default.removeItem(at:work)}
+    }
+    func stop(){pause();if let process,process.isRunning {process.terminate()}}
+}
+
+private struct TowelView: NSViewRepresentable {
+    let recording: ClothRecording?, index: Int, highlight: Bool
+    var resources:URL?=nil
+    final class Model {
+        let scene=SCNScene(), towel=SCNNode(),pads=SCNNode(),arm=SCNNode(),marker=SCNNode(),camera=SCNNode()
+        var lastScene="",lastCount=0
+        var recordedTriangles=[[Int]](),element:SCNGeometryElement?,texcoords:SCNGeometrySource?
+        var meshes=[UInt32:SCNNode]()
+        var loadedMeshes=false
+        let robot=SCNNode()
+        let material=SCNMaterial()
+        static func cotton()->NSImage {
+            let size=256
+            let img=NSImage(size:NSSize(width:size,height:size))
+            img.lockFocus()
+            NSColor(srgbRed:0.12,green:0.49,blue:0.55,alpha:1).setFill()
+            NSRect(x:0,y:0,width:size,height:size).fill()
+            for y in [12,17,235,240]{
+                NSColor(srgbRed:0.91,green:0.87,blue:0.72,alpha:1).setFill()
+                NSRect(x:0,y:y,width:size,height:y==17 || y==235 ? 2:4).fill()
+            }
+            NSColor(white:1,alpha:0.09).setFill()
+            for x in stride(from:0,to:size,by:3){NSRect(x:x,y:0,width:1,height:size).fill()}
+            NSColor(white:0,alpha:0.09).setFill()
+            for y in stride(from:0,to:size,by:3){NSRect(x:0,y:y,width:size,height:1).fill()}
+            img.unlockFocus();return img
+        }
+        init(){
+            material.isDoubleSided=true;material.diffuse.contents=Self.cotton();material.lightingModel = .lambert
+            scene.background.contents=NSColor(srgbRed:0.13,green:0.16,blue:0.19,alpha:1)
+            let light=SCNLight();light.type = .ambient;light.intensity=260;light.color=NSColor(white:0.85,alpha:1)
+            let ambient=SCNNode();ambient.light=light;scene.rootNode.addChildNode(ambient)
+            for node in [towel,pads,arm,marker,camera,robot]{scene.rootNode.addChildNode(node)}
+            camera.camera=SCNCamera();camera.camera?.zNear=0.005;camera.camera?.zFar=10
+            let bed=SCNBox(width:1.6,height:0.006,length:1.4,chamferRadius:0.003)
+            bed.firstMaterial?.diffuse.contents=NSColor(calibratedWhite:0.25,alpha:1)
+            let table=SCNNode(geometry:bed);table.position=SCNVector3(0.25,-0.003,0);scene.rootNode.addChildNode(table)
+        }
+    }
+    func makeCoordinator()->Model{Model()}
+    func makeNSView(context: Context)->SCNView {
+        let v=SCNView();v.scene=context.coordinator.scene;v.backgroundColor=NSColor(calibratedWhite:0.12,alpha:1)
+        v.autoenablesDefaultLighting=true;v.allowsCameraControl=true;v.pointOfView=context.coordinator.camera
+        v.antialiasingMode = .multisampling2X;return v
+    }
+    func updateNSView(_ v:SCNView,context:Context){
+        draw(v,model:context.coordinator)
+    }
+    func draw(_ v:SCNView,model m:Model){
+        guard let r=recording,r.frames.indices.contains(index) else{return}
+        let f=r.frames[index],panda=r.scene.hasPrefix("panda")
+        func point(_ p:[Float])->SCNVector3{SCNVector3(CGFloat(p[0]),CGFloat(p[2]),CGFloat(-p[1]))}
+        if m.lastScene != r.scene || m.lastCount != r.frames.count {
+            m.lastScene=r.scene;m.lastCount=r.frames.count
+            let center=SCNVector3(panda ? 0.29:0,panda ? 0.16:0.06,panda ? -0.08:0)
+            m.camera.position=SCNVector3(center.x+0.68,0.50,center.z+0.69);m.camera.look(at:center)
+            v.defaultCameraController.target=center
+        }
+        if m.recordedTriangles != r.triangles {
+            m.recordedTriangles=r.triangles
+            let n=f.positions.count
+            let side=Int(Double(r.scene=="layers" ? n/2:n).squareRoot())
+            if side>1 && (side*side==n || (r.scene=="layers" && side*side*2==n)){
+                let uv=(0..<n).map{i in CGPoint(x:Double(i%side)/Double(side-1),y:Double((i/side)%side)/Double(side-1))}
+                m.texcoords=SCNGeometrySource(textureCoordinates:uv)
+            }else{m.texcoords=nil}
+            m.element=SCNGeometryElement(indices:r.triangles.flatMap{$0}.map(Int32.init),primitiveType:.triangles)
+        }
+        if let element=m.element {
+            let xyz=f.positions.map{SIMD3<Float>($0[0],$0[2],-$0[1])}
+            var sums=Array(repeating:SIMD3<Float>.zero,count:xyz.count)
+            for t in r.triangles{
+                let normal=simd_cross(xyz[t[1]]-xyz[t[0]],xyz[t[2]]-xyz[t[0]])
+                for i in t{sums[i]+=normal}
+            }
+            func scn(_ p:SIMD3<Float>)->SCNVector3{SCNVector3(CGFloat(p.x),CGFloat(p.y),CGFloat(p.z))}
+            let normals=sums.map{simd_length_squared($0)>1e-16 ? scn(simd_normalize($0)):SCNVector3(0,1,0)}
+            var sources=[SCNGeometrySource(vertices:xyz.map(scn)),SCNGeometrySource(normals:normals)]
+            if let uv=m.texcoords{sources.append(uv)}
+            let geom=SCNGeometry(sources:sources,elements:[element])
+            geom.materials=[m.material];m.towel.geometry=geom
+        }
+        func sphere(_ p:SCNVector3,_ radius:CGFloat,_ color:NSColor)->SCNNode{
+            let g=SCNSphere(radius:radius);g.firstMaterial?.diffuse.contents=color;let n=SCNNode(geometry:g);n.position=p;return n
+        }
+        while m.pads.childNodes.count>f.pads.count {m.pads.childNodes.last?.removeFromParentNode()}
+        for (i,pad) in f.pads.enumerated() {
+            if i==m.pads.childNodes.count {m.pads.addChildNode(sphere(point(pad),CGFloat(pad[3]),.lightGray))}
+            let node=m.pads.childNodes[i],load=sqrt(pad[4]*pad[4]+pad[5]*pad[5]+pad[6]*pad[6])
+            node.position=point(pad);(node.geometry as? SCNSphere)?.radius=CGFloat(pad[3])
+            node.geometry?.firstMaterial?.diffuse.contents=load>0.001 ? NSColor.systemOrange:NSColor.lightGray
+        }
+        let pts=(f.arm ?? []).map(point)
+        if panda,let resources,!m.loadedMeshes {
+            m.loadedMeshes=true
+            let dir=resources.appendingPathComponent("Examples/Panda Tabletop.numiproject/visual")
+            let urls=(try? FileManager.default.contentsOfDirectory(at:dir,includingPropertiesForKeys:nil)) ?? []
+            for url in urls.sorted(by:{$0.path<$1.path}) where url.lastPathComponent.hasPrefix("panda-tabletop_panda_") {
+                _ = mr_visit_visual_mesh(url.path,Unmanaged.passUnretained(m).toOpaque()){raw,body,tf,color,vertex,n,indices,count in
+                    guard let raw,let tf,let color,let vertex,let indices,n>0,count>0 else{return}
+                    let model=Unmanaged<Model>.fromOpaque(raw).takeUnretainedValue()
+                    let bytes=Data(bytes:vertex,count:Int(n)*24)
+                    func source(_ semantic:SCNGeometrySource.Semantic,_ offset:Int)->SCNGeometrySource {
+                        SCNGeometrySource(data:bytes,semantic:semantic,vectorCount:Int(n),usesFloatComponents:true,
+                            componentsPerVector:3,bytesPerComponent:4,dataOffset:offset,dataStride:24)
+                    }
+                    let faces=SCNGeometryElement(data:Data(bytes:indices,count:Int(count)*4),primitiveType:.triangles,
+                        primitiveCount:Int(count)/3,bytesPerIndex:4)
+                    let geometry=SCNGeometry(sources:[source(.vertex,0),source(.normal,12)],elements:[faces])
+                    let mat=SCNMaterial();mat.diffuse.contents=NSColor(srgbRed:CGFloat(color[0]),green:CGFloat(color[1]),
+                            blue:CGFloat(color[2]),alpha:1);mat.lightingModel = .blinn;geometry.materials=[mat]
+                    let node=SCNNode(geometry:geometry)
+                    node.simdPosition=SIMD3(tf[0],tf[1],tf[2]);node.simdScale=SIMD3(repeating:tf[3])
+                    node.simdOrientation=simd_quatf(ix:tf[4],iy:tf[5],iz:tf[6],r:tf[7])
+                    let parent=model.meshes[body] ?? SCNNode()
+                    if model.meshes[body]==nil{model.meshes[body]=parent;model.robot.addChildNode(parent)}
+                    parent.addChildNode(node)
+                }
+            }
+            m.robot.simdOrientation=simd_quatf(angle:-Float.pi/2,axis:SIMD3(1,0,0))
+        }
+        let rotations=f.armQuaternions ?? []
+        let real=panda && !m.meshes.isEmpty && rotations.count==pts.count && !pts.isEmpty
+        m.robot.isHidden = !real
+        if real,let poses=f.arm {
+            for (body,node) in m.meshes {
+                let k=Int(body);node.isHidden=k>=poses.count
+                if k<poses.count {
+                    let p=poses[k],q=rotations[k]
+                    node.simdPosition=SIMD3(p[0],p[1],p[2]);node.simdOrientation=simd_quatf(ix:q[0],iy:q[1],iz:q[2],r:q[3])
+                }
+            }
+        }
+        if pts.count>1 && !real {
+            if m.arm.childNodes.count != pts.count+1 {
+                m.arm.childNodes.forEach{$0.removeFromParentNode()};m.arm.addChildNode(SCNNode())
+                for p in pts{m.arm.addChildNode(sphere(p,0.009,.lightGray))}
+            }
+            let lines=(1..<pts.count).flatMap{[Int32($0-1),Int32($0)]}
+            let g=SCNGeometry(sources:[SCNGeometrySource(vertices:pts)],elements:[SCNGeometryElement(indices:lines,primitiveType:.line)])
+            g.firstMaterial?.diffuse.contents=NSColor.white;m.arm.childNodes[0].geometry=g
+            for i in pts.indices{m.arm.childNodes[i+1].position=pts[i]}
+        }else{m.arm.childNodes.forEach{$0.removeFromParentNode()}}
+        m.marker.geometry=highlight ? sphere(point(f.positions[f.worstNode]),0.006,.systemPink).geometry:nil
+        m.marker.position=point(f.positions[f.worstNode])
+    }
+}
+private struct ClothPanel:View{
+    @ObservedObject var s:ClothSession
+    var body:some View { VStack(alignment:.leading,spacing:12) {
+        HStack { Picker("Scene",selection:$s.mode){ForEach(s.modes,id:\.self){Text($0)}};Spacer()
+            Button("Open recording…"){s.open()}.disabled(s.running);Button("Save…"){s.save()}.disabled(s.recording==nil) }
+        HStack { Text("Towel stiffness");Slider(value:$s.stiffness,in:0.25...3,step:0.05);Text(String(format:"%.2f×",s.stiffness)).monospacedDigit()
+            if s.mode != "Pinned towel" && s.mode != "Two-layer drape"{ Text("Finger friction");Slider(value:$s.friction,in:0...1.2,step:0.05);Text(String(format:"%.2f",s.friction)).monospacedDigit() }
+            Button(s.running ? "Stop":"Run"){s.running ? s.stop():s.run()}.keyboardShortcut(.return) }
+        TowelView(recording:s.recording,index:s.frame,highlight:s.highlight,resources:s.resources).frame(minWidth:600,minHeight:340)
+        if let r=s.recording {
+            HStack { Button(s.playing ? "Pause":"Play"){s.play()}.disabled(r.frames.count<2);Button("Step"){s.pause();s.step()}
+                Slider(value:Binding(get:{Double(s.frame)},set:{s.pause();s.frame=Int($0)}),in:0...Double(max(1,r.frames.count-1)),step:1).disabled(r.frames.count<2)
+                Text(String(format:"%.3f s",Double(r.frames[s.frame].steps)*r.dt)).monospacedDigit() }
+            let f=r.frames[s.frame]
+            HStack{Button("Worst residual"){s.inspectWorst()}
+                if r.scene.hasPrefix("panda-"){Button("Verify replay"){s.verifyReplay()}.disabled(s.running)}
+                if !f.pads.isEmpty{Button("Peak contact"){s.inspectPeak()}}
+                Text(String(format:"Vertex %d · %.4g N",f.worstNode,f.worstForceResidualN))
+                Spacer();if !f.pads.isEmpty {let loads=f.pads.map{sqrt($0[4]*$0[4]+$0[5]*$0[5]+$0[6]*$0[6])}
+                    Text("Finger load  "+loads.map {String(format:"%.3f N",$0)}.joined(separator:" / "))} }
+        }
+        Text(s.message).font(.callout).foregroundColor(.secondary).textSelection(.enabled)
+    }.padding(16).frame(minWidth:760,minHeight:520) }
+}
+@MainActor final class NumiClothWindow:NSObject,NSWindowDelegate {
+    let window:NSWindow,session:ClothSession
+    init(resources:URL){session=ClothSession(resources);window=NSWindow(contentRect:NSRect(x:0,y:0,width:850,height:640),
+        styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
+        super.init();window.title="Towel physics · Experimental";window.contentView=NSHostingView(rootView:ClothPanel(s:session))
+        window.isReleasedWhenClosed=false;window.delegate=self;window.center()}
+    func present(){window.makeKeyAndOrderFront(nil)}
+    func windowWillClose(_ notification:Notification){session.stop()}
+}
+
+@MainActor
+func checkTowelViewer(_ input:URL,_ image:URL,_ animation:URL?=nil) throws {
+    let r=try JSONDecoder().decode(ClothRecording.self,from:Data(contentsOf:input)).validated()
+    let model=TowelView.Model(),view=SCNView(frame:NSRect(x:0,y:0,width:800,height:450))
+    let renderer=SCNRenderer(device:MTLCreateSystemDefaultDevice(),options:nil)
+    renderer.scene=model.scene;renderer.pointOfView=model.camera;renderer.autoenablesDefaultLighting=true
+    let movie=animation.flatMap{CGImageDestinationCreateWithURL($0 as CFURL,UTType.gif.identifier as CFString,61,nil)}
+    if let movie {CGImageDestinationSetProperties(movie,[kCGImagePropertyGIFDictionary:[kCGImagePropertyGIFLoopCount:0]] as CFDictionary)}
+    var elapsed=[Double]()
+    for i in 0...60 {
+        try autoreleasepool {
+            let f=(r.frames.count-1)*i/60
+            let start=ProcessInfo.processInfo.systemUptime
+            TowelView(recording:r,index:f,highlight:false,resources:Bundle.main.resourceURL).draw(view,model:model)
+            let snapshot=renderer.snapshot(atTime:Double(f)*r.dt,with:CGSize(width:800,height:450),antialiasingMode:.multisampling2X)
+            guard snapshot.size.width==800 else{throw CocoaError(.fileReadCorruptFile)}
+            if i>0{elapsed.append((ProcessInfo.processInfo.systemUptime-start)*1000)}
+            if let movie,let frame=snapshot.cgImage(forProposedRect:nil,context:nil,hints:nil){
+                let delay=r.dt*Double(r.frames.last?.steps ?? 1)/60.0
+                CGImageDestinationAddImage(movie,frame,[kCGImagePropertyGIFDictionary:[kCGImagePropertyGIFDelayTime:delay]] as CFDictionary)
+            }
+            if i==25,let tiff=snapshot.tiffRepresentation,let rep=NSBitmapImageRep(data:tiff),
+               let png=rep.representation(using:.png,properties:[:]){try png.write(to:image,options:.atomic)}
+        }
+    }
+    if let movie,!CGImageDestinationFinalize(movie){throw CocoaError(.fileWriteUnknown)}
+    guard FileManager.default.fileExists(atPath:image.path) else{throw CocoaError(.fileWriteUnknown)}
+    let summary:[String:Any]=["renderedFrames":elapsed.count,"offscreenWidth":800,"offscreenHeight":450,
+        "p95ViewerFrameMs":elapsed.sorted()[Int(ceil(0.95*Double(elapsed.count)))-1]]
+    print(String(decoding:try JSONSerialization.data(withJSONObject:summary),as:UTF8.self))
+}

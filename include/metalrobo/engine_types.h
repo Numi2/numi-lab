@@ -184,7 +184,8 @@ enum MRStepStatusCode : mr_u32 {
     MR_STEP_DID_NOT_CONVERGE = 11u,
     MR_STEP_UNSUPPORTED = 12u,
     MR_STEP_CCD_CAPACITY_OVERFLOW = 13u,
-    MR_STEP_STATUS_COUNT = 14u,
+    MR_STEP_DEVICE_MECHANICS_REJECTED = 14u,
+    MR_STEP_STATUS_COUNT = 15u,
 };
 
 enum MRConstraintFlags : mr_u32 {

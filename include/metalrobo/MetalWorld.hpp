@@ -394,6 +394,7 @@ struct MetalWorldDeviceMechanicsPass {
     void* metalLibrary = nullptr;
     void* q = nullptr;
     void* v = nullptr;
+    void* bodyPoses = nullptr; // FK evaluated at q when candidate validation is requested
     void* actionHistory = nullptr;
     void* resetMasks = nullptr;
     void* bodyWrenches = nullptr;
@@ -423,6 +424,8 @@ struct MetalWorldDeviceMechanicsProgram {
     MetalWorldDeviceMechanicsEncode prepare = nullptr;
     MetalWorldDeviceMechanicsEncode commit = nullptr;
     std::uint64_t fingerprint = 0u;
+    // Optional. Runs on the coupled rigid candidate before q, v, contacts or scene state publish.
+    MetalWorldDeviceMechanicsEncode validateCandidate = nullptr;
 
     [[nodiscard]] bool valid() const noexcept {
         return context != nullptr && prepare != nullptr && commit != nullptr &&
@@ -430,7 +433,7 @@ struct MetalWorldDeviceMechanicsProgram {
     }
 
     [[nodiscard]] bool configured() const noexcept {
-        return context != nullptr || prepare != nullptr || commit != nullptr ||
+        return context != nullptr || prepare != nullptr || commit != nullptr || validateCandidate != nullptr ||
             fingerprint != 0u;
     }
 };

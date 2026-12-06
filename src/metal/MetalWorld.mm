@@ -1,3 +1,4 @@
+#include <functional>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <TargetConditionals.h>
@@ -10149,7 +10150,7 @@ bool encodeMulticopterActuation(
 
 bool encodeDeviceMechanics(
     const MetalWorldDeviceMechanicsProgram& program,
-    const bool commit,
+    const MetalWorldDeviceMechanicsEncode callback,
     detail::MetalWorldContextState& context,
     id<MTLCommandBuffer> commandBuffer,
     const CompiledWorld& world,
@@ -10162,8 +10163,13 @@ bool encodeDeviceMechanics(
     const std::uint64_t seed,
     const std::size_t environmentCount
 ) {
-    if (!program.valid()) {
+    if (!program.valid() || !callback) {
         return true;
+    }
+    if (program.validateCandidate && callback != program.commit &&
+        !encodeArticulatedOperator(context, commandBuffer, kOperatorKinematicsDispatch, qState,
+            kPointQueries, kBodyPoses, environmentCount, @"Mechanics finger kinematics", false)) {
+        return false;
     }
     const TaskProgramLayout& layout = task.layout();
     const MetalWorldDeviceMechanicsPass mechanicsPass{
@@ -10171,6 +10177,7 @@ bool encodeDeviceMechanics(
         .metalLibrary = (__bridge void*)context.library,
         .q = (__bridge void*)context.buffers[qState],
         .v = (__bridge void*)context.buffers[vState],
+        .bodyPoses = program.validateCandidate ? (__bridge void*)context.buffers[kBodyPoses] : nullptr,
         .actionHistory = (__bridge void*)context.buffers[kTaskActionHistory],
         .resetMasks = (__bridge void*)context.buffers[kResetMasks],
         .bodyWrenches = (__bridge void*)context.buffers[kBodyWrenchPlaceholder],
@@ -10189,8 +10196,6 @@ bool encodeDeviceMechanics(
         .timestepSeconds = timestepSeconds,
         .windVelocity = windVelocity,
     };
-    const MetalWorldDeviceMechanicsEncode callback =
-        commit ? program.commit : program.prepare;
     return callback(program.context, mechanicsPass);
 }
 
@@ -12147,7 +12152,8 @@ bool encodeHybridContactSubstep(
     const std::size_t islandWorkCount,
     const std::size_t tileWorkCount,
     const std::size_t colliderThreadCount,
-    const std::size_t pairFlagThreadCount
+    const std::size_t pairFlagThreadCount,
+    const std::function<bool()>& validateMechanics
 ) {
     MRMetalWorldPassGPU solverPass = pass;
     solverPass.reserved0 = finalPhysicsSubstep ? 1u : 0u;
@@ -12878,6 +12884,7 @@ bool encodeHybridContactSubstep(
             1u,
             environmentCount
         ) ||
+        (validateMechanics && !validateMechanics()) ||
         !encodeCommit(
             context,
             commandBuffer,
@@ -13207,7 +13214,8 @@ bool encodeContactSubstep(
     const std::size_t islandWorkCount,
     const std::size_t tileWorkCount,
     const std::size_t colliderThreadCount,
-    const std::size_t pairFlagThreadCount
+    const std::size_t pairFlagThreadCount,
+    const std::function<bool()>& validateMechanics
 ) {
     MRMetalWorldPassGPU solverPass = pass;
     solverPass.reserved0 = finalPhysicsSubstep ? 1u : 0u;
@@ -13707,6 +13715,7 @@ bool encodeContactSubstep(
             1u,
             environmentCount
         ) ||
+        (validateMechanics && !validateMechanics()) ||
         !encodeCommit(
             context,
             commandBuffer,
@@ -14274,6 +14283,8 @@ MetalWorldDiagnostics validateAndPublish(
                 if (status.successfulSubsteps >=
                         dispatch.physicsSubsteps ||
                     (status.abaCode == MR_ABA_SUCCESS &&
+                     !(status.code == MR_STEP_DEVICE_MECHANICS_REJECTED &&
+                       status.successfulSubsteps == status.failingSubstep) &&
                      (contactStatus == nullptr ||
                       contactStatus->code == MR_STEP_SUCCESS)) ||
                     status.failingSubstep >=
@@ -17724,7 +17735,7 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                         ) &&
                         encodeDeviceMechanics(
                             config.deviceMechanicsProgram,
-                            false,
+                            config.deviceMechanicsProgram.prepare,
                             *selectedState,
                             commandBuffer,
                             world,
@@ -17768,6 +17779,16 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                                 batch.environmentCount
                             )
                         );
+                    std::function<bool()> validateMechanics;
+                    if (config.deviceMechanicsProgram.validateCandidate) {
+                        validateMechanics = [&] {
+                            return encodeDeviceMechanics(config.deviceMechanicsProgram,
+                                config.deviceMechanicsProgram.validateCandidate, *selectedState, commandBuffer,
+                                world, config.taskProgram, pass, kCandidateQ, kCandidateV,
+                                config.timestepSeconds / static_cast<float>(config.physicsSubsteps),
+                                config.deviceMechanicsWindVelocity, config.taskSeed, batch.environmentCount);
+                        };
+                    }
                     const bool encodedPublication =
                         encodedRod &&
                         (
@@ -17828,7 +17849,7 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                                       kPairOverlapFlags
                                   ].logicalElements,
                                   1u
-                              )
+                              ), validateMechanics
                           )
                         : contactMode
                         ? encodeContactSubstep(
@@ -17891,16 +17912,16 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                                       kPairOverlapFlags
                                   ].logicalElements,
                                   1u
-                              )
+                              ), validateMechanics
                           )
-                        : encodeCommit(
+                        : ((!validateMechanics || validateMechanics()) && encodeCommit(
                               *selectedState,
                               commandBuffer,
                               pass,
                               destinationQ,
                               destinationV,
                               batch.environmentCount
-                          )
+                          ))
                         );
                     const bool encodedRodPublication =
                         encodedPublication &&
@@ -17933,7 +17954,7 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                         ) &&
                         encodeDeviceMechanics(
                             config.deviceMechanicsProgram,
-                            true,
+                            config.deviceMechanicsProgram.commit,
                             *selectedState,
                             commandBuffer,
                             world,

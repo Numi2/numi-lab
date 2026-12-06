@@ -29,6 +29,12 @@ typedef struct MRWorldAppearanceInstanceGPU
 typedef struct MRWorldScenarioHeaderGPU MRWorldScenarioHeaderGPU;
 typedef struct MRWorldScenarioValueGPU MRWorldScenarioValueGPU;
 
+// Primitive data is borrowed for the duration of the callback. Vertices are packed
+// xyz followed by a unit normal. Transform is translation xyz, scale, quaternion xyzw.
+typedef void (*MRVisualMeshVisitorC)(void* context,uint32_t body,const float* transform,
+    const float* rgba,const float* vertices,uint32_t vertex_count,const uint32_t* indices,uint32_t index_count);
+MR_API int mr_visit_visual_mesh(const char* path,void* context,MRVisualMeshVisitorC visitor);
+
 typedef enum MRLocomotionSurfaceC {
     MR_LOCOMOTION_SURFACE_GROUND = 0,
     MR_LOCOMOTION_SURFACE_TERRAIN = 1,

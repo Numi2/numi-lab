@@ -287,3 +287,7 @@ redistributed with MetalRobo. The license terms are available at
 ## Mac starter experiments
 
 The installed Panda tabletop project contains the pinned MuJoCo Menagerie Panda model and its original Apache License 2.0. The mounted Panda torque sample uses Yang and Ko’s Robot Arm PayLoad Inertia Prediction Data, version 1, with recorded motion reduced to the study time base. The CC BY 4.0 attribution, original recording name, source URLs and modifications accompany the app in `Contents/Resources/Examples/Panda-data-notice.txt`. [Dataset](https://data.mendeley.com/datasets/df4kfzrbrg/1)
+
+## Neural Deformable Optimizer
+
+The optional towel experiment uses the NeDO authors’ pretrained checkpoint, converted to a packed FP32 representation. The upstream Apache License 2.0 accompanies the weights in `Contents/Resources/NeuralCloth/NeDO-LICENSE.txt`. The native cloth energies, contact solver, and Panda workcell are Numi implementations. [NeDO source and license](https://github.com/zhojyu/nedo/tree/d8584335350e9171096d852378e55f47f60b82b8)

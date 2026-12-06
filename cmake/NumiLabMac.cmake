@@ -5,38 +5,27 @@ configure_file(packaging/macos/Info.plist.in "${numi_mac_resources}/Info.plist" 
 
 option(NUMI_MAC_AOT_PIPELINES "Include precompiled Metal pipelines in Numi Lab.app" ON)
 set(NUMI_MAC_G18G_ARCHIVE_DIR "" CACHE PATH "Directory containing a captured G18G archive and inputs.sha256")
-if(NUMI_MAC_AOT_PIPELINES)
-    set(numi_mac_world_source "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/MetalWorld.mm")
-    set(numi_mac_pipeline_script "${METALROBO_SHADER_DIR}/NumiLab.mtlp-json")
-
-    set(numi_mac_pipeline_script_generator
-        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/NumiLabMacPipelineScript.cmake")
-    add_custom_command(
-        OUTPUT "${numi_mac_pipeline_script}"
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "${METALROBO_SHADER_DIR}"
-        COMMAND "${CMAKE_COMMAND}" "-DMETAL_WORLD_SOURCE=${numi_mac_world_source}"
-                "-DPIPELINE_SCRIPT=${numi_mac_pipeline_script}"
-                -P "${numi_mac_pipeline_script_generator}"
-        DEPENDS "${numi_mac_world_source}" "${numi_mac_pipeline_script_generator}"
-        VERBATIM
-    )
-    add_executable(metalrobo_numi_mac_bake_pipelines EXCLUDE_FROM_ALL tools/bake_macos_pipelines.mm)
-    target_compile_options(metalrobo_numi_mac_bake_pipelines PRIVATE -fobjc-arc)
-    target_link_libraries(metalrobo_numi_mac_bake_pipelines PRIVATE "-framework Foundation" "-framework Metal")
-    set(numi_mac_examples "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/examples")
+set(numi_mac_examples "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/examples")
 set(numi_panda_cache "${numi_mac_resources}/Examples/Panda")
 set(numi_panda_project "${numi_mac_resources}/Panda Tabletop.numiproject")
 set(NUMI_MAC_PANDA_SOURCE "" CACHE PATH "Optional local copy of the pinned Menagerie Panda source")
+option(NUMI_MAC_EXPERIMENTAL_CLOTH "Include the experimental cloth workbench in the Mac app" OFF)
+set(numi_panda_outputs "${numi_panda_project}/project.json")
+set(numi_panda_workcell_args)
+if(NUMI_MAC_EXPERIMENTAL_CLOTH)
+    list(APPEND numi_panda_outputs "${numi_panda_project}/towel.worldpack")
+    list(APPEND numi_panda_workcell_args --towel-workcell)
+endif()
 set(numi_panda_source_args)
 if(NUMI_MAC_PANDA_SOURCE)
     list(APPEND numi_panda_source_args --source "${NUMI_MAC_PANDA_SOURCE}")
 endif()
 add_custom_command(
-    OUTPUT "${numi_panda_project}/project.json"
+    OUTPUT ${numi_panda_outputs}
     COMMAND /usr/bin/python3 "${numi_mac_examples}/fetch_panda.py" "${numi_panda_cache}" ${numi_panda_source_args}
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "${numi_panda_project}"
     COMMAND $<TARGET_FILE:metalrobo_numi_window_catalog_compile>
-            --mjcf "${numi_panda_cache}/scene.xml" --output "${numi_panda_project}"
+            ${numi_panda_workcell_args} --mjcf "${numi_panda_cache}/scene.xml" --output "${numi_panda_project}"
             --project-id "starter-panda-tabletop-${NUMI_MAC_BUILD_NUMBER}" --metallib "${METALROBO_METALLIB}"
     DEPENDS metalrobo_numi_window_catalog_compile "${METALROBO_METALLIB}"
             "${numi_mac_examples}/fetch_panda.py" "${numi_mac_examples}/panda.sha256"
@@ -60,6 +49,24 @@ endforeach()
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/examples/mechanisms/force_profiles/aurova-closure"
         DESTINATION "${numi_grip_resources}/force_profiles" COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
 
+if(NUMI_MAC_AOT_PIPELINES)
+    set(numi_mac_world_source "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/MetalWorld.mm")
+    set(numi_mac_pipeline_script "${METALROBO_SHADER_DIR}/NumiLab.mtlp-json")
+
+    set(numi_mac_pipeline_script_generator
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/NumiLabMacPipelineScript.cmake")
+    add_custom_command(
+        OUTPUT "${numi_mac_pipeline_script}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${METALROBO_SHADER_DIR}"
+        COMMAND "${CMAKE_COMMAND}" "-DMETAL_WORLD_SOURCE=${numi_mac_world_source}"
+                "-DPIPELINE_SCRIPT=${numi_mac_pipeline_script}"
+                -P "${numi_mac_pipeline_script_generator}"
+        DEPENDS "${numi_mac_world_source}" "${numi_mac_pipeline_script_generator}"
+        VERBATIM
+    )
+    add_executable(metalrobo_numi_mac_bake_pipelines EXCLUDE_FROM_ALL tools/bake_macos_pipelines.mm)
+    target_compile_options(metalrobo_numi_mac_bake_pipelines PRIVATE -fobjc-arc)
+    target_link_libraries(metalrobo_numi_mac_bake_pipelines PRIVATE "-framework Foundation" "-framework Metal")
 add_custom_target(numi_lab_macos_pipeline_inputs DEPENDS
         metalrobo_numi_mac_bake_pipelines "${METALROBO_METALLIB}" "${numi_mac_pipeline_script}")
 
@@ -143,7 +150,7 @@ add_custom_command(
 )
 
 add_custom_target(numi_lab_macos DEPENDS
-    "${numi_panda_project}/project.json"
+    ${numi_panda_outputs}
     metalrobo_task_rollout
     "${METALROBO_RESIDENT_METALLIB}"
     ${numi_mac_optional_pipeline}
@@ -181,3 +188,5 @@ install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/assets/window/bench-pendulum-referenc
 install(DIRECTORY "${numi_mac_scene}"
     DESTINATION "${numi_mac_contents}/Resources"
     COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
+
+include(cmake/NumiMacCloth.cmake)

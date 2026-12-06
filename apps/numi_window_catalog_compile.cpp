@@ -57,13 +57,15 @@ struct Arguments {
     std::optional<float> pandaCubeFriction;
     std::uint32_t studyControlSteps = 0;
     bool starter = false;
+    bool towelWorkcell = false;
 };
 
 Arguments arguments(const int argc, const char* const* argv) {
     Arguments result;
     for (int index = 1; index < argc; ++index) {
         const std::string_view option{argv[index]};
-        if (option == "--starter") {
+        if (option == "--towel-workcell") { result.towelWorkcell = true; }
+        else if (option == "--starter") {
             result.starter = true;
         } else if (option == "--workspace" || option == "--output" ||
                    option == "--panda-model" || option == "--metallib" ||
@@ -1878,6 +1880,21 @@ void writePandaTabletop(const Arguments& options) {
     requirePandaPack(metalrobo::compileWorldPack(family, worldPack));
     requirePandaPack(metalrobo::writeWorldPack(worldPack, output / "tabletop.worldpack"));
 
+    if (options.towelWorkcell) {
+        auto stagedMechanics=mechanics;
+        stagedMechanics.defaultQ={0,.4664f,0,-2.3697f,0,2.8233f,.7853982f,.0195f,.0195f};
+        auto stagedEpisode=episode;
+        for(auto& asset:stagedEpisode.assets)
+            if(asset.id=="pick_object")asset.initialPose.position={1.0f,-.45f,.025f,0};
+        stagedEpisode.id="panda_towel_workcell";
+        metalrobo::WorldTemplate stagedWorld;
+        requirePandaPack(metalrobo::compileEpisodeTwin(stagedEpisode, stagedMechanics, stagedWorld));
+        metalrobo::WorldFamily stagedFamily;
+        requirePandaPack(metalrobo::compileWorldFamily(stagedWorld, program, stagedFamily));
+        metalrobo::MRWorldPack stagedPack;
+        requirePandaPack(metalrobo::compileWorldPack(stagedFamily, stagedPack));
+        requirePandaPack(metalrobo::writeWorldPack(stagedPack, output/"towel.worldpack"));
+    }
     metalrobo::TaskObservationProgram observations;
     metalrobo::TaskResetProgram reset;
     auto task = metalrobo::makeFrankaPickPlaceTaskPack(observations, reset);

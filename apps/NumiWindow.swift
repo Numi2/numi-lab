@@ -1129,6 +1129,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     private var networks:[NumiNetworkWindow] { Array(recoveredNetworks.values)+[networkWindow].compactMap { $0 } }
     private var activeNetwork:NumiNetworkWindow? { networks.first(where:{ $0.isKey }) }
     private var activeStudy:NumiStudyWindow? { studies.values.first(where:{ $0.isKey }) }
+    private var clothWindow: NumiClothWindow?
     private var startWindow: NumiStartWindow?
     private var checkedWelcome = false
     private var openedDocument = false
@@ -1783,8 +1784,17 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             }, heater: { [weak self] in
                 do { self?.presentStudy(try DesignStudy.make(.example(.electrothermal))) }
                 catch { self?.showFailure(error.localizedDescription) }
-            }, fit: { [weak self] in self?.fitThermalCSV() }, resume: resume)
+            }, fit: { [weak self] in self?.fitThermalCSV() }, cloth: clothAction(), resume: resume)
         startWindow?.present()
+    }
+
+    private func clothAction() -> (() -> Void)? {
+        guard let root = numiWindowAppResources(), FileManager.default.isExecutableFile(
+            atPath: root.deletingLastPathComponent().appendingPathComponent("Helpers/numi-panda-cloth").path) else {return nil}
+        return { [weak self] in guard let self else {return}
+            if self.clothWindow == nil {self.clothWindow = NumiClothWindow(resources:root)}
+            self.clothWindow?.present()
+        }
     }
 
     @objc private func fitThermalCSV() {

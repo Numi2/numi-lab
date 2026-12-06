@@ -1,0 +1,169 @@
+static NSDictionary *readRecording(const fs::path &p) {
+    if (fs::file_size(p) > 256u * 1024u * 1024u)
+        throw std::runtime_error("Recording exceeds the supported size");
+    auto data = [NSData dataWithContentsOfFile:@(p.c_str())];
+    NSError *error = nil;
+    id object = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&error] : nil;
+    if (![object isKindOfClass:NSDictionary.class] || ![object[@"format"] isEqual:@"numi.cloth.v1"])
+        throw std::runtime_error("Invalid cloth recording");
+    return object;
+}
+static int replayPanda(char **argv) {
+    fs::path root = argv[1], project = argv[2], input = argv[4], output = argv[5];
+    if (fs::exists(output) && fs::equivalent(input, output))
+        throw std::runtime_error("Choose a separate replay destination");
+    auto d = readRecording(input);
+    NSArray *frames = d[@"frames"];
+    unsigned sub = [d[@"controlSubsteps"] unsignedIntValue];
+    NSString *key = d[@"scene"];
+    if (![key isKindOfClass:NSString.class] || ![key hasPrefix:@"panda-"] ||
+        [d[@"schemaRevision"] intValue] != 3 || ![frames isKindOfClass:NSArray.class] || frames.count < 2 ||
+        sub < 1 || sub > 32 || (frames.count - 1) % sub || frames.count > 57601)
+        throw std::runtime_error("Recording has incomplete Panda control ticks");
+    auto world = digestFile(project / "towel.worldpack"),
+         shader = digestFile(root / "NeuralCloth/NumiNeuralCloth.metallib");
+    auto rig = rigIdentity(root, project);
+    if (![d[@"rigAssetsSHA256"] isEqual:@(rig.c_str())] || ![d[@"solverCodeSHA256"] isEqual:@NUMI_CLOTH_CODE_ID] ||
+        ![d[@"worldSHA256"] isEqual:@(world.c_str())] || ![d[@"shaderSHA256"] isEqual:@(shader.c_str())] ||
+        ![d[@"optimizerWeightsSHA256"]
+            isEqual:@"80f49305b15da996d877e91044f1c01e92ffbd6b28ee97b0fa3d757a4d63e582"])
+        throw std::runtime_error("Replaying this file requires its recorded world, shader and checkpoint");
+    auto scalar = [&](NSString *name, double low, double high, bool whole = false) {
+        id v = d[name];
+        if (![v isKindOfClass:NSNumber.class])
+            throw std::runtime_error("Missing recorded solver setting");
+        double value = [v doubleValue];
+        if (!std::isfinite(value) || value < low || value > high || (whole && std::floor(value) != value))
+            throw std::runtime_error("Invalid recorded solver setting");
+    };
+    scalar(@"repairSweeps", 1, 128, true);
+    scalar(@"learnedIterations", 1, 8, true);
+    scalar(@"iterations", 1, 128, true);
+    scalar(@"shear", .001, 350);
+    scalar(@"friction", 0, 10);
+    scalar(@"newton", 0, 1, true);
+    scalar(@"dt", .0001, .020001);
+    if (std::abs([d[@"dt"] doubleValue] - .02 / sub) > 1.e-8)
+        throw std::runtime_error("Unexpected recorded time step");
+    auto vectors = [](id obj, unsigned width, unsigned count) {
+        if (![obj isKindOfClass:NSArray.class] || [obj count] != count)
+            return false;
+        for (id row in obj) {
+            if (![row isKindOfClass:NSArray.class] || [row count] != width)
+                return false;
+            for (id v in row)
+                if (![v isKindOfClass:NSNumber.class] || !std::isfinite([v doubleValue]))
+                    return false;
+        }
+        return true;
+    };
+    if (![frames[0] isKindOfClass:NSDictionary.class] || ![frames[0][@"positions"] isKindOfClass:NSArray.class])
+        throw std::runtime_error("Invalid recorded initial state");
+    unsigned n = unsigned([frames[0][@"positions"] count]), side = unsigned(std::sqrt(n));
+    if (side * side != n || side < 3 || side > 48 || !vectors(frames[0][@"positions"], 3, n))
+        throw std::runtime_error("Invalid recorded mesh");
+    fs::path tmp = fs::path(NSTemporaryDirectory().fileSystemRepresentation) / NSUUID.UUID.UUIDString.UTF8String;
+    fs::create_directory(tmp);
+    struct Remove {
+        fs::path p;
+        ~Remove() {
+            std::error_code e;
+            fs::remove(p / "actions.f32", e);
+            fs::remove(p, e);
+        }
+    } cleanup{tmp};
+    auto actions = tmp / "actions.f32";
+    std::ofstream stream(actions, std::ios::binary);
+    for (NSUInteger k = 1; k < frames.count; ++k) {
+        if (![frames[k] isKindOfClass:NSDictionary.class])
+            throw std::runtime_error("Invalid recording frame");
+        NSDictionary *f = frames[k];
+        NSArray *u = f[@"action"];
+        if (![u isKindOfClass:NSArray.class] || u.count != 9 || [f[@"steps"] unsignedIntegerValue] != k ||
+            !vectors(f[@"positions"], 3, n) || !vectors(f[@"pads"], 7, 2) || [f[@"status"] unsignedIntValue] != 0)
+            throw std::runtime_error("Incomplete accepted substep");
+        if ((k - 1) % sub) {
+            if (![u isEqual:frames[k - 1][@"action"]])
+                throw std::runtime_error("Control changed within a tick");
+            continue;
+        }
+        for (id v in u) {
+            if (![v isKindOfClass:NSNumber.class] || !std::isfinite([v floatValue]) ||
+                std::abs([v floatValue]) > 1)
+                throw std::runtime_error("Invalid joint command");
+            float a = [v floatValue];
+            stream.write((const char *)&a, 4);
+        }
+    }
+    stream.close();
+    if (!stream)
+        throw std::runtime_error("Could not stage recorded commands");
+    setenv("NUMI_TOWEL_SUBSTEPS", std::to_string(sub).c_str(), 1);
+    setenv("NUMI_TOWEL_REPAIR_SWEEPS", [d[@"repairSweeps"] stringValue].UTF8String, 1);
+    setenv("NUMI_TOWEL_NEWTON", [d[@"newton"] boolValue] ? "1" : "0", 1);
+    setenv("NUMI_TOWEL_LEARNED_ITERATIONS", [d[@"learnedIterations"] stringValue].UTF8String, 1);
+    NSString *solver = d[@"solver"];
+    if (![solver isEqual:@"neural"] && ![solver isEqual:@"lbfgs"] && ![solver isEqual:@"vbd"])
+        throw std::runtime_error("Unknown recorded solver");
+    setenv("NUMI_TOWEL_MODE", solver.UTF8String, 1);
+    std::vector<std::string> args = {argv[0],
+                                     root.string(),
+                                     project.string(),
+                                     [key substringFromIndex:6].UTF8String,
+                                     std::to_string((frames.count - 1) / sub),
+                                     output.string(),
+                                     std::to_string(side),
+                                     [d[@"iterations"] stringValue].UTF8String,
+                                     std::to_string([d[@"shear"] doubleValue] / 35.),
+                                     [d[@"friction"] stringValue].UTF8String,
+                                     actions.string(),
+                                     solver.UTF8String};
+    std::vector<char *> av;
+    for (auto &s : args)
+        av.push_back(s.data());
+    if (simulate(int(av.size()), av.data()))
+        throw std::runtime_error("Replay failed to complete the recorded controls");
+    NSArray *other = readRecording(output)[@"frames"];
+    if (other.count != frames.count)
+        throw std::runtime_error("Replay duration changed");
+    double worst = 0, total = 0, aImpulse[2] = {}, bImpulse[2] = {}, dt = [d[@"dt"] doubleValue];
+    for (NSUInteger k = 0; k < frames.count; ++k) {
+        NSArray *a = frames[k][@"positions"], *b = other[k][@"positions"];
+        if (a.count != n || b.count != n)
+            throw std::runtime_error("Replay mesh changed");
+        double sq = 0;
+        for (unsigned i = 0; i < n; ++i) {
+            NSArray *u = a[i], *v = b[i];
+            if (u.count != 3 || v.count != 3)
+                throw std::runtime_error("Invalid vertex");
+            for (unsigned j = 0; j < 3; ++j) {
+                double delta = [u[j] doubleValue] - [v[j] doubleValue];
+                sq += delta * delta;
+            }
+        }
+        worst = std::max(worst, std::sqrt(sq / n));
+        total += sq;
+        if (!k)
+            continue;
+        for (unsigned j = 0; j < 2; ++j) {
+            NSArray *u = frames[k][@"pads"][j], *v = other[k][@"pads"][j];
+            if (u.count != 7 || v.count != 7)
+                throw std::runtime_error("Invalid pad wrench");
+            auto mag = [](NSArray *p) {
+                return std::hypot([p[4] doubleValue], [p[5] doubleValue], [p[6] doubleValue]);
+            };
+            aImpulse[j] += dt * mag(u);
+            bImpulse[j] += dt * mag(v);
+        }
+    }
+    double force = 0;
+    for (unsigned j = 0; j < 2; ++j) {
+        double load = std::max(aImpulse[j], bImpulse[j]);
+        if (load > 1.e-7)
+            force = std::max(force, std::abs(aImpulse[j] - bImpulse[j]) / load);
+    }
+    std::cout << "{\"replay\":true,\"substeps\":" << frames.count - 1
+              << ",\"positionRmsM\":" << std::sqrt(total / (n * frames.count)) << ",\"worstFrameRmsM\":" << worst
+              << ",\"impulseRelativeDifference\":" << force << "}\n";
+    return worst <= .0005 && force <= .02 ? 0 : 1;
+}
