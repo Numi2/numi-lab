@@ -103,7 +103,7 @@ static int replayPanda(char **argv) {
     setenv("NUMI_TOWEL_NEWTON", [d[@"newton"] boolValue] ? "1" : "0", 1);
     setenv("NUMI_TOWEL_LEARNED_ITERATIONS", [d[@"learnedIterations"] stringValue].UTF8String, 1);
     NSString *solver = d[@"solver"];
-    if (![solver isEqual:@"neural"] && ![solver isEqual:@"lbfgs"] && ![solver isEqual:@"vbd"])
+    if (![solver isEqual:@"neural"] && ![solver isEqual:@"lbfgs"] && ![solver isEqual:@"vbd"] && ![solver isEqual:@"tangent"])
         throw std::runtime_error("Unknown recorded solver");
     setenv("NUMI_TOWEL_MODE", solver.UTF8String, 1);
     std::vector<std::string> args = {argv[0],

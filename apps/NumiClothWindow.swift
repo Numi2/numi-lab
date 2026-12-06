@@ -295,10 +295,87 @@ private struct TowelView: NSViewRepresentable {
         m.marker.position=point(f.positions[f.worstNode])
     }
 }
+private struct TerryCompressionView: View {
+    struct Reading: Sendable {
+        let thicknessMM: Double
+        let appliedN: Double
+        let predictedN: Double
+    }
+    struct LoadReport: Decodable { let loadsN: [Double] }
+    let resources: URL
+    @Environment(\.dismiss) private var dismiss
+    @State private var rows: [Reading] = []
+    @State private var error: String?
+
+    nonisolated static func compare(_ resources: URL) throws -> [Reading] {
+        let folder = resources.appendingPathComponent("NeuralCloth")
+        let table = try String(contentsOf: folder.appendingPathComponent("terry-6883-check.tsv"), encoding: .utf8)
+        let samples = try table.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("#") }.map { line in
+            let values = line.split(whereSeparator: \.isWhitespace).compactMap { Double($0) }
+            guard values.count == 2, values.allSatisfy({ $0.isFinite && $0 > 0 }) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return (values[0] * 0.0254, values[1] * 6894.757293168)
+        }
+        let tool = Process(), output = Pipe()
+        tool.executableURL = resources.deletingLastPathComponent().appendingPathComponent("Helpers/numi-cloth")
+        tool.arguments = ["--platen", folder.appendingPathComponent("NumiNeuralCloth.metallib").path,
+                          folder.appendingPathComponent("terry-6883.tsv").path, "0.0254"] + samples.map { String($0.0) }
+        tool.standardOutput = output
+        try tool.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        tool.waitUntilExit()
+        guard tool.terminationStatus == 0 else { throw CocoaError(.executableRuntimeMismatch) }
+        let loads = try JSONDecoder().decode(LoadReport.self, from: data).loadsN
+        guard loads.count == samples.count, !loads.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        let area = Double.pi * pow(0.0254 / 2, 2)
+        return zip(samples, loads).map { sample, load in
+            Reading(thicknessMM: sample.0 * 1000, appliedN: sample.1 * area, predictedN: load)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Terry-cloth compression").font(.title2)
+            Text("A 25.4 mm platen compressed unsheared terry cloth. The model predicts the applied load from the thickness measured after five seconds. These five readings were held out of calibration.")
+                .fixedSize(horizontal: false, vertical: true)
+            if let error { Text(error) }
+            else if rows.isEmpty { ProgressView("Computing loads…") }
+            else {
+                Grid(alignment: .trailing, horizontalSpacing: 20, verticalSpacing: 6) {
+                    GridRow { Text("Thickness"); Text("Applied"); Text("Simulated"); Text("Error") }.bold()
+                    ForEach(rows.indices, id: \.self) { i in
+                        let r = rows[i]
+                        GridRow {
+                            Text(String(format: "%.3f mm", r.thicknessMM))
+                            Text(String(format: "%.3f N", r.appliedN))
+                            Text(String(format: "%.3f N", r.predictedN))
+                            Text(String(format: "%+.2f%%", 100 * (r.predictedN / r.appliedN - 1)))
+                        }
+                    }
+                }.monospacedDigit()
+            }
+            HStack {
+                Link("Georgia Tech measurements · Table B13", destination: URL(string: "https://repository.gatech.edu/server/api/core/bitstreams/26c3d6cf-6b3d-4cef-bc6b-7387854b8bc6/content")!)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(22).frame(width: 520)
+        .task {
+            let location = resources
+            do { rows = try await Task.detached { try Self.compare(location) }.value }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+
 private struct ClothPanel:View{
+    @State private var showCompression = false
     @ObservedObject var s:ClothSession
     var body:some View { VStack(alignment:.leading,spacing:12) {
         HStack { Picker("Scene",selection:$s.mode){ForEach(s.modes,id:\.self){Text($0)}};Spacer()
+            Button("Measured forces…"){showCompression=true}.disabled(s.running)
             Button("Open recording…"){s.open()}.disabled(s.running);Button("Save…"){s.save()}.disabled(s.recording==nil) }
         HStack { Text("Towel stiffness");Slider(value:$s.stiffness,in:0.25...3,step:0.05);Text(String(format:"%.2f×",s.stiffness)).monospacedDigit()
             if s.mode != "Pinned towel" && s.mode != "Two-layer drape"{ Text("Finger friction");Slider(value:$s.friction,in:0...1.2,step:0.05);Text(String(format:"%.2f",s.friction)).monospacedDigit() }
@@ -317,7 +394,8 @@ private struct ClothPanel:View{
                     Text("Finger load  "+loads.map {String(format:"%.3f N",$0)}.joined(separator:" / "))} }
         }
         Text(s.message).font(.callout).foregroundColor(.secondary).textSelection(.enabled)
-    }.padding(16).frame(minWidth:760,minHeight:520) }
+    }.padding(16).frame(minWidth:760,minHeight:520)
+        .sheet(isPresented:$showCompression){TerryCompressionView(resources:s.resources)} }
 }
 @MainActor final class NumiClothWindow:NSObject,NSWindowDelegate {
     let window:NSWindow,session:ClothSession
@@ -356,7 +434,13 @@ func checkTowelViewer(_ input:URL,_ image:URL,_ animation:URL?=nil) throws {
     }
     if let movie,!CGImageDestinationFinalize(movie){throw CocoaError(.fileWriteUnknown)}
     guard FileManager.default.fileExists(atPath:image.path) else{throw CocoaError(.fileWriteUnknown)}
-    let summary:[String:Any]=["renderedFrames":elapsed.count,"offscreenWidth":800,"offscreenHeight":450,
+    var summary:[String:Any]=["renderedFrames":elapsed.count,"offscreenWidth":800,"offscreenHeight":450,
         "p95ViewerFrameMs":elapsed.sorted()[Int(ceil(0.95*Double(elapsed.count)))-1]]
+    if let resources = Bundle.main.resourceURL,
+       FileManager.default.fileExists(atPath: resources.appendingPathComponent("NeuralCloth/terry-6883.tsv").path) {
+        let readings = try TerryCompressionView.compare(resources)
+        summary["measuredPlatenLoads"] = readings.count
+        summary["worstPlatenRelativeError"] = readings.map { abs($0.predictedN / $0.appliedN - 1) }.max() ?? 0
+    }
     print(String(decoding:try JSONSerialization.data(withJSONObject:summary),as:UTF8.self))
 }

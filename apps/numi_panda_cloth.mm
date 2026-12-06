@@ -162,7 +162,7 @@ static int simulate(int argc, char **argv) {
             if (argc < 6 || argc > 12)
                 throw std::runtime_error(
                     "usage: numi-panda-cloth resources Panda.numiproject fold|open|low-friction|rollback ticks "
-                    "recording.json [side [iterations [stiffness [friction [actions.f32 [lbfgs]]]]]]");
+                    "recording.json [side [iterations [stiffness [friction [actions.f32 [tangent|neural|lbfgs|vbd]]]]]]");
             fs::path root = argv[1], proj = argv[2];
             std::string scene = argv[3];
             if (scene != "fold" && scene != "open" && scene != "low-friction" && scene != "rollback")
@@ -214,9 +214,11 @@ static int simulate(int argc, char **argv) {
             if (const char *v = std::getenv("NUMI_TOWEL_LEARNED_ITERATIONS"))
                 cloth.learnedIterations = integer(v, 8);
             const char *modeEnv = std::getenv("NUMI_TOWEL_MODE");
-            std::string mode = argc > 11 ? argv[11] : (modeEnv ? modeEnv : "neural");
-            if (mode != "neural" && mode != "lbfgs" && mode != "vbd")
+            std::string mode = argc > 11 ? argv[11] : (modeEnv ? modeEnv : "tangent");
+            if (mode != "neural" && mode != "lbfgs" && mode != "vbd" && mode != "tangent")
                 throw std::runtime_error("Unknown cloth optimizer");
+            cloth.assembled = mode != "vbd";
+            cloth.newtonFirst = mode == "tangent";
             cloth.vertexOnly = mode == "vbd";
             if (const char *value = std::getenv("NUMI_TOWEL_REPAIR_SWEEPS"))
                 cloth.repairSweeps = integer(value, 128);
@@ -309,12 +311,13 @@ static int simulate(int argc, char **argv) {
                             cloth.newtonEnabled, cloth.learnedIterations, rigIdentity(root, proj));
             Buffer initialX=gpu.allocate(cloth.positions.length,mesh.rest.data());
             Buffer initialReceipt=gpu.allocate(cloth.receipt.length),initialReactions=gpu.allocate(cloth.reactions.length);
-            std::vector<double> times, gpuMs, subMs;
+            std::vector<double> times, gpuMs, subMs, recordedMs;
             unsigned repairs = 0;
             double cold = 0, firstTick = 0, maxLoad = 0, peakLift = 0;
             unsigned failed = 0, worldStatus = 0, completed = 0;
             for (unsigned i = 0; i < ticks; ++i) {
                 @autoreleasepool {
+                    auto recordStart = std::chrono::steady_clock::now();
                     auto a = clip.data() + 9 * std::min<size_t>(i, clip.size() / 9 - 1);
                     std::array<float, 9> u;
                     std::copy_n(a, 9, u.begin());
@@ -356,6 +359,8 @@ static int simulate(int argc, char **argv) {
                         for (size_t j = 0; j < mesh.rest.size(); ++j)
                             peakLift = std::max(peakLift, double(pos[j].z - mesh.rest[j].z));
                     }
+                    if (i) recordedMs.push_back(std::chrono::duration<double,std::milli>(
+                        std::chrono::steady_clock::now()-recordStart).count());
                 }
             }
             auto p95 = [](std::vector<double> &v) {
@@ -397,7 +402,7 @@ static int simulate(int argc, char **argv) {
                       << ",\"repairSubsteps\":" << repairs
                       << ",\"gpuAllocatedMiB\":" << double(native.currentAllocatedSize) / (1024 * 1024)
                       << ",\"p95GpuMs\":" << gpuP95 << ",\"p95SubmissionMs\":" << submitP95
-                      << ",\"p95TickMs\":" << wallP95 << "}\n";
+                      << ",\"p95RecordedTickMs\":" << p95(recordedMs) << ",\"p95TickMs\":" << wallP95 << "}\n";
             return t.forceReject
                        ? !(failed == 1 && completed == 0 && receipt.steps == 0 && clothRestored && rigidRestored)
                        : int(failed != 0);

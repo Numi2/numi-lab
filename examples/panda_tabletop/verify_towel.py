@@ -57,6 +57,8 @@ def main():
         if recording:
             report[name] = run(tool, resources, project, "--replay", recording.resolve(), out / (name + ".json"))
     report["viewer"] = run(root / "MacOS/metalrobo_task_rollout", "--check-towel-view", out / "fold.json", out / "lift.png")
+    if report["viewer"].get("measuredPlatenLoads") != 5 or report["viewer"]["worstPlatenRelativeError"] >= .10:
+        raise RuntimeError("Measured terry compression check failed in the installed viewer")
     (out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
 

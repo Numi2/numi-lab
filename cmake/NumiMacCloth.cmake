@@ -2,7 +2,7 @@ if(NUMI_MAC_EXPERIMENTAL_CLOTH)
     include(FetchContent)
     FetchContent_Declare(numi_solver_cloth
         GIT_REPOSITORY https://github.com/Numi2/numi-solver.git
-        GIT_TAG 28d73c4feb55ad53d64064e4a1252c27b759f67a
+        GIT_TAG 812a49fb6bdb8919874b0e1084b34deaf9cd7bb5
         SOURCE_SUBDIR neural_cloth)
     FetchContent_MakeAvailable(numi_solver_cloth)
     set(cloth_source "${numi_solver_cloth_SOURCE_DIR}/neural_cloth")
@@ -35,5 +35,6 @@ if(NUMI_MAC_EXPERIMENTAL_CLOTH)
         COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
     install(FILES "${panda_shader}" "${numi_solver_cloth_BINARY_DIR}/NumiNeuralCloth.metallib"
         "${cloth_source}/resources/nedo-fp32.bin" "${cloth_source}/resources/NeDO-LICENSE.txt"
+        "${cloth_source}/resources/terry-6883.tsv" "${cloth_source}/resources/terry-6883-check.tsv"
         DESTINATION "${cloth_resources}" COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
 endif()
