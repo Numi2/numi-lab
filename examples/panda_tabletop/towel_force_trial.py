@@ -1,0 +1,164 @@
+"""Export a Panda fold reference or score simultaneous bilateral hardware measurements."""
+import argparse
+import bisect
+import csv
+import hashlib
+import json
+import io
+import math
+import struct
+from pathlib import Path
+
+SIDES = ("left", "right")
+AXES = "xyz"
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def reference(path):
+    raw = path.read_bytes()
+    capture = json.loads(raw)
+    frames = capture["frames"]
+    substeps = capture["controlSubsteps"]
+    require(capture["scene"] == "panda-fold" and substeps == 4 and len(frames) == 1401,
+            "Expected the complete 350-control Panda towel fold")
+    require(all(f["steps"] == i and f["status"] == 0 and len(f["pads"]) == 2
+                for i, f in enumerate(frames)), "Invalid physical steps or fingertip channels")
+    controls = bytearray()
+    for first in range(1, len(frames), substeps):
+        action = frames[first]["action"]
+        require(len(action) == 9 and all(math.isfinite(v) for v in action)
+                and all(f["action"] == action for f in frames[first:first+substeps]),
+                "Incomplete or inconsistent control interval")
+        controls.extend(struct.pack("<9f", *action))
+    return frames, capture["dt"], bytes(controls), digest(raw)
+
+
+def export(path, directory):
+    frames, dt, actions, source = reference(path)
+    directory.mkdir(parents=True, exist_ok=False)
+    (directory / "reference-actions.f32").write_bytes(actions)
+    with (directory / "reference-motion.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["t_s", *(f"q{i}" for i in range(1, 10)),
+                         *(f"{s}_{a}_m" for s in SIDES for a in AXES)])
+        for i, frame in enumerate(frames):
+            writer.writerow([i * dt, *frame["q"], *frame["pads"][0][:3], *frame["pads"][1][:3]])
+    manifest = dict(recording_sha256=source, normalized_controls_sha256=digest(actions),
+                    control_count=350, substeps=4, duration_s=(len(frames)-1)*dt,
+                    reference_motion="Numi simulation", specimen_width_m=0.4, specimen_length_m=0.4,
+                    initial_upright_hem_m=0.08, pad_radius_m=frames[0]["pads"][0][3])
+    (directory / "reference.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+
+def linear(times, rows, t, column):
+    i = max(0, min(len(times) - 2, bisect.bisect_right(times, t) - 1))
+    weight = (t-times[i])/(times[i+1]-times[i])
+    return rows[i][column] + weight*(rows[i+1][column]-rows[i][column])
+
+
+def score(recording, manifest_path):
+    frames, dt, actions, source = reference(recording)
+    manifest = json.loads(manifest_path.read_text())
+    require(manifest["reference_recording_sha256"] == source, "Reference recording differs")
+    for field in ("trial_id", "robot_serial", "specimen_id", "sync_trigger_id"):
+        require(isinstance(manifest.get(field), str) and manifest[field].strip(), "Missing " + field)
+    require(manifest["robot_model"] == "Franka Panda" and
+            manifest["force_convention"] == "world_N_on_jaw", "Expected world-frame reaction on each Panda jaw")
+    def artifact(key):
+        item = manifest[key]
+        data = (manifest_path.parent / item["path"]).read_bytes()
+        require(digest(data) == item["sha256"], key + " checksum differs")
+        return data
+    require(artifact("setup_record").strip(), "Empty physical setup record")
+    zero = float(manifest["trigger_s"])
+    schedule = list(csv.DictReader(io.StringIO(artifact("control_events").decode("utf-8-sig"))))
+    require(len(schedule) == 350 and all(int(row["index"]) == i and
+            abs((float(row["t_s"])-zero)-i*4*dt) <= dt/2 for i,row in enumerate(schedule)),
+            "Executed control times differ from the reference clock")
+    require(artifact("applied_controls") == actions, "Executed controls differ from the reference fold")
+    sensors = manifest["sensors"]
+    require(len({sensors[s]["serial"] for s in SIDES}) == 2 and
+            all(sensors[s]["serial"].strip() and sensors[s]["calibration_id"].strip() for s in SIDES),
+            "Two individually calibrated sensors are required")
+    columns = [f"{s}_{a}_{unit}" for s in SIDES for unit in ("m", "N") for a in AXES]
+    reader = csv.DictReader(io.StringIO(artifact("samples").decode("utf-8-sig")))
+    require(all(c in (reader.fieldnames or []) for c in ["t_s", *columns]), "Missing measured channel")
+    times, rows = [], []
+    for row in reader:
+        t = float(row["t_s"])-zero
+        values = {c: float(row[c]) for c in columns}
+        require(math.isfinite(t) and (not times or t > times[-1]) and
+                all(math.isfinite(v) for v in values.values()), "Invalid sample or clock")
+        times.append(t)
+        rows.append(values)
+    stop = dt*(len(frames)-1)
+    require(len(times) >= 2 and times[0] <= 0 and times[-1] >= stop, "Incomplete trial coverage")
+    start_index = max(0, bisect.bisect_right(times, 0)-1)
+    end_index = min(len(times)-1, bisect.bisect_left(times, stop))
+    require(max(times[i+1]-times[i] for i in range(start_index,end_index)) <= 1.01*dt,
+            "Missing samples in the fold or sample rate below the simulation rate")
+    result = {"trial_id": manifest["trial_id"], "reference_sha256": source,
+              "samples_sha256": manifest["samples"]["sha256"], "fingers": {}}
+    limits = manifest["limits"]
+    metrics = ("max_pad_position_error_m", "force_vector_rms_error_N", "peak_magnitude_error_N",
+               "impulse_vector_error_Ns")
+    require(all(math.isfinite(limits[k]) and limits[k] > 0 for k in metrics), "Invalid declared limits")
+    for j, side in enumerate(SIDES):
+        max_pos = square = sim_peak = hw_peak = 0.0
+        impulse = [0.0]*3
+        for i, frame in enumerate(frames):
+            t = i*dt
+            pad = frame["pads"][j]
+            pos = [linear(times, rows, t, f"{side}_{a}_m") for a in AXES]
+            max_pos = max(max_pos, math.dist(pos, pad[:3]))
+            if i == 0:
+                continue
+            # Integrate measured signed force over each accepted solver interval.
+            last = (i-1)*dt
+            knots = [last, *times[bisect.bisect_right(times,last):bisect.bisect_left(times,t)], t]
+            mean = []
+            for a in AXES:
+                column = f"{side}_{a}_N"
+                f = [linear(times, rows, u, column) for u in knots]
+                mean.append(sum((b-a)*(x+y)*0.5 for a,b,x,y in zip(knots,knots[1:],f,f[1:]))/dt)
+            delta = [p-q for p,q in zip(pad[4:7],mean)]
+            square += sum(x*x for x in delta)
+            sim_peak = max(sim_peak, math.dist(pad[4:7], (0,0,0)))
+            hw_peak = max(hw_peak, math.dist(mean, (0,0,0)))
+            for k, v in enumerate(delta):
+                impulse[k] += v*dt
+        values = dict(zip(metrics, (max_pos, math.sqrt(square/(len(frames)-1)), abs(sim_peak-hw_peak),
+                                    math.dist(impulse,(0,0,0)))))
+        result["fingers"][side] = dict(**values, measured_interval_peak_N=hw_peak,
+                                       simulated_peak_N=sim_peak, signed_impulse_error_Ns=impulse,
+                                       within_limits=all(values[k] <= limits[k] for k in metrics))
+    result["within_limits"] = all(v["within_limits"] for v in result["fingers"].values())
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for verb, second in (("export","directory"), ("compare","manifest")):
+        cmd = commands.add_parser(verb)
+        cmd.add_argument("recording", type=Path)
+        cmd.add_argument(second, type=Path)
+    args = parser.parse_args()
+    if args.command == "export":
+        export(args.recording, args.directory)
+    else:
+        result = score(args.recording, args.manifest)
+        print(json.dumps(result, indent=2, allow_nan=False))
+        return 0 if result["within_limits"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

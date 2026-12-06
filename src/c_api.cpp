@@ -2887,6 +2887,19 @@ std::runtime_error worldFamilyError(
 } // namespace
 
 namespace metalrobo {
+MetalWorldDiagnostics prepareTaskMechanicsState(MRTaskRolloutHandle *handle) {
+    if (!handle) throw std::invalid_argument("missing task rollout");
+    std::vector<float> actions(handle->environmentCount * handle->taskProgram.layout().actionCount);
+    std::vector<uint32_t> masks(handle->environmentCount);
+    const MetalWorldBatch initial{.environmentCount=handle->environmentCount, .controlStepCount=1,
+        .initialQ=handle->resetQ, .initialV=handle->resetV, .actions=actions, .resetMasks=masks,
+        .initialSceneBodies=handle->resetSceneBodies};
+    return handle->context.prepareMechanicsState(handle->world, initial, handle->stepConfig, handle->residentState);
+}
+MetalWorldDiagnostics prepareTaskPrograms(MRTaskRolloutHandle *handle) {
+    if (!handle) throw std::invalid_argument("missing task rollout");
+    return handle->context.preparePrograms();
+}
 bool bindTaskMechanics(MRTaskRolloutHandle* handle,MetalWorldDeviceMechanicsProgram program) {
     if (!handle || !program.valid() || handle->residentState.valid() ||
         handle->stepConfig.deviceMechanicsProgram.configured() || handle->environmentCount != 1) return false;

@@ -1,0 +1,71 @@
+"""Measure the first real Panda fold control tick in paired fresh processes."""
+import argparse
+import json
+import math
+import os
+import statistics
+import subprocess
+import time
+from pathlib import Path
+
+
+def run(app, ticks):
+    root = app.resolve() / "Contents"
+    resources = root / "Resources"
+    arguments = [root / "Helpers/numi-panda-cloth", resources,
+                 resources / "Examples/Panda Tabletop.numiproject", "fold", str(ticks), os.devnull]
+    env = {k:v for k,v in os.environ.items() if not k.startswith("NUMI_TOWEL_")}
+    start = time.monotonic_ns()
+    proc = subprocess.run(arguments, capture_output=True, check=True, text=True, env=env)
+    elapsed = (time.monotonic_ns()-start)/1e6
+    data = json.loads(proc.stdout.strip().splitlines()[-1])
+    if (data["completedTicks"] != ticks or data["clothSteps"] != 4*ticks
+            or data["worldStatus"] or data["clothStatus"]):
+        raise RuntimeError("Incomplete fold")
+    fields = ("device", "coldTickMs", "coldRecordedTickMs", "startupThroughFirstTickMs",
+              "p95RecordedTickMs", "coldGpuMs", "peakPadForceN")
+    row = {k:data[k] for k in fields if k in data}
+    if not all(math.isfinite(v) for v in row.values() if isinstance(v,(float,int))):
+        raise ValueError("Non-finite timing or force")
+    return dict(row, processElapsedMs=elapsed)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("candidate", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--rounds", type=int, default=8)
+    parser.add_argument("--idle-seconds", type=float, default=2)
+    parser.add_argument("--target-ms", type=float, default=20)
+    args = parser.parse_args()
+    if args.rounds < 1 or not math.isfinite(args.idle_seconds) or args.idle_seconds < 0:
+        parser.error("Invalid rounds or idle duration")
+    rows = []
+    for i in range(args.rounds):
+        order = ["baseline","candidate"] if i%2==0 else ["candidate","baseline"]
+        for kind in order:
+            time.sleep(args.idle_seconds)
+            rows.append(dict(build=kind, round=i+1, ticks=350, **run(getattr(args,kind),350)))
+            args.output.write_text(json.dumps(dict(idleSeconds=args.idle_seconds, runs=rows), indent=2)+"\n")
+    for kind in ("baseline","candidate"):
+        time.sleep(args.idle_seconds)
+        rows.append(dict(build=kind, round=0, ticks=1, **run(getattr(args,kind),1)))
+    stats={}
+    for kind in ("baseline","candidate"):
+        group=[r for r in rows if r["build"]==kind and r["ticks"]==350]
+        stats[kind]={k:{"min":min(values),"median":statistics.median(values),"max":max(values)}
+                     for k in ("coldTickMs","coldRecordedTickMs","startupThroughFirstTickMs","p95RecordedTickMs")
+                     if (values:=[r[k] for r in group if k in r])}
+    passed=(stats["candidate"]["coldTickMs"]["max"] < args.target_ms
+            and stats["candidate"]["startupThroughFirstTickMs"]["median"] <
+                stats["baseline"]["startupThroughFirstTickMs"]["median"])
+    result=dict(targetMs=args.target_ms, idleSeconds=args.idle_seconds,
+                allColdTicksAndLaunchImproved=passed, stats=stats, runs=rows)
+    args.output.write_text(json.dumps(result,indent=2)+"\n")
+    print(json.dumps(dict(passed=passed, stats=stats)))
+    return 0 if passed else 1
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

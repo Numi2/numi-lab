@@ -1,3 +1,4 @@
+#include <future>
 #import <CommonCrypto/CommonDigest.h>
 #include <sstream>
 #include <sys/resource.h>
@@ -19,6 +20,7 @@ struct Binding {
 };
 static Buffer buf(void *p) { return (__bridge id<MTLBuffer>)p; }
 struct Towel {
+    Buffer initialContacts = nil;
     Device &adapter;
     ClothSolver &cloth;
     Binding binding;
@@ -64,7 +66,8 @@ struct Towel {
                 [b copyFromBuffer:cloth.pads sourceOffset:0 toBuffer:initialPads destinationOffset:0 size:initialPads.length];
                 [b endEncoding];needsInitialPose=false;
             }
-            cloth.prepare(cmd, numerical, .0005f, .03f);
+            cloth.prepare(cmd, numerical, .0005f, .03f, initialContacts);
+            initialContacts = nil;
             adapter.encode(cmd, "towel_apply_wrenches", 2,
                            {cloth.reactions, cloth.status(), buf(p.bodyWrenches), buf(p.environmentStatuses)},
                            &binding, sizeof(binding));
@@ -132,9 +135,15 @@ static std::string digestFile(const fs::path &p) {
     std::ifstream f(p, std::ios::binary);
     if (!f)
         throw std::runtime_error("Missing simulation asset");
-    std::vector<unsigned char> data((std::istreambuf_iterator<char>(f)), {});
-    unsigned char sum[32];
-    CC_SHA256(data.data(), static_cast<CC_LONG>(data.size()), sum);
+    std::array<char, 64*1024> chunk;
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    while (f.read(chunk.data(), chunk.size()) || f.gcount()) {
+        CC_SHA256_Update(&ctx, chunk.data(), static_cast<CC_LONG>(f.gcount()));
+    }
+    if (!f.eof() || f.bad()) throw std::runtime_error("Incomplete simulation asset");
+    unsigned char sum[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(sum, &ctx);
     std::ostringstream out;
     out << std::hex << std::setfill('0');
     for (auto v : sum)
@@ -191,42 +200,24 @@ static int simulate(int argc, char **argv) {
                      adapterLib = root / "NeuralCloth/NumiPandaCloth.metallib";
             auto native = MTLCreateSystemDefaultDevice();
             Device gpu(native, @(solverLib.c_str())), adapter(native, @(adapterLib.c_str()));
-            Material material;
-            material.shear *= stiffness;
-            material.bulk *= stiffness;
-            material.bending *= stiffness;
-            Mesh mesh = square(side, .4f, material);
-            // Unpinned 40 cm towel, initially staged with an upright 8 cm hem between the jaws.
-            // The rest lengths and the zero rest dihedral angles remain those of the flat towel.
-            for (auto &x : mesh.rest) {
-                float s = x.y + .2f;
-                x.x += .496f;
-                x.y = std::max(0.f, s - .08f);
-                x.z = .0015f - x.w * 9.81f / 180.f + std::max(0.f, .08f - s);
-            }
+            auto clothPrograms = std::async(std::launch::async, [&] {
+                @autoreleasepool {
+                    for (Device *device : {&gpu, &adapter})
+                        for (NSString *name in device->library.functionNames)
+                            device->pipeline(name.UTF8String);
+                }
+            });
             unsigned substeps = 4;
             if (const char *setting = std::getenv("NUMI_TOWEL_SUBSTEPS"))
                 substeps = integer(setting, 32);
-            const float dt = .02f / float(substeps);
-            ClothSolver cloth(gpu, mesh, (root / "NeuralCloth/nedo-fp32.bin").string(), iters, dt);
-            if (const char *v = std::getenv("NUMI_TOWEL_NEWTON"))
-                cloth.newtonEnabled = std::string(v) != "0";
-            if (const char *v = std::getenv("NUMI_TOWEL_LEARNED_ITERATIONS"))
-                cloth.learnedIterations = integer(v, 8);
-            const char *modeEnv = std::getenv("NUMI_TOWEL_MODE");
-            std::string mode = argc > 11 ? argv[11] : (modeEnv ? modeEnv : "tangent");
-            if (mode != "neural" && mode != "lbfgs" && mode != "vbd" && mode != "tangent")
-                throw std::runtime_error("Unknown cloth optimizer");
-            cloth.assembled = mode != "vbd";
-            cloth.newtonFirst = mode == "tangent";
-            cloth.vertexOnly = mode == "vbd";
-            if (const char *value = std::getenv("NUMI_TOWEL_REPAIR_SWEEPS"))
-                cloth.repairSweeps = integer(value, 128);
             std::string world = (proj / "towel.worldpack").string(), task = (proj / "tabletop.taskpack").string(),
                         act = (proj / "tabletop.actuators").string();
             std::string sensors = (proj / "tabletop.sensors").string(),
                         reality = (proj / "tabletop.reality").string(),
                         lib = (root / "MetalRobo.metallib").string();
+            auto identities = std::async(std::launch::async, [&] {
+                return std::array<std::string,3>{digestFile(world), digestFile(solverLib), rigIdentity(root, proj)};
+            });
             std::array<float, 9> initial = {0, .4664f, 0, -2.3697f, 0, 2.8233f, .7853982f, .0195f, .0195f};
             if (scene == "open")
                 initial[7] = initial[8] = .039f;
@@ -273,6 +264,37 @@ static int simulate(int argc, char **argv) {
             if (!handle)
                 throw std::runtime_error(mr_last_error());
             auto h = handle.get();
+            auto programs = std::async(std::launch::async, [h] {
+                return prepareTaskPrograms(h);
+            });
+            Material material;
+            material.shear *= stiffness;
+            material.bulk *= stiffness;
+            material.bending *= stiffness;
+            Mesh mesh = square(side, .4f, material);
+            // Unpinned 40 cm towel, initially staged with an upright 8 cm hem between the jaws.
+            // The rest lengths and the zero rest dihedral angles remain those of the flat towel.
+            for (auto &x : mesh.rest) {
+                float s = x.y + .2f;
+                x.x += .496f;
+                x.y = std::max(0.f, s - .08f);
+                x.z = .0015f - x.w * 9.81f / 180.f + std::max(0.f, .08f - s);
+            }
+            const float dt = .02f / float(substeps);
+            ClothSolver cloth(gpu, mesh, (root / "NeuralCloth/nedo-fp32.bin").string(), iters, dt);
+            if (const char *v = std::getenv("NUMI_TOWEL_NEWTON"))
+                cloth.newtonEnabled = std::string(v) != "0";
+            if (const char *v = std::getenv("NUMI_TOWEL_LEARNED_ITERATIONS"))
+                cloth.learnedIterations = integer(v, 8);
+            const char *modeEnv = std::getenv("NUMI_TOWEL_MODE");
+            std::string mode = argc > 11 ? argv[11] : (modeEnv ? modeEnv : "tangent");
+            if (mode != "neural" && mode != "lbfgs" && mode != "vbd" && mode != "tangent")
+                throw std::runtime_error("Unknown cloth optimizer");
+            cloth.assembled = mode != "vbd";
+            cloth.newtonFirst = mode == "tangent";
+            cloth.vertexOnly = mode == "vbd";
+            if (const char *value = std::getenv("NUMI_TOWEL_REPAIR_SWEEPS"))
+                cloth.repairSweeps = integer(value, 128);
             auto layout = mr_task_rollout_layout(h);
             unsigned left = taskBodyIndex(h, "panda_leftfinger"), right = taskBodyIndex(h, "panda_rightfinger");
             if (layout.nq != 9 || layout.action_count != 9 || left == UINT32_MAX || right == UINT32_MAX)
@@ -282,8 +304,12 @@ static int simulate(int argc, char **argv) {
             t.numerical = mode == "lbfgs";
             if (!bindTaskMechanics(h,
                                    {&t, Towel::call<0>, Towel::call<2>, 0x50414e4441434c01ULL, Towel::call<1>}) ||
-                mr_task_rollout_set_state_readback(h, 1))
+                mr_task_rollout_set_state_readback(h, t.forceReject))
                 throw std::runtime_error("Could not bind native towel");
+            auto scenePreparation = std::async(std::launch::async, [&] {
+                auto ready = programs.get();
+                return ready.succeeded() ? prepareTaskMechanicsState(h) : ready;
+            });
             std::vector<float> clip;
             if (argc > 10) {
                 fs::path path = argv[10];
@@ -305,15 +331,26 @@ static int simulate(int argc, char **argv) {
                 clip = towelmotion::foldClip(pack.family.worldTemplate.engineModel, left, right, initialPlan, .08,
                                              .304, .518, .0193);
             }
+            auto hashes = identities.get();
             Capture capture(argv[5], mesh, "panda-" + scene, dt, material,
                             mode, friction, iters,
-                            substeps, cloth.repairSweeps, digestFile(world), digestFile(solverLib),
-                            cloth.newtonEnabled, cloth.learnedIterations, rigIdentity(root, proj));
+                            substeps, cloth.repairSweeps, hashes[0], hashes[1],
+                            cloth.newtonEnabled, cloth.learnedIterations, hashes[2]);
             Buffer initialX=gpu.allocate(cloth.positions.length,mesh.rest.data());
             Buffer initialReceipt=gpu.allocate(cloth.receipt.length),initialReactions=gpu.allocate(cloth.reactions.length);
+            clothPrograms.get();
+            auto ready = scenePreparation.get();
+            if (!ready.succeeded()) throw std::runtime_error(ready.message);
+            auto queue = [native newCommandQueue];
+            auto prepared = [queue commandBuffer];
+            t.initialContacts = cloth.prepareContacts(prepared);
+            [prepared commit];
+            [prepared waitUntilCompleted];
+            if (prepared.status != MTLCommandBufferStatusCompleted)
+                throw std::runtime_error("Initial cloth contact graph failed");
             std::vector<double> times, gpuMs, subMs, recordedMs;
             unsigned repairs = 0;
-            double cold = 0, firstTick = 0, maxLoad = 0, peakLift = 0;
+            double coldRecorded = 0, coldGpu = 0, coldSubmit = 0, cold = 0, firstTick = 0, maxLoad = 0, peakLift = 0;
             unsigned failed = 0, worldStatus = 0, completed = 0;
             for (unsigned i = 0; i < ticks; ++i) {
                 @autoreleasepool {
@@ -335,6 +372,8 @@ static int simulate(int argc, char **argv) {
                         subMs.push_back(out.submission_milliseconds);
                     } else {
                         cold = ms;
+                        coldGpu = out.gpu_milliseconds;
+                        coldSubmit = out.submission_milliseconds;
                         firstTick =
                             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - launch)
                                 .count();
@@ -359,6 +398,7 @@ static int simulate(int argc, char **argv) {
                         for (size_t j = 0; j < mesh.rest.size(); ++j)
                             peakLift = std::max(peakLift, double(pos[j].z - mesh.rest[j].z));
                     }
+                    if (!i) coldRecorded = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-recordStart).count();
                     if (i) recordedMs.push_back(std::chrono::duration<double,std::milli>(
                         std::chrono::steady_clock::now()-recordStart).count());
                 }
@@ -398,6 +438,7 @@ static int simulate(int argc, char **argv) {
                       << ",\"firstClothFailure\":" << ((uint32_t *)t.failure.contents)[0]
                       << ",\"failingSubstep\":" << ((uint32_t *)t.failure.contents)[1]
                       << ",\"clothStatus\":" << receipt.status << ",\"peakPadForceN\":" << maxLoad
+                      << ",\"coldRecordedTickMs\":" << coldRecorded << ",\"coldGpuMs\":" << coldGpu << ",\"coldSubmissionMs\":" << coldSubmit
                       << ",\"peakLiftM\":" << peakLift << ",\"coldTickMs\":" << cold
                       << ",\"repairSubsteps\":" << repairs
                       << ",\"gpuAllocatedMiB\":" << double(native.currentAllocatedSize) / (1024 * 1024)

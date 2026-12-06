@@ -16914,6 +16914,14 @@ MetalWorldContext::MetalWorldContext(MetalWorldConfig config)
     }
 }
 
+MetalWorldDiagnostics MetalWorldContext::preparePrograms() {
+    auto &slot = *pool_->slots.front();
+    const std::lock_guard lock(slot.mutex);
+    @autoreleasepool {
+        return initializeContext(slot, {});
+    }
+}
+
 MetalWorldContext::~MetalWorldContext() = default;
 
 MetalWorldContext::MetalWorldContext(
@@ -16938,6 +16946,16 @@ MetalWorldDiagnostics MetalWorldContext::submit(
         false,
         submission
     );
+}
+
+MetalWorldDiagnostics MetalWorldContext::prepareMechanicsState(
+    const CompiledWorld& world, const MetalWorldBatch& initial,
+    const MetalWorldStepConfig& config, MetalWorldResidentState& state) {
+    if (!config.deviceMechanicsProgram.valid() || requestsCompactArticulation(world, initial, config)) {
+        return reject({}, MetalWorldHostStatus::invalidDimensions, "expected a coupled mechanics rollout");
+    }
+    MetalWorldSubmission unused;
+    return submitImpl(world, initial, config, &state, true, unused, true);
 }
 
 MetalWorldDiagnostics MetalWorldContext::initializeResidentState(
@@ -16980,7 +16998,7 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
     const MetalWorldStepConfig& config,
     MetalWorldResidentState* residentState,
     const bool initializeResidentState,
-    MetalWorldSubmission& submission
+    MetalWorldSubmission& submission, const bool prepareOnly
 ) {
     MetalWorldDiagnostics diagnostics{};
     if (pool_ == nullptr) {
@@ -17345,6 +17363,24 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                     MetalWorldHostStatus::metalCommandFailure,
                     "failed to initialize resident MetalWorld state"
                 );
+            }
+            if (prepareOnly) {
+                commandBuffer.label = @"MetalWorld initial state upload";
+                [commandBuffer commit];
+                [commandBuffer waitUntilCompleted];
+                if (commandBuffer.status != MTLCommandBufferStatusCompleted) {
+                    selectedState->boundModelFingerprint = 0;
+                    selectedState->boundTaskFingerprint = 0;
+                    selectedState->boundPolicyFingerprint = 0;
+                    return reject(std::move(diagnostics), MetalWorldHostStatus::metalCommandFailure,
+                                  "initial state upload failed: " + describeError(commandBuffer.error));
+                }
+                residentData->stateArenaGeneration = selectedState->stateArenaGeneration;
+                residentData->pending = false;
+                residentData->initialized = true;
+                residentState->state_ = residentData;
+                residentReservation->handoff();
+                return diagnostics;
             }
 
             id<MTLComputePipelineState> selectedABAPipeline =

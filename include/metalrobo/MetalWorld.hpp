@@ -834,6 +834,9 @@ public:
     explicit MetalWorldContext(MetalWorldConfig config = {});
     ~MetalWorldContext();
 
+    // Load immutable programs for the first slot without advancing simulation time.
+    [[nodiscard]] MetalWorldDiagnostics preparePrograms();
+
     MetalWorldContext(MetalWorldContext&& other) noexcept;
     MetalWorldContext& operator=(MetalWorldContext&& other) noexcept;
 
@@ -846,6 +849,12 @@ public:
         const MetalWorldStepConfig& config,
         MetalWorldSubmission& submission
     );
+
+    // Allocate and upload the authored starting state for a coupled mechanics
+    // rollout. No controller, mechanics hook, or integration kernel is run.
+    [[nodiscard]] MetalWorldDiagnostics prepareMechanicsState(
+        const CompiledWorld& world, const MetalWorldBatch& initial,
+        const MetalWorldStepConfig& config, MetalWorldResidentState& state);
 
     // Seeds a new resident state from the full host-authored batch. The batch
     // also establishes the reset-state contract retained by the session.
@@ -892,7 +901,7 @@ private:
         const MetalWorldStepConfig& config,
         MetalWorldResidentState* residentState,
         bool initializeResidentState,
-        MetalWorldSubmission& submission
+        MetalWorldSubmission& submission, bool prepareOnly = false
     );
 
     std::shared_ptr<detail::MetalWorldContextPool> pool_;

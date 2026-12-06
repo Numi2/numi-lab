@@ -218,3 +218,5 @@ For a complete run, place the solver’s `qualify.py` beside `numi-cloth-audit`.
 python verify_towel.py "/path/to/Numi Lab.app" /path/to/verification-tools /tmp/towel-qualification \
   --peer /path/to/other-mac-fold.json --max-tick-ms 20
 ```
+
+For the bilateral Panda force acquisition format, control-clock checks, and signed impulse comparison, see [Measuring both Panda fingertips](towel_force_trial.md).
