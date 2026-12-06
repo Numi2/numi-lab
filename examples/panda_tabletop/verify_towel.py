@@ -44,6 +44,8 @@ def main():
             continue
         if summary["clothSteps"] != 1400 or summary["failedTicks"]:
             raise RuntimeError(f"Incomplete {scene}")
+        if json.loads(path.read_text())["solver"] != "tangent":
+            raise RuntimeError("The default solver was not recorded for replay")
         case["physics"] = metrics.measure(path)[0]
         case["audit"] = run(tools / "numi-cloth-audit", path)
     closed, opened, slipping = [report[s]["physics"] for s in ("fold", "open", "low-friction")]

@@ -306,7 +306,7 @@ static int simulate(int argc, char **argv) {
                                              .304, .518, .0193);
             }
             Capture capture(argv[5], mesh, "panda-" + scene, dt, material,
-                            cloth.vertexOnly ? "vbd" : (t.numerical ? "lbfgs" : "neural"), friction, iters,
+                            mode, friction, iters,
                             substeps, cloth.repairSweeps, digestFile(world), digestFile(solverLib),
                             cloth.newtonEnabled, cloth.learnedIterations, rigIdentity(root, proj));
             Buffer initialX=gpu.allocate(cloth.positions.length,mesh.rest.data());
