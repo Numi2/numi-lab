@@ -266,19 +266,19 @@ static int simulate(int argc, char **argv) {
                 x.z = .0015f - x.w * 9.81f / 180.f + std::max(0.f, .08f - s);
             }
             const float dt = .02f / float(substeps);
-            ClothSolver cloth(gpu, mesh, (root / "NeuralCloth/nedo-fp32.bin").string(), iters, dt);
-            if (const char *v = std::getenv("NUMI_TOWEL_NEWTON"))
-                cloth.newtonEnabled = std::string(v) != "0";
-            if (const char *v = std::getenv("NUMI_TOWEL_LEARNED_ITERATIONS"))
-                cloth.learnedIterations = integer(v, 8);
             const char *modeEnv = std::getenv("NUMI_TOWEL_MODE");
             std::string mode = argc > 11 ? argv[11] : (modeEnv ? modeEnv : "tangent");
             if (mode != "neural" && mode != "lbfgs" && mode != "vbd" && mode != "tangent")
                 throw std::runtime_error("Unknown cloth optimizer");
+            ClothSolver cloth(gpu, mesh, (root / "NeuralCloth/nedo-fp32.bin").string(), iters, dt, 96,
+                              mode == "tangent" ? ProposalMode::fixedTangent : ProposalMode::configurable);
+            if (const char *v = std::getenv("NUMI_TOWEL_NEWTON"))
+                cloth.newtonEnabled = std::string(v) != "0";
+            if (const char *v = std::getenv("NUMI_TOWEL_LEARNED_ITERATIONS"))
+                cloth.learnedIterations = integer(v, 8);
             cloth.assembled = mode != "vbd";
             cloth.newtonFirst = mode == "tangent";
             cloth.vertexOnly = mode == "vbd";
-            if (mode == "tangent") cloth.useFixedTangentMode();
             if (const char *value = std::getenv("NUMI_TOWEL_REPAIR_SWEEPS"))
                 cloth.repairSweeps = integer(value, 128);
             auto layout = mr_task_rollout_layout(h);

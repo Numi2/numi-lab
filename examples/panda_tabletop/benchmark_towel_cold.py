@@ -25,7 +25,8 @@ def run(app, ticks, recording=os.devnull):
             or data["worldStatus"] or data["clothStatus"]):
         raise RuntimeError("Incomplete fold")
     fields = ("device", "coldTickMs", "coldRecordedTickMs", "startupThroughFirstTickMs",
-              "p95RecordedTickMs", "coldGpuMs", "peakPadForceN")
+              "p95RecordedTickMs", "coldGpuMs", "coldSubmissionMs", "peakPadForceN",
+              "gpuAllocatedMiB", "peakProcessMiB")
     row = {k:data[k] for k in fields if k in data}
     if not all(math.isfinite(v) for v in row.values() if isinstance(v,(float,int))):
         raise ValueError("Non-finite timing or force")
@@ -63,7 +64,8 @@ def main():
     for kind in ("baseline","candidate"):
         group=[r for r in rows if r["build"]==kind and r["ticks"]==350]
         stats[kind]={k:{"min":min(values),"median":statistics.median(values),"max":max(values)}
-                     for k in ("coldTickMs","coldRecordedTickMs","startupThroughFirstTickMs","p95RecordedTickMs")
+                     for k in ("coldTickMs","coldRecordedTickMs","startupThroughFirstTickMs","p95RecordedTickMs",
+                               "gpuAllocatedMiB","peakProcessMiB")
                      if (values:=[r[k] for r in group if k in r])}
     full_runs = [row for row in rows if row["build"] == "candidate" and row["ticks"] == 350]
     ticks_under = sum(row["coldTickMs"] < args.target_ms for row in full_runs)
