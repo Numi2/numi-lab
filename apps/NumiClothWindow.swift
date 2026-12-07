@@ -9,32 +9,6 @@ extension UTType {
     static let numiCloth = UTType(exportedAs: "com.numilab.cloth-recording", conformingTo: .json)
 }
 
-struct ClothRecording: Decodable {
-    struct Frame: Decodable, Equatable {
-        let steps: Int, status: Int, rms: Double, worstNode: Int, worstForceResidualN: Double
-        let positions: [[Float]], q: [Float], action: [Float]
-        let pads: [[Double]]
-        let arm: [[Float]]?, armQuaternions: [[Float]]?
-    }
-    let format: String, scene: String, dt: Double, triangles: [[Int]], frames: [Frame]
-    func frameDescription(_ frame: Frame) -> String {
-        String(format:"Step %d, %.3f seconds",frame.steps,Double(frame.steps)*dt)
-    }
-    func validated() throws -> Self {
-        guard format == "numi.cloth.v1", dt.isFinite, dt > 0, !triangles.isEmpty,
-              let n = frames.first?.positions.count, n > 0, n <= 16384, frames.count <= 10000,
-              triangles.allSatisfy({ $0.count == 3 && $0.allSatisfy { (0..<n).contains($0) } }),
-              frames.first!.steps >= 0, zip(frames, frames.dropFirst()).allSatisfy({ $0.steps <= $1.steps }),
-              frames.allSatisfy({ f in (Double(f.steps)*dt).isFinite && f.positions.count == n && f.positions.allSatisfy { $0.count == 3 && $0.allSatisfy(\.isFinite) }
-                  && f.pads.allSatisfy { $0.count == 7 && $0.allSatisfy(\.isFinite) && $0[3] > 0 }
-                  && (f.arm ?? []).allSatisfy { $0.count == 3 && $0.allSatisfy(\.isFinite) }
-                  && (f.armQuaternions ?? []).allSatisfy { $0.count == 4 && $0.allSatisfy(\.isFinite) }
-                  && (f.armQuaternions == nil || f.armQuaternions?.count == f.arm?.count)
-                  && (0..<n).contains(f.worstNode) }) else { throw CocoaError(.fileReadCorruptFile) }
-        return self
-    }
-}
-
 @MainActor
 final class ClothSession: ObservableObject {
     @Published private(set) var liveFrame: ClothRecording?
@@ -49,6 +23,11 @@ final class ClothSession: ObservableObject {
     private(set) var history: TowelForceHistory?
     @Published private(set) var preparingMeasurement = false
     @Published var mode="Panda fold trial"
+    @Published var pandaMeshSide=11
+    static let pandaMeshSides = [11, 21, 31, 48]
+    var meshMenuSizes: [Int] {
+        Self.pandaMeshSides.contains(pandaMeshSide) ? Self.pandaMeshSides : (Self.pandaMeshSides + [pandaMeshSide]).sorted()
+    }
     @Published var stiffness=1.0
     @Published var friction=0.7
     @Published var message="Choose a scene, then run the simulation."
@@ -89,7 +68,7 @@ final class ClothSession: ObservableObject {
         let history: TowelForceHistory
         let data: Data
         init(_ bytes: Data) throws {
-            recording = try JSONDecoder().decode(ClothRecording.self, from: bytes).validated()
+            recording = try ClothRecording.read(bytes)
             history = TowelForceHistory(recording, bytes: bytes)
             data = bytes
         }
@@ -253,7 +232,16 @@ final class ClothSession: ObservableObject {
                 }.value
                 guard operation == token else { return }
                 documentDirectory = url.deletingLastPathComponent()
-                install(decoded); message="Opened "+url.lastPathComponent; didOpen?()
+                install(decoded)
+                if ["panda-fold", "panda-open"].contains(decoded.recording.scene),
+                   let count = decoded.recording.frames.first?.positions.count {
+                    let side = Int(Double(count).squareRoot())
+                    if (3...48).contains(side), side * side == count {
+                        pandaMeshSide = side
+                        mode = decoded.recording.scene == "panda-open" ? "Panda with open fingers" : "Panda fold trial"
+                    }
+                }
+                message="Opened "+url.lastPathComponent; didOpen?()
             } catch { if operation == token { message=error.localizedDescription } }
         }
     }
@@ -301,7 +289,7 @@ final class ClothSession: ObservableObject {
         p.executableURL=helpers.appendingPathComponent(panda ? "numi-panda-cloth":"numi-cloth")
         let physics=resources.appendingPathComponent("NeuralCloth")
         if panda {p.arguments=[resources.path,resources.appendingPathComponent("Examples/Panda Tabletop.numiproject").path,
-            mode=="Panda with open fingers" ? "open":"fold","350",output.path,"11","4",String(stiffness),String(friction)]}
+            mode=="Panda with open fingers" ? "open":"fold","350",output.path,String(pandaMeshSide),"4",String(stiffness),String(friction)]}
         else {p.arguments=[physics.appendingPathComponent("NumiNeuralCloth.metallib").path,physics.appendingPathComponent("nedo-fp32.bin").path,
             mode=="Pinned towel" ? "drape":(mode=="Two-layer drape" ? "layers":"press"),"neural","11","150","12",output.path,String(stiffness),String(friction)]}
         do {
@@ -497,8 +485,10 @@ private struct TowelView: NSViewRepresentable {
             g.firstMaterial?.diffuse.contents=NSColor.white;m.arm.childNodes[0].geometry=g
             for i in pts.indices{m.arm.childNodes[i+1].position=pts[i]}
         }else{m.arm.childNodes.forEach{$0.removeFromParentNode()}}
-        m.marker.geometry=highlight ? sphere(point(f.positions[f.worstNode]),0.006,.systemPink).geometry:nil
-        m.marker.position=point(f.positions[f.worstNode])
+        let worst=f.positions[f.worstNode]
+        let marker=SCNVector3(CGFloat(worst.x),CGFloat(worst.z),CGFloat(-worst.y))
+        m.marker.geometry=highlight ? sphere(marker,0.006,.systemPink).geometry:nil
+        m.marker.position=marker
         v.setAccessibilityValue(r.frameDescription(f))
     }
 }
@@ -581,11 +571,20 @@ private struct ClothPanel:View{
     @State private var showCompression = false
     @ObservedObject var s:ClothSession
     var body:some View { VStack(alignment:.leading,spacing:12) {
-        HStack { Picker("Scene",selection:$s.mode){ForEach(s.modes,id:\.self){Text($0)}};Spacer()
+        HStack { Picker("Scene",selection:$s.mode){ForEach(s.modes,id:\.self){Text($0)}}.disabled(s.running);Spacer()
             Button("Fabric compression…"){showCompression=true}.disabled(s.running)
             Button("Open recording…"){s.open()}.disabled(s.running);Button("Save…"){s.save()}.disabled(s.recording==nil || s.running) }
-        HStack { Text("Towel stiffness");Slider(value:$s.stiffness,in:0.25...3,step:0.05);Text(String(format:"%.2f×",s.stiffness)).monospacedDigit()
-            if s.mode != "Pinned towel" && s.mode != "Two-layer drape"{ Text("Finger friction");Slider(value:$s.friction,in:0...1.2,step:0.05);Text(String(format:"%.2f",s.friction)).monospacedDigit() }
+        HStack {
+            if s.mode.hasPrefix("Panda") {
+                Picker("Mesh", selection: $s.pandaMeshSide) {
+                    ForEach(s.meshMenuSizes, id: \.self) { side in
+                        Text("\(side) × \(side)").tag(side)
+                    }
+                }.fixedSize().disabled(s.running)
+                .help("Vertices across and along the towel for the next Panda run")
+            }
+            Text("Towel stiffness");Slider(value:$s.stiffness,in:0.25...3,step:0.05).disabled(s.running);Text(String(format:"%.2f×",s.stiffness)).monospacedDigit()
+            if s.mode != "Pinned towel" && s.mode != "Two-layer drape"{ Text("Finger friction");Slider(value:$s.friction,in:0...1.2,step:0.05).disabled(s.running);Text(String(format:"%.2f",s.friction)).monospacedDigit() }
             Button(s.running ? "Stop":"Run"){s.running ? s.stop():s.run()}.keyboardShortcut(.return) }
         ZStack {
             TowelView(recording:s.liveFrame ?? s.recording,index:s.liveFrame == nil ? s.frame : 0,
@@ -631,7 +630,7 @@ private struct ClothPanel:View{
 
 @MainActor
 func checkTowelViewer(_ input:URL,_ image:URL,_ animation:URL?=nil) throws {
-    let r=try JSONDecoder().decode(ClothRecording.self,from:Data(contentsOf:input)).validated()
+    let r=try ClothRecording.read(Data(contentsOf:input))
     let model=TowelView.Model(),view=SCNView(frame:NSRect(x:0,y:0,width:800,height:450))
     let renderer=SCNRenderer(device:MTLCreateSystemDefaultDevice(),options:nil)
     renderer.scene=model.scene;renderer.pointOfView=model.camera;renderer.autoenablesDefaultLighting=true

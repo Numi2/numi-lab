@@ -68,6 +68,10 @@ func checkLiveTowel(_ resources: URL, _ reference: URL) throws {
     }
     try require(expected.recording.scene == "panda-fold" && expected.recording.frames.count == 1401,
                 "Choose the complete reference Panda fold.")
+    let vertices = expected.recording.frames[0].positions.count
+    let side = Int(Double(vertices).squareRoot())
+    try require(side * side == vertices && ClothSession.pandaMeshSides.contains(side), "Choose a supported Panda mesh.")
+    session.pandaMeshSide = side
     func sceneView(_ node: NSView) -> SCNView? {
         if let scene = node as? SCNView { return scene }
         return node.subviews.lazy.compactMap(sceneView).first
@@ -102,7 +106,7 @@ func checkLiveTowel(_ resources: URL, _ reference: URL) throws {
         var displayed = Set<Int>()
         let start = ProcessInfo.processInfo.systemUptime
         session.run()
-        while session.running && ProcessInfo.processInfo.systemUptime - start < 90 {
+        while session.running && ProcessInfo.processInfo.systemUptime - start < (side == 11 ? 90 : 360) {
             RunLoop.current.run(until: Date().addingTimeInterval(0.01))
             guard let snapshot = session.liveFrame, let frame = snapshot.frames.first else { continue }
             let observedMs = (ProcessInfo.processInfo.systemUptime - start) * 1000
@@ -132,7 +136,36 @@ func checkLiveTowel(_ resources: URL, _ reference: URL) throws {
         runs.append(["cancelled":cancel,"firstPreviewMs":first!, "firstSceneUpdateMs":firstDisplay!, "elapsedMs":elapsed,
                      "previewSteps":steps, "verifiedSceneSteps":displayed.sorted()])
     }
+    session.mode = "Pinned towel"
+    session.pandaMeshSide = 11
+    let openStart = ProcessInfo.processInfo.systemUptime
+    var opened = false
+    session.openRecording(reference) { opened = true }
+    while session.running && ProcessInfo.processInfo.systemUptime - openStart < 60 {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+    }
+    let openMs = (ProcessInfo.processInfo.systemUptime - openStart) * 1000
+    try require(opened && session.mode == "Panda fold trial" && session.pandaMeshSide == side &&
+                session.history?.recordingHash == expected.history.recordingHash,
+                "Opening the document did not restore its mesh and scene.")
+    var inspected = [[String:Any]]()
+    for finger in TowelFinger.allCases {
+        guard let peak = expected.history.loads[finger.rawValue].peakFrame else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        session.finger = finger
+        session.inspectFinger(at: peak)
+        let until = Date().addingTimeInterval(5)
+        while !matchesDisplay(expected.recording, expected.recording.frames[peak]) && Date() < until {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        try require(session.focusFinger && session.frame == peak &&
+                    matchesDisplay(expected.recording, expected.recording.frames[peak]),
+                    "The selected fingertip peak did not display its recorded mesh.")
+        inspected.append(["finger":finger.name, "frame":peak, "forceN":expected.history.loads[finger.rawValue].peak])
+    }
     let result: [String:Any] = ["runs":runs,"frames":expected.recording.frames.count,
+                               "openMs":openMs,"meshSide":side,"inspectedPeaks":inspected,
                                "recordingSHA256":expected.history.recordingHash]
     print(String(decoding:try JSONSerialization.data(withJSONObject:result,options:[.sortedKeys]),as:UTF8.self))
 }
