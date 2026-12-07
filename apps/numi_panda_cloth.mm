@@ -409,6 +409,7 @@ static int simulate(int argc, char **argv) {
                         std::chrono::steady_clock::now()-recordStart).count());
                 }
             }
+            capture.finish();
             auto p95 = [](std::vector<double> &v) {
                 std::sort(v.begin(), v.end());
                 return v.empty() ? 0 : v[size_t(std::ceil(.95 * v.size())) - 1];

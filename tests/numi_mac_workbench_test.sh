@@ -15,6 +15,10 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/numi-workbench.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 
+if [ -x "$app/Contents/Helpers/numi-panda-cloth" ]; then
+    python3 "$repo/tests/numi_mac_cloth_storage_test.py" "$app"
+fi
+
 source="$repo/assets/window/bench-pendulum.urdf"
 "$compiler" --urdf "$source" --output "$work/Experiment.numiproject" --metallib "$library"
 mv "$work/Experiment.numiproject" "$work/Moved Experiment.numiproject"
