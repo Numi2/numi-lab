@@ -2013,6 +2013,16 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                 guard checkStartButton(.measuredLift) else {completion(false);return}
             } else {
                 let doc=try BenchProject.read(url);try doc.verify();presentBench(doc,name:url.lastPathComponent)
+                if let lift = doc.lift, let trial = lift.trials.first, trial.samples.contains(where: { $0.position == nil }),
+                   trial.samples.compactMap(\.position).count >= 2,
+                   let editor = benchWindows.values.first(where: { $0.window.isVisible }) {
+                    Task {
+                        let ok = await editor.checkLiftReadings(lift)
+                        FileHandle.standardError.write(Data((ok ? "Inspected peak and adjacent acquired lift readings.\n" : "Lift reading navigation failed.\n").utf8))
+                        completion(ok)
+                    }
+                    return
+                }
                 if let m=doc.mechanism,let inspection=m.inspection,inspection.peaks.contains(where:{$0.row>=0}),
                   let editor=benchWindows.values.first(where:{$0.window.isVisible}) {
                     Task {

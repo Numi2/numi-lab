@@ -10,13 +10,24 @@ struct StudyTraceSource: Codable, Equatable {
     let sha256: String
     let timeColumn: String
     let signalColumn: String
-    let timeOffset: Double
+    var timeOffset: Double
     var skippedReadings: Int
     /// Present for a recording explicitly selected as the target for every candidate setting.
     var sweepRecordingReadings: Int?
     var timeUnit: String?
     var signalUnit: String?
     var timeZero: StudyTimeZero?
+    /// One-based acquisition rows when this sensor did not report on a contiguous set of rows.
+    var loggerReadings: [Int]?
+
+    func loggerReading(at index: Int) -> Int {
+        loggerReadings?[index] ?? (skippedReadings + index + 1)
+    }
+
+    mutating func setLoggerReadings(_ readings: [Int]) {
+        skippedReadings = (readings.first ?? 1) - 1
+        loggerReadings = readings.enumerated().allSatisfy { $0.element == skippedReadings + $0.offset + 1 } ? nil : readings
+    }
 
     func validate(for curve: StudyCurve) throws {
         guard !file.isEmpty, sha256.count == 64, sha256.allSatisfy({ "0123456789abcdef".contains($0) }),
@@ -24,6 +35,13 @@ struct StudyTraceSource: Codable, Equatable {
               timeOffset.isFinite, (0...10001).contains(skippedReadings),
               skippedReadings + curve.time.count <= 10001, curve.time.allSatisfy({ ($0 + timeOffset).isFinite }) else {
             throw NetworkError("Invalid source information for the recorded trace.")
+        }
+        if let rows = loggerReadings {
+            guard rows.count == curve.time.count, rows.first == skippedReadings + 1,
+                  rows.last! <= (sweepRecordingReadings ?? 10001),
+                  zip(rows, rows.dropFirst()).allSatisfy({ $0 < $1 }) else {
+                throw NetworkError("The saved logger rows do not match the recorded signal.")
+            }
         }
         if timeUnit != nil || signalUnit != nil || timeZero != nil {
             guard ["s", "ms"].contains(timeUnit), ["V", "mV", "°C", "K"].contains(signalUnit),
@@ -97,33 +115,47 @@ struct StudyCSV {
         rows = Array(records.dropFirst())
     }
 
-    func numericColumn(_ name: String) throws -> [Double] {
+    func readings(in name: String, allowBlank: Bool) throws -> [Double?] {
         guard let index = headers.firstIndex(of: name) else { throw NetworkError("Missing CSV column: " + name) }
         return try rows.enumerated().map { i, row in
-            guard row.count == headers.count, let x = Double(row[index]), x.isFinite else {
-                throw NetworkError("Invalid value for " + name + " on CSV row " + String(i+2) + ".")
+            guard row.count == headers.count else { throw NetworkError("Column count changed on CSV row " + String(i + 2) + ".") }
+            if allowBlank && row[index].isEmpty { return nil }
+            guard let x = Double(row[index]), x.isFinite else {
+                throw NetworkError("Invalid value for " + name + " on CSV row " + String(i + 2) + ".")
             }
             return x
         }
     }
 
-    func suggestedSignal(excluding time: Int, unit: String) -> Int {
+    func numericColumn(_ name: String) throws -> [Double] {
+        try readings(in: name, allowBlank: false).compactMap { $0 }
+    }
+
+    func suggestedSignal(excluding time: Int, unit: String, allowMissing: Bool = false) -> Int {
         let possible = headers.indices.filter { i in
-            i != time && !rows.isEmpty && rows.allSatisfy { row in
-                row.indices.contains(i) && Double(row[i])?.isFinite == true
-            }
+            guard i != time else { return false }
+            let cells = rows.compactMap { $0.indices.contains(i) ? $0[i] : nil }
+            let readings = allowMissing ? cells.filter { !$0.isEmpty } : cells
+            return cells.count == rows.count && !readings.isEmpty && readings.allSatisfy { Double($0)?.isFinite == true }
         }
         return possible.first(where: { headers[$0].contains("(\(unit))") }) ?? possible.first ?? (time == 0 ? 1 : 0)
     }
 
-    func mapped(time: String, signal: String, zero: StudyTimeZero, file: String) throws -> (curve: StudyCurve, source: StudyTraceSource) {
+    func mapped(time: String, signal: String, zero: StudyTimeZero, file: String, allowMissing: Bool = false) throws -> (curve: StudyCurve, source: StudyTraceSource) {
         guard time != signal else { throw NetworkError("Choose different time and signal columns.") }
-        let raw = try numericColumn(time), values = try numericColumn(signal)
+        let raw = try numericColumn(time), values = try readings(in: signal, allowBlank: allowMissing)
         let offset = zero == .firstReading ? (raw.first ?? 0) : 0
-        let result = StudyCurve(time: zero == .firstReading ? raw.map { $0 - offset } : raw, value: values)
+        let times = raw.map { $0 - offset }
+        guard times.allSatisfy({ $0.isFinite && $0 >= 0 }), zip(times, times.dropFirst()).allSatisfy({ $0 < $1 }) else {
+            throw NetworkError("Logger timestamps must increase and fit the selected time origin.")
+        }
+        let kept = values.indices.filter { values[$0] != nil }
+        let result = StudyCurve(time: kept.map { times[$0] }, value: values.compactMap { $0 })
         try result.validate()
-        return (result, StudyTraceSource(file: file, sha256: sha256, timeColumn: time, signalColumn: signal,
-                                         timeOffset: offset, skippedReadings: 0))
+        var source = StudyTraceSource(file: file, sha256: sha256, timeColumn: time, signalColumn: signal,
+                                      timeOffset: offset, skippedReadings: 0)
+        source.setLoggerReadings(kept.map { $0 + 1 })
+        return (result, source)
     }
 
     func curve(time: String, signal: String) throws -> StudyCurve {
@@ -141,9 +173,12 @@ struct ThermalFitRecord: Codable {
     let holdout: StudyCurve
     let control: NetworkProject
     let controlCurve: StudyCurve
+    var trainingSource: StudyTraceSource?
+    var holdoutSource: StudyTraceSource?
 
     func validate(_ model: NetworkProject?) throws {
         try training.validate(); try holdout.validate(); try controlCurve.validate(); try control.validate()
+        try trainingSource?.validate(for: training); try holdoutSource?.validate(for: holdout)
         guard let model, model.domain == .thermal, control.domain == .thermal,
               control.nodes.first?.id == "sensor", control.duration == model.duration, control.steps == model.steps,
               !source.isEmpty, !signal.isEmpty, training.time.count + holdout.time.count <= 10001,
@@ -245,7 +280,7 @@ enum ThermalStepFit {
         return (model(one),model(two))
     }
 
-    static func make(raw: StudyCurve, file: String, signal: String, power: Double, cutoff: Double, clockOffset: Double = 0) throws -> DesignStudy {
+    static func make(raw: StudyCurve, file: String, signal: String, power: Double, cutoff: Double, originSource: StudyTraceSource? = nil) throws -> DesignStudy {
         try raw.validate()
         guard power.isFinite, power > 0, cutoff.isFinite, cutoff > 0 else {
             throw NetworkError("Enter positive watts and a calibration cutoff in elapsed seconds.")
@@ -260,8 +295,17 @@ enum ThermalStepFit {
         var study = try DesignStudy.make(paired,channel:"sensor")
         study.version = 2
         study.evaluateLimit = false
-        study.thermalFit = ThermalFitRecord(source:file,signal:signal,timeOrigin:origin + clockOffset,trainingEnd:cutoff,power:power,
-            training:train,holdout:test,control:control,controlCurve:try ThermalFitRecord.predict(control))
+        let clockOrigin = origin + (originSource?.timeOffset ?? 0)
+        func source(for indices: Range<Int>) -> StudyTraceSource? {
+            guard var kept = originSource else { return nil }
+            let rows = indices.map { kept.loggerReading(at: $0) }
+            kept.setLoggerReadings(rows)
+            kept.timeOffset = clockOrigin
+            return kept
+        }
+        study.thermalFit = ThermalFitRecord(source:file,signal:signal,timeOrigin:clockOrigin,trainingEnd:cutoff,power:power,
+            training:train,holdout:test,control:control,controlCurve:try ThermalFitRecord.predict(control),
+            trainingSource: source(for: 0..<end), holdoutSource: source(for: end..<time.count))
         study.question = "How does thermal resistance change the final sensor temperature at \(duration) s?"
         return try study.execute()
     }

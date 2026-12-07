@@ -302,14 +302,14 @@ extension DesignStudy {
         if let primary=recipe.primary { try study.selectPrimary(primary) }
         for mapping in recipe.observations ?? [] {
             let file=URL(fileURLWithPath:mapping.csv,relativeTo:recipeURL.deletingLastPathComponent()).standardizedFileURL
-            let mapped=try StudyCSV(file).mapped(time:mapping.time,signal:mapping.signal,zero:mapping.timeZero ?? .recorded,file:file.lastPathComponent)
+            let mapped=try StudyCSV(file).mapped(time:mapping.time,signal:mapping.signal,zero:mapping.timeZero ?? .recorded,file:file.lastPathComponent,allowMissing:true)
             let source=mapped.curve
             let indices=source.time.indices.filter { source.time[$0] >= (mapping.fromTime ?? 0) }
             let curve=StudyCurve(time:indices.map{ source.time[$0] },value:indices.map{ source.value[$0] })
             try curve.validate()
             if study.observations==nil { study.observations=[:] }
             study.observations?[mapping.target]=curve
-            var origin=mapped.source; origin.skippedReadings=indices.first ?? 0
+            var origin=mapped.source; origin.setLoggerReadings(indices.map { mapped.source.loggerReading(at: $0) })
             if study.observationSources == nil { study.observationSources=[:] }
             study.observationSources?[mapping.target]=origin
         }

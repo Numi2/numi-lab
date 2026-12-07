@@ -74,7 +74,8 @@ def run(exe, work, windows):
         (cols,[data[0],data[2],data[2],data[4]]),
         (cols,[[v,500000+i,w,n] for i,(v,t,w,n) in enumerate(data)]),
         (["unrelated (K)",cols[1],"unrelated (mV)",cols[3]],data),
-        (cols,[*data[:2],[None,*data[2][1:]],*data[3:]]),
+        (cols,[*data[:2],["invalid",*data[2][1:]],*data[3:]]),
+        (cols,[[None,*row[1:]] for row in data]),
     ]
     for headers,body in invalid:
         write(headers,body)

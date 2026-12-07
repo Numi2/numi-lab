@@ -22,23 +22,52 @@ final class BenchWindow: NSObject, NSWindowDelegate {
     window.center()
     check = { (try? doc.verify()) != nil }
   }
+  private func identifiedView(_ id: String) -> NSView? {
+    var pending = [window.contentView].compactMap { $0 }
+    while let node = pending.popLast() {
+      if node.identifier?.rawValue == id { return node }
+      pending.append(contentsOf: node.subviews)
+    }
+    return nil
+  }
+
+  func checkLiftReadings(_ lift: LiftRecord) async -> Bool {
+    guard let trial = lift.trials.first, let peak = lift.score(0, 0)?.worstSample else { return false }
+    let rows = trial.samples.indices.filter { trial.samples[$0].position != nil }
+    guard let last = rows.last else { return false }
+    let forward = last > peak
+    guard let neighbor = forward ? rows.first(where: { $0 > peak }) : rows.last(where: { $0 < peak }) else { return false }
+    let direction = forward ? "lift.nextReading" : "lift.previousReading"
+    let reverse = forward ? "lift.previousReading" : "lift.nextReading"
+    var state = 0
+    for _ in 0..<80 {
+      switch state {
+      case 0:
+        if let button = identifiedView("lift.inspectPeak") as? NSButton {
+          button.performClick(nil); state = 1
+        }
+      case 1:
+        if let button = identifiedView(direction) as? NSButton,
+           button.toolTip == "Go to logger reading " + String(neighbor + 1) {
+          button.performClick(nil); state = 2
+        }
+      default:
+        if let button = identifiedView(reverse) as? NSButton,
+           button.toolTip == "Go to logger reading " + String(peak + 1) { return true }
+      }
+      try? await Task.sleep(for: .milliseconds(75))
+    }
+    return false
+  }
   // Drive the visible native button, then wait for SceneKit to install the selected peak frame.
   func checkPeakButton() async -> Bool {
-    func view(_ id: String) -> NSView? {
-      var pending = [window.contentView].compactMap { $0 }
-      while let node = pending.popLast() {
-        if node.identifier?.rawValue == id { return node }
-        pending.append(contentsOf: node.subviews)
-      }
-      return nil
-    }
     var pressed = false
     for _ in 0..<40 {
-      if !pressed, let button = view("recording.inspectPeak") as? NSButton {
+      if !pressed, let button = identifiedView("recording.inspectPeak") as? NSButton {
         button.performClick(nil)
         pressed = true
       }
-      if pressed, view("recording.focusedScene") != nil { return true }
+      if pressed, identifiedView("recording.focusedScene") != nil { return true }
       try? await Task.sleep(for: .milliseconds(100))
     }
     return false
@@ -68,6 +97,8 @@ private struct BenchView: View {
   @State private var currentScore: (rms: Double, peak: Double, count: Int, worstSample: Int)?
   @State private var worstTrial: Int?
   @State private var signalPoints: [PlotPoint] = []
+  @State private var sparseMeasurements = false
+  @State private var measuredRows = [Int]()
   @State private var advanced = LiftParameters()
   @State private var massText = ""
   @State private var driveText = ""
@@ -154,17 +185,31 @@ private struct BenchView: View {
       } else {
         encoderCurrent = []
       }
-      for i in run.samples.indices
-      where i < ys.count && (i % max(1, ys.count / 500) == 0 || i == ys.count - 1 || i == currentScore?.worstSample) {
-        let s = run.samples[i]
-        if let y = LiftRecord.prediction(ys[i], channel) {
-          pts.append(.init(id: 2 * i, time: s.t, value: y, series: "Predicted"))
+      let values = ys.map { LiftRecord.prediction($0, channel) }
+      let observations = run.samples.map { LiftRecord.measured($0, channel) }
+      measuredRows = observations.indices.filter { observations[$0] != nil }
+      sparseMeasurements = measuredRows.count < observations.count
+      // Keep a sensor spike even when only one logger row in a display bucket has a reading.
+      let width = max(1, (ys.count + 119) / 120)
+      for (key, series) in [(0, values), (1, observations)] {
+        let valid = key == 1 ? measuredRows : series.indices.filter { series[$0] != nil }
+        guard let first = valid.first, let last = valid.last else { continue }
+        var indices: Set<Int> = [first, last]
+        if let peak = currentScore?.worstSample { indices.insert(peak) }
+        for start in stride(from: 0, to: valid.count, by: width) {
+          let bucket = valid[start..<min(start + width, valid.count)]
+          let less: (Int, Int) -> Bool = { series[$0]! < series[$1]! }
+          indices.insert(bucket.min(by: less)!)
+          indices.insert(bucket.max(by: less)!)
         }
-        if let m = LiftRecord.measured(s, channel) {
-          pts.append(.init(id: 2 * i + 1, time: s.t, value: m, series: "Measured"))
+        for i in indices.sorted() {
+          if let y = series[i] {
+            pts.append(.init(id: 2*i+key, time: run.samples[i].t, value: y, series: key == 0 ? "Predicted" : "Measured"))
+          }
         }
       }
     } else if let mech = doc.mechanism {
+      sparseMeasurements = false
       for (source, text) in [
         (mech.solverName, mech.trace), ("MuJoCo reference", mech.referenceTrace ?? ""),
       ] {
@@ -183,7 +228,7 @@ private struct BenchView: View {
     signalPoints = pts
   }
   private func execute(
-    _ proposed: BenchProject? = nil,
+    _ proposed: BenchProject? = nil, selectingTrial: Int? = nil,
     _ action: @escaping @Sendable (BenchProject) throws -> BenchProject
   ) {
     busy = true
@@ -191,6 +236,7 @@ private struct BenchView: View {
     Task {
       do {
         doc = try await Task.detached(priority: .userInitiated) { try action(input) }.value
+        if let selectingTrial { trial = selectingTrial }
         if let p = doc.lift?.parameters { advanced = p }
         changed = false
         status = "Run complete"
@@ -200,8 +246,8 @@ private struct BenchView: View {
       busy = false
     }
   }
-  private func run(_ fitting: Bool = false, fitCurrent: Bool = false) {
-    var saved = doc
+  private func run(_ fitting: Bool = false, fitCurrent: Bool = false, proposed: BenchProject? = nil, selectingTrial: Int? = nil) {
+    var saved = proposed ?? doc
     if var lift = saved.lift {
       guard let mass = Double(massText), mass > 0 else {
         status = "Enter a positive load in kilograms."
@@ -223,7 +269,7 @@ private struct BenchView: View {
       mech.steps = durationSteps
       saved.mechanism = mech
     }
-    execute(saved) { input in
+    execute(saved, selectingTrial: selectingTrial) { input in
       var d = input
       if fitCurrent { d.lift!.currentResponse = try LiftCurrentResponse.fit(d.lift!) }
       if fitting { try d.lift!.fit() } else { try d.run() }
@@ -264,10 +310,10 @@ private struct BenchView: View {
       let new = try mapping.read(url, calibration: forFit)
       if lift.onlyAuthoredSchedules { lift.trials = [] }
       lift.trials.append(new)
-      doc.lift = lift
-      trial = lift.trials.count - 1
+      var proposed = doc
+      proposed.lift = lift
       mapOpen = false
-      run()
+      run(proposed: proposed, selectingTrial: lift.trials.count - 1)
     } catch {
       status = error.localizedDescription
       mapOpen = false
@@ -289,6 +335,7 @@ private struct BenchView: View {
   private var mapSheet: some View {
     Form {
       Text("Map sensor columns").font(.title2)
+      Text("Time and applied voltage are required on every row. Leave unmeasured sensor cells empty.").font(.caption)
       mapField("Time", \.time, required: true)
       mapField("Applied motor voltage (V)", \.voltage, required: true)
       mapField("Position", \.position)
@@ -318,9 +365,21 @@ private struct BenchView: View {
     }.padding(20).frame(width: 460)
   }
   private func plot() -> some View {
-    Chart(signalPoints) { p in
-      LineMark(x: .value("Time (s)", p.time), y: .value("Value", p.value)).foregroundStyle(
-        by: .value("Source", p.series))
+    Chart {
+      ForEach(signalPoints) { p in
+        if sparseMeasurements && p.series == "Measured" {
+          PointMark(x: .value("Time (s)", p.time), y: .value("Value", p.value))
+            .symbolSize(16).foregroundStyle(by: .value("Source", p.series))
+        } else {
+          LineMark(x: .value("Time (s)", p.time), y: .value("Value", p.value))
+            .foregroundStyle(by: .value("Source", p.series))
+        }
+      }
+      if let lift = doc.lift, lift.trials.indices.contains(trial), !signalPoints.isEmpty {
+        let samples = lift.trials[trial].samples
+        RuleMark(x: .value("Recording time", samples[sampleIndex(samples)].t))
+          .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3])).foregroundStyle(.secondary)
+      }
     }
     .chartXAxisLabel("Time (s)").frame(minHeight: 150, maxHeight: 300)
   }
@@ -333,6 +392,32 @@ private struct BenchView: View {
       if samples[mid].t <= t { lo = mid + 1 } else { hi = mid }
     }
     return max(0, lo - 1)
+  }
+  private func select(_ row: Int, in samples: [LiftSample]) {
+    guard let end = samples.last?.t, end > 0 else { return }
+    playing = false
+    fraction = min(1, (samples[row].t / end).nextUp)
+  }
+
+  private func readingButtons(at index: Int, samples: [LiftSample]) -> some View {
+    var lo = 0, hi = measuredRows.count
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if measuredRows[mid] < index { lo = mid + 1 } else { hi = mid }
+    }
+    let next = lo < measuredRows.count && measuredRows[lo] == index ? lo + 1 : lo
+    return HStack {
+      readingButton("Previous reading", id: "lift.previousReading", row: lo > 0 ? measuredRows[lo-1] : nil, samples: samples)
+      readingButton("Next reading", id: "lift.nextReading", row: next < measuredRows.count ? measuredRows[next] : nil, samples: samples)
+    }
+  }
+
+  private func readingButton(_ title: String, id: String, row: Int?, samples: [LiftSample]) -> some View {
+    InspectPeakButton(identifier: id, usePeakShortcut: false,
+                      explanation: row.map { "Go to logger reading " + String($0 + 1) } ?? "End of measured readings",
+                      title: title) {
+      if let row { select(row, in: samples) }
+    }.fixedSize().disabled(row == nil)
   }
   private func carriage(_ lift: LiftRecord) -> some View {
     let samples = lift.trials[trial].samples
@@ -441,6 +526,10 @@ private struct BenchView: View {
             {
               let i = sampleIndex(lift.trials[trial].samples)
               let sample = lift.trials[trial].samples[i]
+              if let source = lift.trials[trial].source {
+                Text("\(source.file) · logger reading \(i + 1) of \(lift.trials[trial].samples.count)")
+                  .font(.caption).foregroundStyle(.secondary)
+              }
               let value = LiftRecord.prediction(lift.predictions[trial][i], channel)
               HStack {
                 Button(playing ? "Pause" : "Play") {
@@ -463,18 +552,20 @@ private struct BenchView: View {
                 fit.calibrationRuns.joined(separator: ", ")).foregroundStyle(.secondary)
             }
             if let s = currentScore {
-              Button("Inspect largest error") {
-                playing = false
-                let samples = lift.trials[trial].samples
-                if let end = samples.last?.t, end > 0 {
-                  fraction = min(1, (samples[s.worstSample].t / end).nextUp)
+              HStack {
+                InspectPeakButton(identifier: "lift.inspectPeak", explanation: "Inspect the largest measured error (⇧⌘E)",
+                                  title: "Inspect largest error") {
+                  select(s.worstSample, in: lift.trials[trial].samples)
+                }.fixedSize()
+                if sparseMeasurements {
+                  readingButtons(at: sampleIndex(lift.trials[trial].samples), samples: lift.trials[trial].samples)
                 }
               }
               Text(
                 "RMS error \(s.0.formatted())   ·   Peak error \(s.1.formatted())   ·   \(s.2) measurements"
               )
             } else {
-              Text("Prediction only for this signal").foregroundStyle(.secondary)
+              Text(lift.predictions.isEmpty ? "Run the lift to calculate predictions." : "Prediction only for this signal").foregroundStyle(.secondary)
             }
             if let worst = worstTrial {
               Button("Largest RMS for this signal · " + lift.trials[worst].name) {

@@ -245,7 +245,7 @@ struct ExperimentSetupView:View {
             guard open.runModal() == .OK,let file=open.url else { return }
             let csv=try StudyCSV(file)
             guard let fields=try StudyCSVSelection.choose(csv,unit:spec.unit,fit:false) else { return }
-            let mapped=try csv.mapped(time:fields.time,signal:fields.signal,zero:fields.zero,file:file.lastPathComponent)
+            let mapped=try csv.mapped(time:fields.time,signal:fields.signal,zero:fields.zero,file:file.lastPathComponent,allowMissing:true)
             if working.observations==nil { working.observations=[:] }
             working.observations?[spec.id]=mapped.curve
             if working.observationSources == nil { working.observationSources=[:] }

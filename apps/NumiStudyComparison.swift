@@ -102,6 +102,9 @@ struct StudyComparison: Identifiable {
     let loggerOrigin: Double?
     let loggerOffset: Int?
     var id: String { "\(run)/\(source.rawValue)/\(signal.id)" }
+    func loggerReading(at index: Int) -> Int? {
+        origin?.loggerReading(at: index) ?? loggerOffset.map { $0 + index + 1 }
+    }
     var designName: String { run == 0 ? "Baseline" : "Alternative \(run)" }
 
     struct Detail {
@@ -169,8 +172,8 @@ extension DesignStudy {
             if i == 0 {
                 add(.measured, measurement, measurementName, origin: measurementSource)
                 add(.external, externalReference, referenceName, origin: referenceSource)
-                add(.holdout, thermalFit?.holdout, thermalFit?.source, loggerOffset: thermalFit?.training.time.count)
-                add(.training, thermalFit?.training, thermalFit?.source, loggerOffset: 0)
+                add(.holdout, thermalFit?.holdout, thermalFit?.source, loggerOffset: thermalFit?.training.time.count, origin: thermalFit?.holdoutSource)
+                add(.training, thermalFit?.training, thermalFit?.source, loggerOffset: 0, origin: thermalFit?.trainingSource)
             }
             if i == 0 || observationSources?[primary.id]?.sweepRecordingReadings != nil {
                 add(.observed, observations?[primary.id], origin: observationSources?[primary.id])
@@ -242,7 +245,7 @@ struct RecordingScore: Encodable, Identifiable {
         rms = summary.rms
         maximum = summary.maximum
         worstTime = worst.time
-        loggerReading = origin.skippedReadings + worst.observationIndex + 1
+        loggerReading = origin.loggerReading(at: worst.observationIndex)
     }
 }
 

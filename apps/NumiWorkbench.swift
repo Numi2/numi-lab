@@ -212,7 +212,7 @@ struct MechanismRecord: Codable {
   }
 }
 
-struct LiftMapping: Codable {
+struct LiftMapping: Codable, Equatable {
   var time = "time_s", voltage = "voltage_V", position = "position_m", velocity = "speed_m_s",
     current = "current_A", winding = "winding_C", housing = "case_C"
   var timeScale = 1.0, positionScale = 1.0, velocityScale = 1.0
@@ -221,23 +221,22 @@ struct LiftMapping: Codable {
     guard [timeScale, positionScale, velocityScale].allSatisfy({ $0.isFinite && $0 > 0 }) else {
       throw NetworkError("Unit conversion factors must be positive.")
     }
-    let u = try csv.curve(time: time, signal: voltage)
-    func values(_ key: String) throws -> [Double]? {
-      try csv.headers.contains(key) ? csv.curve(time: time, signal: key).value : nil
+    let fields = [time, voltage] + [position, velocity, current, winding, housing].filter { csv.headers.contains($0) }
+    guard Set(fields).count == fields.count else { throw NetworkError("Choose a separate column for each lift signal.") }
+    let times = try csv.numericColumn(time), volts = try csv.numericColumn(voltage)
+    guard let origin = times.first else { throw NetworkError("Choose a recording with at least two timestamps.") }
+    func values(_ key: String) throws -> [Double?] {
+      try csv.headers.contains(key) ? csv.readings(in: key, allowBlank: true) : Array(repeating: nil, count: times.count)
     }
-    let x = try values(position)
-    let v = try values(velocity)
-    let a = try values(current)
-    let w = try values(winding)
-    let c = try values(housing)
-    let rows = u.time.indices.map { i in
-      LiftSample(
-        t: (u.time[i] - u.time[0]) * timeScale, volts: u.value[i],
-        position: x.map { $0[i] * positionScale }, velocity: v.map { $0[i] * velocityScale },
-        current: a?[i], winding: w?[i], housing: c?[i])
+    let x = try values(position), v = try values(velocity), a = try values(current)
+    let w = try values(winding), c = try values(housing)
+    let rows = times.indices.map { i in
+      LiftSample(t: (times[i] - origin) * timeScale, volts: volts[i],
+                 position: x[i].map { $0 * positionScale }, velocity: v[i].map { $0 * velocityScale },
+                 current: a[i], winding: w[i], housing: c[i])
     }
-    let trial = LiftTrial(
-      name: url.deletingPathExtension().lastPathComponent, calibration: calibration, samples: rows)
+    let source = LiftTrial.Source(file: url.lastPathComponent, sha256: csv.sha256, timeOrigin: origin, mapping: self)
+    let trial = LiftTrial(name: url.deletingPathExtension().lastPathComponent, calibration: calibration, samples: rows, source: source)
     try trial.validate()
     return trial
   }
@@ -273,12 +272,13 @@ struct BenchProject: Codable {
   static func read(_ url: URL) throws -> Self {
     guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 128 << 20
     else { throw NetworkError("Workbench file exceeds 128 MiB.") }
-    let doc = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    var doc = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
     try doc.check()
     if let lift = doc.lift {
       try lift.parameters.validate()
       try lift.currentResponse?.validate()
-      for t in lift.trials { try t.validate() }
+      try lift.validateTrials()
+      if !lift.hasCompletePredictions { doc.lift?.predictions = [] }
     }
     if let m = doc.mechanism, m.recording != nil || m.inspection != nil { _ = try LogAnalysis(m) }
     return doc

@@ -516,8 +516,8 @@ extension DesignStudy {
             }
             let url = URL(fileURLWithPath:args[1]), dest = URL(fileURLWithPath:args[6])
             guard url.resolvingSymlinksInPath() != dest.resolvingSymlinksInPath() else { throw NetworkError("Choose a separate output study.") }
-            let mapped = try StudyCSV(url).mapped(time:args[2],signal:args[3],zero:.firstReading,file:url.lastPathComponent)
-            let study = try ThermalStepFit.make(raw:mapped.curve,file:url.lastPathComponent,signal:args[3],power:power,cutoff:cutoff,clockOffset:mapped.source.timeOffset)
+            let mapped = try StudyCSV(url).mapped(time:args[2],signal:args[3],zero:.firstReading,file:url.lastPathComponent,allowMissing:true)
+            let study = try ThermalStepFit.make(raw:mapped.curve,file:url.lastPathComponent,signal:args[3],power:power,cutoff:cutoff,originSource:mapped.source)
             try study.save(dest)
             return true
         }
@@ -580,10 +580,18 @@ extension DesignStudy {
                 throw NetworkError("Choose a .numistudy output separate from the CSV.")
             }
             var s = try read(url(1))
-            let curve = args.count == 6 ? try StudyCSV(url(2)).curve(time:args[4],signal:args[5]) :
-                                         try StudyCurve.measured(url(2), unit:s.unit)
-            if op == "--study-reference" { s.externalReference = curve; s.referenceName = url(2).lastPathComponent; s.referenceSource=nil }
-            else { s.measurement = curve; s.measurementName = url(2).lastPathComponent; s.measurementSource=nil }
+            let csv = try StudyCSV(url(2))
+            if args.count == 4, csv.headers != ["time (s)", "value (\(s.unit))"] {
+                throw NetworkError("Supply time and signal column names for this CSV.")
+            }
+            let mapped = try csv.mapped(time: args.count == 6 ? args[4] : csv.headers[0],
+                                        signal: args.count == 6 ? args[5] : csv.headers[1],
+                                        zero: .recorded, file: url(2).lastPathComponent, allowMissing: true)
+            if op == "--study-reference" {
+                s.externalReference = mapped.curve; s.referenceName = url(2).lastPathComponent; s.referenceSource = mapped.source
+            } else {
+                s.measurement = mapped.curve; s.measurementName = url(2).lastPathComponent; s.measurementSource = mapped.source
+            }
             try s.save(url(3))
         }
         print("Study check passed.")

@@ -5,6 +5,7 @@ import CryptoKit
 struct NetworkMeasurement {
     struct Channel: Encodable, Identifiable {
         let nodeID: String, name: String, unit: String, sourceColumn: String, sampling: String
+        let missingInInterval: Int, outsideInterval: Int
         let readings: Int, excluded: Int, lowerFrame: Int, upperFrame: Int, nearestFrame: Int
         let loggerReading: Int, loggerTime: Double, loggerValue: Double
         let rms: Double, time: Double, prediction: Double, measurement: Double, signedError: Double
@@ -23,7 +24,7 @@ struct NetworkMeasurement {
     }
     let report: Report
     let inputReadings: Int
-    let firstCoveredReading: Int
+    private let loggerRows: [String:[Int]]
     let observations: [String:StudyCurve]
     let summaries: [String:StudyErrorSummary]
 
@@ -38,11 +39,13 @@ struct NetworkMeasurement {
         study.evaluateLimit = false
         study.observations = observations
         study.observationSources = Dictionary(uniqueKeysWithValues: measured.map { channel in
-            (channel.nodeID, StudyTraceSource(file: report.file, sha256: report.sha256, timeColumn: report.timeColumn,
-                                               signalColumn: channel.sourceColumn, timeOffset: report.timeOffsetSeconds,
-                                               skippedReadings: firstCoveredReading, sweepRecordingReadings: inputReadings,
-                                               timeUnit: report.mapping.timeUnit, signalUnit: report.mapping.signals[channel.nodeID]?.unit,
-                                               timeZero: report.mapping.zero))
+            var source = StudyTraceSource(file: report.file, sha256: report.sha256, timeColumn: report.timeColumn,
+                                          signalColumn: channel.sourceColumn, timeOffset: report.timeOffsetSeconds,
+                                          skippedReadings: 0, sweepRecordingReadings: inputReadings,
+                                          timeUnit: report.mapping.timeUnit, signalUnit: report.mapping.signals[channel.nodeID]?.unit,
+                                          timeZero: report.mapping.zero)
+            source.setLoggerReadings(loggerRows[channel.nodeID]!)
+            return (channel.nodeID, source)
         })
         try study.validate()
         return study
@@ -177,23 +180,27 @@ struct NetworkMeasurement {
         let covered = times.indices.filter { times[$0] >= 0 && times[$0] <= model.duration }
         guard covered.count >= 2 else { throw NetworkError("At least two readings must fall inside the simulation.") }
         inputReadings = times.count
-        firstCoveredReading = covered[0]
-        let observedTime = covered.map { times[$0] }
+        var rowsByNode = [String:[Int]]()
         var channels = [Channel](), curves = [String: StudyCurve](), ignored = [String]()
         let byColumn = Dictionary(uniqueKeysWithValues: mapping.signals.map { ($0.value.column, $0.key) })
         for column in csv.headers where column != mapping.timeColumn {
             guard let id = byColumn[column], let signal = mapping.signals[id],
                   let i = model.nodes.firstIndex(where: { $0.id == id }) else { ignored.append(column); continue }
             let node = model.nodes[i], domain = node.domain ?? model.domain
-            let values = try csv.numericColumn(column)
+            let samples = try csv.readings(in: column, allowBlank: true)
+            let indices = covered.filter { samples[$0] != nil }
+            guard indices.count >= 2 else {
+                throw NetworkError("Column " + column + " needs at least two sensor readings inside the simulation.")
+            }
+            let values = indices.map { samples[$0]! }
             let observed: [Double]
             switch (domain, signal.unit) {
-            case (.thermal, "°C"), (.electrical, "V"): observed = covered.map { values[$0] }
-            case (.thermal, "K"): observed = covered.map { values[$0] - 273.15 }
-            case (.electrical, "mV"): observed = covered.map { values[$0] / 1000 }
+            case (.thermal, "°C"), (.electrical, "V"): observed = values
+            case (.thermal, "K"): observed = values.map { $0 - 273.15 }
+            case (.electrical, "mV"): observed = values.map { $0 / 1000 }
             default: throw NetworkError("Label " + column + (domain == .thermal ? " in °C or K." : " in V or mV."))
             }
-            let curve = StudyCurve(time: observedTime, value: observed)
+            let curve = StudyCurve(time: indices.map { times[$0] }, value: observed)
             let predicted = StudyCurve(time: grid, value: trace.rows.map { $0[i] })
             var worst: StudyDifferenceSample?
             let summary = try predicted.aligned(to: curve, using: model.samplingPolicy(for: node.id)) { reading in
@@ -203,12 +210,14 @@ struct NetworkMeasurement {
             let nearest = peak.time - grid[peak.lowerFrame] <= grid[peak.upperFrame] - peak.time ? peak.lowerFrame : peak.upperFrame
             channels.append(Channel(nodeID: node.id, name: node.name, unit: domain.unit, sourceColumn: column,
                                     sampling: model.samplingPolicy(for: node.id).rawValue,
+                                    missingInInterval: covered.count - indices.count, outsideInterval: times.count - covered.count,
                                     readings: summary.count, excluded: times.count - summary.count, lowerFrame: peak.lowerFrame,
                                     upperFrame: peak.upperFrame, nearestFrame: nearest,
-                                    loggerReading: covered[peak.observationIndex] + 1, loggerTime: rawTimes[covered[peak.observationIndex]],
-                                    loggerValue: values[covered[peak.observationIndex]], rms: summary.rms, time: peak.time,
+                                    loggerReading: indices[peak.observationIndex] + 1, loggerTime: rawTimes[indices[peak.observationIndex]],
+                                    loggerValue: values[peak.observationIndex], rms: summary.rms, time: peak.time,
                                     prediction: peak.prediction, measurement: peak.observation, signedError: peak.error))
             curves[node.id] = curve
+            rowsByNode[node.id] = indices.map { $0 + 1 }
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -217,6 +226,7 @@ struct NetworkMeasurement {
                         mapping: mapping, timeOffsetSeconds: origin / scale,
                         model: model, modelSHA256: modelDigest,
                         ignoredColumns: ignored, channels: channels)
+        loggerRows = rowsByNode
         observations = curves
         summaries = Dictionary(uniqueKeysWithValues: channels.map {
             ($0.nodeID, StudyErrorSummary(count:$0.readings, rms:$0.rms, maximum:abs($0.signedError)))

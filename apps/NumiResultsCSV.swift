@@ -81,7 +81,7 @@ enum NumiResultsCSV {
                               field(comparison.signal.unit), field(comparison.source.rawValue),
                               field(comparison.sourceName), field(comparison.policy.rawValue)].joined(separator: ",") + ","
                 _ = try comparison.prediction.aligned(to: comparison.other, using: comparison.policy) { sample in
-                    let loggerReading = comparison.loggerOffset.map { String($0 + sample.observationIndex + 1) } ?? ""
+                    let loggerReading = comparison.loggerReading(at: sample.observationIndex).map { String($0) } ?? ""
                     let loggerTime = comparison.loggerOrigin.map { String($0 + sample.time) } ?? ""
                     let row = [String(sample.observationIndex + 1), loggerReading, loggerTime, String(sample.time), String(sample.prediction),
                                String(sample.observation), String(sample.error), String(sample.lowerFrame),

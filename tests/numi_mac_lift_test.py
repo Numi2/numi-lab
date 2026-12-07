@@ -43,6 +43,23 @@ with tempfile.TemporaryDirectory() as tmp:
     run("--verify-bench", hold)
     zero = read(hold)["predictions"][0]
     assert all(v["position"] == v["velocity"] == v["current"] == 0 for v in zero)
+    sparse_csv = root / "mixed sensors.csv"
+    sparse_csv.write_text("time_s,voltage_V,position_m,current_A\n12,1,0,\n12.01,1,,.4\n12.02,0,0.003,\n")
+    mixed = root / "mixed.numibench"
+    run("--import-lift-run", doc, sparse_csv, "test", mixed)
+    imported = read(mixed)["trials"][0]
+    assert imported["source"]["timeOrigin"] == 12 and imported["source"]["file"] == sparse_csv.name
+    assert [r.get("position") for r in imported["samples"]] == [0, None, .003]
+    assert [r.get("current") for r in imported["samples"]] == [None, .4, None]
+    run("--verify-bench", mixed)
+    sparse_csv.write_text("time_s,voltage_V,position_m\n0,1,0\n.01,,.01\n")
+    run("--import-lift-run", doc, sparse_csv, "test", mixed, ok=False)
+    sparse_csv.write_text("time_s,voltage_V,position_m\n0,1,0\n.01,1,no-data\n")
+    run("--import-lift-run", doc, sparse_csv, "test", mixed, ok=False)
+    sparse_csv.write_text("time_s,voltage_V\n0,1\n.01,0\n")
+    run("--import-lift-run", doc, sparse_csv, "test", mixed)
+    run("--import-lift-run", mixed, sparse_csv, "test", mixed)
+    assert len(read(mixed)["trials"]) == 2
     d = json.loads(doc.read_text())
     d["lift"]["parameters"]["mass"] *= 2
     doc.write_text(json.dumps(d))

@@ -84,6 +84,41 @@ def check(exe, work, window):
         exported = list(csv.DictReader(f))
     recorded = [r for r in exported if "Recorded channel" in r.values()]
     assert len(recorded) == (10+8)*4, len(recorded)
+    # Each logger row may carry voltage, temperature, both, or neither.
+    staggered = work / "Staggered.csv"
+    heat_times = {0, 1.25, 4, 6.625, 9, 10}
+    volt_times = {0, 1, 1.25, 3, 5, 8, 10}
+    with staggered.open("w", newline="") as table:
+        writer = csv.writer(table)
+        writer.writerow(["Supply (mV)", "time (ms)", "heater [K]"])
+        for t in times:
+            temp = 273.15 + observed(t) + (100 if t == 9 else 0)
+            writer.writerow([12000 if t in volt_times else "", t*1000, temp if t in heat_times else ""])
+    multirate = work / "Staggered.numistudy"
+    report = json.loads(run("--compare-network", project, staggered))
+    by_id = {c["nodeID"]: c for c in report["channels"]}
+    assert by_id["heater"]["loggerReading"] == times.index(9)+1
+    assert by_id["heater"]["missingInInterval"] == len(valid)-len(heat_times)
+    assert by_id["supply"]["readings"] == len(volt_times)-1
+    run("--make-recording-study", project, staggered, "heater", multirate, "4")
+    run("--verify-study", multirate)
+    multi_scores = json.loads(run("--score-recording-study", multirate))
+    for item in multi_scores:
+        if item["signalID"] == "heater":
+            assert item["loggerReading"] == times.index(9)+1 and item["count"] == len(heat_times)
+    multi_csv = work / "Staggered errors.csv"
+    run("--export-study-errors", multirate, multi_csv)
+    with multi_csv.open(newline="") as f:
+        points = [r for r in csv.DictReader(f) if r["comparison"] == "Recorded channel"]
+    for row in points:
+        t = float(row["logger_time_s"])
+        assert t == times[int(row["logger_reading"])-1]
+        assert t in (heat_times if row["signal"] == "heater" else volt_times)
+    damaged = json.loads(multirate.read_text())
+    damaged["observationSources"]["heater"]["loggerReadings"][1] = 1
+    corrupt = work / "Invalid row index.numistudy"
+    write(corrupt, damaged)
+    run("--verify-study", corrupt, succeeds=False)
     # Historical observation mappings are baseline-only. Preserve their export scope.
     historic = json.loads(study.read_text())
     historic.pop("recordingFitEnd")

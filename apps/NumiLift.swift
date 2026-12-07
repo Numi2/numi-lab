@@ -49,10 +49,20 @@ struct LiftSample: Codable, Equatable {
   var housing: Double?
 }
 struct LiftTrial: Codable, Equatable {
+  struct Source: Codable, Equatable {
+    let file: String, sha256: String, timeOrigin: Double, mapping: LiftMapping
+  }
   var name: String
   var calibration: Bool
   var samples: [LiftSample]
+  var source: Source?
   func validate() throws {
+    if let source {
+      guard !source.file.isEmpty, source.sha256.count == 64,
+            source.sha256.allSatisfy({ "0123456789abcdef".contains($0) }), source.timeOrigin.isFinite,
+            [source.mapping.timeScale, source.mapping.positionScale, source.mapping.velocityScale].allSatisfy({ $0.isFinite && $0 > 0 })
+      else { throw NetworkError("Invalid source information for the lift recording.") }
+    }
     guard (2...10001).contains(samples.count), samples[0].t == 0, let last = samples.last,
       last.t <= 900,
       samples.allSatisfy({ s in
@@ -196,9 +206,7 @@ struct LiftRecord: Codable {
     }
   }
   var onlyAuthoredSchedules: Bool {
-    trials.allSatisfy { t in
-      t.samples.allSatisfy { s in (0..<5).allSatisfy { Self.measured(s, $0) == nil } }
-    }
+    trials.count == 2 && trials == Self.example().trials
   }
   mutating func fit() throws {
     let train = trials.filter(\.calibration)
@@ -375,7 +383,18 @@ struct LiftRecord: Codable {
     return n > 0 ? (sqrt(squares / Double(n)), peak, n, worst) : nil
   }
 
+  var hasCompletePredictions: Bool {
+    predictions.count == trials.count && zip(trials, predictions).allSatisfy { $0.samples.count == $1.count }
+  }
+  func validateTrials() throws {
+    guard (1...64).contains(trials.count), trials.reduce(0, { $0 + $1.samples.count }) <= 60000 else {
+      throw NetworkError("Use at most 64 runs and 60,000 total samples.")
+    }
+    for trial in trials { try trial.validate() }
+  }
   func csv() throws -> String {
+    try validateTrials()
+    guard hasCompletePredictions else { throw NetworkError("Run the lift before exporting results.") }
     var text = "run,role,time_s,voltage_V,signal,predicted,measured,residual\n"
     for i in trials.indices {
       let trial = trials[i]

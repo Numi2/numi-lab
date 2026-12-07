@@ -122,10 +122,10 @@ private final class StudySession: ObservableObject {
             let mapped: (curve: StudyCurve, source: StudyTraceSource)
             if csv.headers == ["time (s)","value (\(study.unit))"],
                (try csv.numericColumn(csv.headers[0]).first ?? -1) >= 0 {
-                mapped = try csv.mapped(time:csv.headers[0],signal:csv.headers[1],zero:.recorded,file:url.lastPathComponent)
+                mapped = try csv.mapped(time:csv.headers[0],signal:csv.headers[1],zero:.recorded,file:url.lastPathComponent,allowMissing:true)
             } else {
                 guard let fields = try StudyCSVSelection.choose(csv,unit:study.unit,fit:false) else { return }
-                mapped = try csv.mapped(time:fields.time,signal:fields.signal,zero:fields.zero,file:url.lastPathComponent)
+                mapped = try csv.mapped(time:fields.time,signal:fields.signal,zero:fields.zero,file:url.lastPathComponent,allowMissing:true)
             }
             if reference {
                 updated.externalReference=mapped.curve; updated.referenceName=url.lastPathComponent; updated.referenceSource=mapped.source
@@ -492,7 +492,7 @@ struct StudyCSVSelection {
         for picker in [time,signal] { picker.addItems(withTitles:csv.headers) }
         let timeIndex = csv.headers.firstIndex { ["time","time (s)","time_s","t","seconds"].contains($0.lowercased()) } ?? 0
         time.selectItem(at:timeIndex)
-        let outputIndex = csv.headers.firstIndex(of:"value (\(unit))") ?? csv.suggestedSignal(excluding: timeIndex, unit: unit)
+        let outputIndex = csv.headers.firstIndex(of:"value (\(unit))") ?? csv.suggestedSignal(excluding: timeIndex, unit: unit, allowMissing: true)
         signal.selectItem(at:outputIndex)
         let power = NSTextField(string:""), cutoff = NSTextField(string:"")
         power.placeholderString = "Applied power"; cutoff.placeholderString = "Elapsed seconds"
@@ -531,8 +531,8 @@ struct StudyCSVSelection {
                 let csv = try await Task.detached(priority:.userInitiated) { try StudyCSV(url) }.value
                 guard let fields = try choose(csv,unit:"°C",fit:true), let power = fields.power, let end = fields.cutoff else { return }
                 let study = try await Task.detached(priority:.userInitiated) {
-                    let data = try csv.mapped(time:fields.time,signal:fields.signal,zero:.firstReading,file:url.lastPathComponent)
-                    return try ThermalStepFit.make(raw:data.curve,file:url.lastPathComponent,signal:fields.signal,power:power,cutoff:end,clockOffset:data.source.timeOffset)
+                    let data = try csv.mapped(time:fields.time,signal:fields.signal,zero:.firstReading,file:url.lastPathComponent,allowMissing:true)
+                    return try ThermalStepFit.make(raw:data.curve,file:url.lastPathComponent,signal:fields.signal,power:power,cutoff:end,originSource:data.source)
                 }.value
                 present(study)
             } catch { failure(error.localizedDescription) }

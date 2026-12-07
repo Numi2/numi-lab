@@ -601,7 +601,10 @@ private struct NetworkWorkbench: View {
                             Text("Largest error at \(reading.time.formatted(.number.precision(.significantDigits(1...8)))) s · simulated \(reading.prediction.formatted(.number.precision(.significantDigits(1...5)))) \(reading.unit) · measured \(reading.measurement.formatted()) \(reading.unit)")
                                 .font(.caption).textSelection(.enabled)
                             Text("Signed error \(reading.signedError.formatted(.number.precision(.significantDigits(1...5)))) \(reading.unit) · RMS \(reading.rms.formatted(.number.precision(.significantDigits(1...5)))) \(reading.unit) · \(reading.readings) readings · \(reading.excluded) excluded")
-                                .font(.caption).foregroundStyle(.secondary)
+                            if reading.missingInInterval > 0 {
+                                Text("\(reading.missingInInterval) blank sensor readings inside the selected time interval")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                         NetworkSignalsView(trace:trace,primary:channel,sample:$session.sample,
                                            observations:session.measurement?.observations ?? [:], summaries:session.measurement?.summaries ?? [:],

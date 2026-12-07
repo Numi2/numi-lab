@@ -84,7 +84,7 @@ struct StudyErrorView: View {
                     Slider(value: Binding(get: { Double(index) }, set: { cursor = Int($0.rounded()) }),
                            in: 0...Double(detail.rows.count - 1), step: 1).accessibilityLabel("Comparison reading")
                     Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 5) {
-                        GridRow { Text("Time"); Text("\(format(reading.time)) s"); Text(selected.loggerOffset == nil ? "Trace reading" : "Logger reading"); Text("\((selected.loggerOffset ?? 0) + reading.observationIndex + 1)") }
+                        GridRow { Text("Time"); Text("\(format(reading.time)) s"); Text(selected.loggerOffset == nil ? "Trace reading" : "Logger reading"); Text("\(selected.loggerReading(at: reading.observationIndex) ?? (reading.observationIndex + 1))") }
                         GridRow { Text("Prediction"); Text("\(format(reading.prediction)) \(selected.signal.unit)")
                             Text(selected.source.rawValue); Text("\(format(reading.observation)) \(selected.signal.unit)") }
                         GridRow { Text("Signed error"); Text("\(format(reading.error)) \(selected.signal.unit)")
