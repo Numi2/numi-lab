@@ -62,6 +62,7 @@ struct DesignStudy: Codable {
     var selectedSignals: [String]?
     var observations: [String:StudyCurve]?
     var observationSources: [String:StudyTraceSource]?
+    var recordingFitEnd: Double?
     var measurementSource: StudyTraceSource?
     var referenceSource: StudyTraceSource?
     var commands: [String:TimedInput]?
@@ -116,6 +117,11 @@ struct DesignStudy: Codable {
                       wave.mode != .hold || wave.events.allSatisfy({ abs($0/0.02-($0/0.02).rounded())<1e-8 }) else {
                     throw NetworkError("Use normalized commands in [−1, 1], up to 10,000 controls; held changes must land on a 20 ms control tick.")
                 }
+            }
+        }
+        if let end = recordingFitEnd {
+            guard end.isFinite, end >= 0, let model = network, end < model.duration, hasRecordingSweep else {
+                throw NetworkError("A fit interval needs a shared network recording and a time inside the run.")
             }
         }
         let requested=selectedSignals ?? []
@@ -507,6 +513,33 @@ extension DesignStudy {
             let mapped = try StudyCSV(url).mapped(time:args[2],signal:args[3],zero:.firstReading,file:url.lastPathComponent)
             let study = try ThermalStepFit.make(raw:mapped.curve,file:url.lastPathComponent,signal:args[3],power:power,cutoff:cutoff,clockOffset:mapped.source.timeOffset)
             try study.save(dest)
+            return true
+        }
+        if args.first == "--make-recording-study" {
+            guard (5...6).contains(args.count) else { throw NetworkError("--make-recording-study PROJECT RECORDING.csv NODE OUTPUT.numistudy [FIT_END_SECONDS]") }
+            let model = URL(fileURLWithPath: args[1]), csv = URL(fileURLWithPath: args[2]), dest = URL(fileURLWithPath: args[4])
+            guard dest.pathExtension.lowercased() == "numistudy",
+                  ![model,csv].contains(where: { $0.resolvingSymlinksInPath().standardizedFileURL == dest.resolvingSymlinksInPath().standardizedFileURL }) else {
+                throw NetworkError("Choose a separate study output.")
+            }
+            let trace = try NetworkProject.read(model).simulate()
+            let measurement = try NetworkMeasurement(trace: trace, url: csv)
+            var study = try measurement.makeStudy(primary: args[3])
+            if args.count == 6 {
+                guard let end = Double(args[5]) else { throw NetworkError("Enter a numeric fit end time in seconds.") }
+                study.recordingFitEnd = end
+            }
+            try study.execute().save(dest)
+            return true
+        }
+        if args.first == "--score-recording-study" {
+            guard args.count == 2 else { throw NetworkError("--score-recording-study STUDY") }
+            let study = try read(URL(fileURLWithPath: args[1]))
+            let targets = study.recordingTargets()
+            guard !targets.isEmpty else { throw NetworkError("Run a study with a recording shared across settings.") }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            print(String(decoding: try encoder.encode(targets.recordingScores(fitThrough: study.recordingFitEnd)), as: UTF8.self))
             return true
         }
         if args.first == "--export-study-errors" {

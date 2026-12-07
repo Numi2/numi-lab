@@ -207,6 +207,46 @@ private struct NetworkBlock {
     let capacity: [Double]
     let factor: [Double]
     let coefficients: [Double]
+    private struct Entry {
+        let column: Int
+        let weight: Double
+    }
+    private struct SparseRows {
+        let lower: [[Entry]]
+        let upper: [[Entry]]
+        let residual: [[Entry]]
+
+        init?(factor: [Double], original: [Double], size: Int) {
+            guard size >= 8 else { return nil }
+            var terms = 0
+            for i in 0..<size {
+                for j in 0..<i where factor[i*size+j] != 0 { terms += 1 }
+            }
+            let sparseFactor = terms * 4 < size * (size-1)
+            let sparseResidual = original.reduce(0) { $0 + ($1 == 0 ? 0 : 1) } * 2 < size * size
+            guard sparseFactor || sparseResidual else { return nil }
+            var lower = Array(repeating: [Entry](), count: sparseFactor ? size : 0)
+            var upper = lower
+            var residual = Array(repeating: [Entry](), count: sparseResidual ? size : 0)
+            // Use actual factor entries, including fill-in. Preserve the dense summation order.
+            for i in 0..<size {
+                if sparseFactor {
+                    for j in 0..<i where factor[i*size+j] != 0 {
+                        let weight = factor[i*size+j]
+                        lower[i].append(Entry(column: j, weight: weight))
+                        upper[j].append(Entry(column: i, weight: weight))
+                    }
+                }
+                if sparseResidual {
+                    for j in 0..<size where original[i*size+j] != 0 {
+                        residual[i].append(Entry(column: j, weight: original[i*size+j]))
+                    }
+                }
+            }
+            self.lower = lower; self.upper = upper; self.residual = residual
+        }
+    }
+    private let sparse: SparseRows?
     let boundaries: [(row: Int, node: Int, weight: Double)]
     let dt: Double
 
@@ -242,6 +282,7 @@ private struct NetworkBlock {
             }
         }
         factor = matrix
+        sparse = SparseRows(factor: matrix, original: coefficients, size: n)
         boundaries = fixed
     }
 
@@ -252,18 +293,33 @@ private struct NetworkBlock {
         for (row,node,weight) in boundaries { rhs[row] += weight * state[node] }
         let original=rhs
         for i in 0..<n {
-            for j in 0..<i { rhs[i] -= factor[i*n+j] * rhs[j] }
+            if let sparse, !sparse.lower.isEmpty {
+                for entry in sparse.lower[i] { rhs[i] -= entry.weight * rhs[entry.column] }
+            } else {
+                for j in 0..<i { rhs[i] -= factor[i*n+j] * rhs[j] }
+            }
             rhs[i] /= factor[i*n+i]
         }
         for i in (0..<n).reversed() {
-            for j in (i+1)..<n { rhs[i] -= factor[j*n+i] * rhs[j] }
+            if let sparse, !sparse.upper.isEmpty {
+                for entry in sparse.upper[i] { rhs[i] -= entry.weight * rhs[entry.column] }
+            } else {
+                for j in (i+1)..<n { rhs[i] -= factor[j*n+i] * rhs[j] }
+            }
             rhs[i] /= factor[i*n+i]
             guard rhs[i].isFinite else { throw NetworkError("The calculated state exceeded numerical range.") }
             state[indices[i]] = rhs[i]
         }
         for i in 0..<n {
             var delta = -original[i], scale = abs(original[i])
-            for j in 0..<n { let term=coefficients[i*n+j]*rhs[j]; delta+=term;scale+=abs(term) }
+            if let sparse, !sparse.residual.isEmpty {
+                for entry in sparse.residual[i] {
+                    let term = entry.weight * rhs[entry.column]
+                    delta += term; scale += abs(term)
+                }
+            } else {
+                for j in 0..<n { let term=coefficients[i*n+j]*rhs[j]; delta+=term;scale+=abs(term) }
+            }
             if scale>0 { residual=max(residual,abs(delta)/scale) }
         }
     }

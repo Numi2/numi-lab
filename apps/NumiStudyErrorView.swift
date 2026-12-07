@@ -15,12 +15,15 @@ struct StudyErrorView: View {
     @State private var message = ""
     @Environment(\.dismiss) private var dismiss
 
-    init(comparisons: [StudyComparison]) {
+    private let initialPeak: String?
+    init(comparisons: [StudyComparison], peak: String? = nil) {
+        initialPeak = peak
+        let initial = comparisons.first(where: { $0.id == peak }) ?? comparisons.first
         self.comparisons = comparisons
         var seen = Set<Int>()
         self.designs = comparisons.filter { seen.insert($0.run).inserted }
-        _run = State(initialValue: comparisons.first?.run ?? 0)
-        _choice = State(initialValue: comparisons.first?.id ?? "")
+        _run = State(initialValue: initial?.run ?? 0)
+        _choice = State(initialValue: initial?.id ?? "")
     }
     private var options: [StudyComparison] { comparisons.filter { $0.run == run } }
     private var current: StudyComparison? { options.first(where: { $0.id == choice }) ?? options.first }
@@ -57,7 +60,7 @@ struct StudyErrorView: View {
                         Text("RMS \(format(detail.summary.rms)) \(selected.signal.unit)")
                         Spacer()
                         InspectPeakButton(identifier: "study.worstError",
-                                          explanation: "Show the largest absolute error (⇧⌘E)",
+                                          explanation: "Show the largest absolute error (⇧⌘E) · " + selected.designName + " · " + selected.signal.label,
                                           title: "Largest error · \(format(detail.summary.maximum)) \(selected.signal.unit)") {
                             cursor = detail.worst
                         }.fixedSize().disabled(index == detail.worst)
@@ -110,9 +113,117 @@ struct StudyErrorView: View {
                     return (d, chartSampleIndices(d.rows.map(\.error)))
                 }.value
                 guard !Task.isCancelled else { return }
-                chartPoints = points; cursor = 0; detail = result; loadedID = selected.id
+                chartPoints = points; cursor = initialPeak == selected.id ? result.worst : 0; detail = result; loadedID = selected.id
             } catch { if !Task.isCancelled { message = error.localizedDescription } }
         }
     }
     private func format(_ value: Double) -> String { String(format: "%.8g", value) }
+}
+
+@MainActor
+struct RecordingScoresView: View {
+    let targets: [StudyComparison]
+    let parameter: String
+    private let channels: [SignalSpec]
+    @State private var signal: String
+    @State private var scores = [RecordingScore]()
+    @State private var selected: RecordingScore?
+    @State private var message = ""
+    @Environment(\.dismiss) private var dismiss
+
+    let saveFitEnd: (Double?) -> Void
+    @State private var fitText: String
+    @State private var applied: Double?
+
+    init(targets: [StudyComparison], parameter: String, fitEnd: Double?, saveFitEnd: @escaping (Double?) -> Void) {
+        self.parameter = parameter
+        self.saveFitEnd = saveFitEnd
+        _fitText = State(initialValue: fitEnd.map { String($0) } ?? "")
+        _applied = State(initialValue: fitEnd)
+        self.targets = targets
+        channels = targets.filter { $0.run == 0 }.map(\.signal)
+        _signal = State(initialValue: channels.first?.id ?? "")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Recording errors by setting").font(.title2.bold())
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            if let target = targets.first(where: { $0.signal.id == signal }) {
+                Text(parameter).font(.headline)
+                Picker("Measured signal", selection: $signal) {
+                    ForEach(channels) { spec in Text(spec.label + " (" + spec.unit + ")").tag(spec.id) }
+                }
+                HStack {
+                    Text("Rank using readings through")
+                    TextField("All readings", text: $fitText).frame(width: 110)
+                        .accessibilityLabel("Last fitting time in seconds")
+                        .onSubmit { applyCutoff() }
+                    Text("s")
+                    Button("Apply") { applyCutoff() }
+                }
+                Text(target.sourceName + " · " + target.policy.rawValue)
+                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                if !scores.isEmpty {
+                    ScrollView {
+                        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                            GridRow {
+                                Text("Setting")
+                                if applied == nil { Text("RMS") } else { Text("Fit RMS"); Text("Later RMS") }
+                                Text("Peak error")
+                                Text("Readings"); Text("Worst sample")
+                            }.font(.caption.bold())
+                            ForEach(scores.filter { $0.signalID == signal }) { score in
+                                GridRow {
+                                    Text((score.run == 0 ? "Baseline · " : "") + number(score.setting))
+                                    if let fit = score.fit, let holdout = score.holdout {
+                                        Text(window(fit)); Text(window(holdout))
+                                    } else { Text(number(score.rms)) }
+                                    Text(number(score.maximum))
+                                    Text(String(score.count) + " of " + String(score.count + score.excluded))
+                                    InspectPeakButton(identifier: "ranking." + score.id, usePeakShortcut: false,
+                                                      explanation: "Inspect logger reading " + String(score.loggerReading),
+                                                      title: number(score.worstTime) + " s") { selected = score }
+                                        .fixedSize()
+                                }
+                            }
+                        }.monospacedDigit()
+                    }
+                } else if message.isEmpty { ProgressView() }
+            } else { Text("Select a measured output when configuring the study.") }
+            if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
+        }
+        .padding(20).frame(minWidth: 640, minHeight: 330)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .task(id: applied) {
+            scores = []; message = ""
+            do {
+                let source = targets, cutoff = applied
+                let result = try await Task.detached(priority: .userInitiated) { try source.recordingScores(fitThrough: cutoff) }.value
+                if !Task.isCancelled { scores = result; saveFitEnd(cutoff) }
+            } catch { if !Task.isCancelled { message = error.localizedDescription } }
+        }
+        .sheet(item: $selected) { score in
+            StudyErrorView(comparisons: targets, peak: score.id)
+        }
+    }
+
+    private func applyCutoff() {
+        let text = fitText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { message = ""; applied = nil; return }
+        guard let t = Double(text), t.isFinite, t >= 0,
+              let last = targets.first?.prediction.time.last, t < last else {
+            message = "Enter a time inside the simulation or clear the field for all readings."
+            return
+        }
+        message = ""
+        applied = t
+    }
+    private func window(_ sample: RecordingScore.Window) -> String {
+        (sample.rms.map(number) ?? "—") + " (n=" + String(sample.count) + ")"
+    }
+    private func number(_ value: Double) -> String { String(format: "%.6g", value) }
 }

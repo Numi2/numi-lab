@@ -128,3 +128,24 @@ I1 0 out 1m
         assert all(abs(float(row["out (V)"])-6)<1e-12 for row in csv.DictReader(stream))
     netlist.write_text(deck.replace("100u IC=0.25","100u IC=0.25\nL1 out 0 1m"))
     assert "line 5" in cmd("--run-network",netlist,trace,ok=False).stderr
+
+    # Check every local energy balance on a sparse cyclic graph with Cholesky fill-in.
+    count = 20
+    nodes = [dict(id=f"n{i}", name=f"Storage {i}", initial=20+i, capacity=1+i%3, source=i%2) for i in range(count)]
+    edges = [(i, (i+1)%count, float(1+i%5)) for i in range(count)] + [(2,12,3.), (5,15,2.)]
+    model = dict(version=1, domain="thermal", duration=2, steps=40, nodes=nodes,
+                 links=[{"from":f"n{i}", "to":f"n{j}", "resistance":r} for i,j,r in edges])
+    rows = solve(model)
+    greatest = 0
+    for before, after in zip(rows, rows[1:]):
+        flux = [float(node["source"]) for node in nodes]
+        for i,j,r in edges:
+            transferred = (after[1+j] - after[1+i]) / r
+            flux[i] += transferred
+            flux[j] -= transferred
+        for i,node in enumerate(nodes):
+            supplied = flux[i] * (after[0]-before[0])
+            stored = node["capacity"] * (after[1+i]-before[1+i])
+            greatest = max(greatest, abs(stored-supplied))
+    assert greatest < 1e-10, greatest
+    print("cyclic network maximum per-node energy discrepancy (J)", greatest)

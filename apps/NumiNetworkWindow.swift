@@ -96,6 +96,8 @@ private final class NetworkSession: ObservableObject {
             if let input=try InputPanel.pick(unit:unit,target:node.name) { draft.nodes[i].input=input }
         } catch { status=error.localizedDescription }
     }
+    private var measurementInput: NetworkMeasurement.Input?
+    var attachedRecordingName: String? { measurementInput?.file }
     @Published private(set) var measurement: NetworkMeasurement?
     @Published private(set) var inspectionRequest = 0
     func inspect(_ reading: NetworkMeasurement.Channel) {
@@ -107,14 +109,33 @@ private final class NetworkSession: ObservableObject {
     func loadMeasurement(_ url: URL) async throws {
         guard let trace else { throw NetworkError("Run the network before comparing measurements.") }
         let started = revision
-        let result = try await Task.detached(priority: .userInitiated) {
-            try NetworkMeasurement(trace: trace, url: url)
+        let (input, result) = try await Task.detached(priority: .userInitiated) {
+            let input = try NetworkMeasurement.Input(url)
+            return (input, try NetworkMeasurement(trace: trace, input: input))
         }.value
         guard revision == started else { return }
-        self.measurement = result
+        measurementInput = input
+        showMeasurement(result, trace: trace)
+    }
+    func clearMeasurement() {
+        measurementInput = nil
+        measurement = nil
+        status = ""
+    }
+    private func showMeasurement(_ result: NetworkMeasurement, trace: NetworkTrace) {
+        measurement = result
         let selected = result.report.channels.first { $0.nodeID == trace.project.nodes[channel].id }
         if let initial = selected ?? result.report.channels.first { inspect(initial) }
         status = "Compared " + result.report.file
+    }
+    func studyMeasurement() throws {
+        guard let measurement, let trace, let first = measurement.report.channels.first else {
+            throw NetworkError("Open a recording before comparing settings.")
+        }
+        let id = trace.project.nodes[channel].id
+        let primary = measurement.observations[id] == nil ? first.nodeID : id
+        let study = try measurement.makeStudy(primary: primary)
+        onStudy?(study)
     }
     func saveMeasurementReport() {
         guard let measurement else { return }
@@ -180,6 +201,20 @@ private final class NetworkSession: ObservableObject {
             channel = min(channel,model.nodes.count-1)
             sample = model.steps
             status = "\(values.rows.count) samples"
+            if let input = measurementInput {
+                do {
+                    let scored = try await Task.detached(priority: .userInitiated) {
+                        try NetworkMeasurement(trace: values, input: input)
+                    }.value
+                    guard token == currentRun, revision == started, !Task.isCancelled else { return }
+                    showMeasurement(scored, trace: values)
+                } catch {
+                    if token == currentRun && revision == started {
+                        measurement = nil
+                        status = "Simulated · " + input.file + " · " + error.localizedDescription
+                    }
+                }
+            }
         } catch { if revision == started { status = error.localizedDescription } }
     }
     func confirmDiscard() -> Bool {
@@ -197,7 +232,7 @@ private final class NetworkSession: ObservableObject {
     }
     func replace(_ model: NetworkProject) {
         let next = NetworkDraft(model)
-        measurement=nil;revision+=1;restoring=true;draft=next;saved=next;restoring=false;history.reset();finish()
+        clearMeasurement();revision+=1;restoring=true;draft=next;saved=next;restoring=false;history.reset();finish()
         channel = next.nodes.firstIndex { !$0.fixed } ?? 0
         runInitialSettings()
     }
@@ -384,18 +419,23 @@ private struct NetworkWorkbench: View {
                     if let trace = session.trace {
                         let channel = min(session.channel,trace.project.nodes.count-1)
                         HStack {
-                            Button(session.measurement == nil ? "Compare measurements…" : "Replace CSV…") {
+                            Button(session.attachedRecordingName == nil ? "Compare measurements…" : "Replace CSV…") {
                                 session.chooseMeasurement()
                             }.disabled(session.busy)
                             if let measurement = session.measurement {
+                                Button("Compare settings…") {
+                                    do { try session.studyMeasurement() } catch { session.status = error.localizedDescription }
+                                }.disabled(session.busy)
                                 Menu("Inspect errors") {
                                     ForEach(measurement.report.channels) { reading in
                                         Button("Largest error · \(reading.name) · \(abs(reading.signedError).formatted()) \(reading.unit)") { session.inspect(reading) }
                                     }
                                     Divider()
                                     Button("Save comparison report…") { session.saveMeasurementReport() }
-
+                                    Button("Remove recording") { session.clearMeasurement() }
                                 }
+                            } else if session.attachedRecordingName != nil {
+                                Button("Remove recording") { session.clearMeasurement() }
                             }
                         }
                         if let report = session.measurement?.report,
@@ -467,7 +507,10 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
         get { session.onStudy }
         set { session.onStudy = newValue }
     }
-    static func checkMeasurement(_ project: NetworkProject, csv: URL, snapshot: URL) throws {
+    static func checkMeasurement(_ project: NetworkProject, csv: URL, snapshot: URL, settings: Bool = false, cutoff: Double? = nil) throws {
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        application.finishLaunching()
         let editor = NumiNetworkWindow(project)
         editor.present()
         defer { editor.window.close() }
@@ -475,8 +518,42 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
         Task {
             do {
                 await editor.session.finishInitialRun()
-                try await editor.session.loadMeasurement(csv)
+                let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                defer { if settings { try? FileManager.default.removeItem(at: temp) } }
+                var source = csv
+                if settings {
+                    try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+                    source = temp.appendingPathComponent(csv.lastPathComponent)
+                    try FileManager.default.copyItem(at: csv, to: source)
+                }
+                try await editor.session.loadMeasurement(source)
                 guard let measurement = editor.session.measurement else { throw NetworkError("Measurement failed to open.") }
+                if settings {
+                    try FileManager.default.removeItem(at: source)
+                    let original = measurement.report
+                    editor.session.draft.steps = String(project.steps == 10000 ? 9999 : project.steps+1)
+                    guard editor.session.measurement == nil else { throw NetworkError("Stale comparison after editing.") }
+                    await editor.session.run()
+                    guard let edited = editor.session.measurement?.report, edited.sha256 == original.sha256,
+                          edited.modelSHA256 != original.modelSHA256 else { throw NetworkError("Failed to rescore the edit.") }
+                    editor.session.moveHistory(redo: false)
+                    await editor.session.run()
+                    guard let restored = editor.session.measurement,
+                          try restored.report.json() == original.json() else { throw NetworkError("Undo did not recover the comparison.") }
+                    var captured: DesignStudy?
+                    editor.onStudy = { captured = $0 }
+                    try editor.session.studyMeasurement()
+                    guard var study = captured else { throw NetworkError("The workbench did not open the measured study.") }
+                    guard let times = restored.observations[study.channel]?.time, let first = times.first, let last = times.last else {
+                        throw NetworkError("Missing readings for the active signal.")
+                    }
+                    study.recordingFitEnd = cutoff ?? (first + (last-first) * 0.5)
+                    let studyWindow = NumiStudyWindow(study, url: nil)
+                    var receipt = try await studyWindow.checkRecordingRank(snapshot: snapshot)
+                    receipt["restoredComparison"] = true
+                    result = .success(receipt)
+                    return
+                }
                 var jumps = [[String:Any]]()
                 for reading in measurement.report.channels {
                     editor.session.inspect(reading)

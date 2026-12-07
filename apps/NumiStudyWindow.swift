@@ -33,6 +33,7 @@ private final class StudySession: ObservableObject {
     @Published var setup = false
     @Published var inspector = false
     @Published var comparing = false
+    @Published var ranking = false
     @Published var busy = false
     @Published var message = ""
     @Published var dirty = false
@@ -79,11 +80,11 @@ private final class StudySession: ObservableObject {
     func finish() { do { try slot?.retire();slot=nil } catch { message=error.localizedDescription } }
     func inputs() throws -> DesignStudy {
         var copy = study
-        if copy.thermalFit != nil && limit.trimmingCharacters(in: .whitespaces).isEmpty { copy.evaluateLimit = false }
+        if (copy.thermalFit != nil || copy.hasRecordingSweep || copy.evaluateLimit == false) && limit.trimmingCharacters(in: .whitespaces).isEmpty { copy.evaluateLimit = false }
         else {
             guard let ceiling = Double(limit), ceiling.isFinite else { throw NetworkError("Enter a finite upper limit in \(copy.unit).") }
             copy.ceiling = ceiling
-            if copy.thermalFit != nil { copy.evaluateLimit = true }
+            if copy.thermalFit != nil || copy.evaluateLimit != nil { copy.evaluateLimit = true }
         }
         let alternatives = try alternatives.split(separator: ",", omittingEmptySubsequences: false).map {
             guard let d = Double($0.trimmingCharacters(in: .whitespaces)), d.isFinite else {
@@ -178,6 +179,9 @@ private struct StudyWorkbench: View {
             output.append(StudySeries(id:"Calibration readings",curve:fit.training))
             output.append(StudySeries(id:"Later readings",curve:fit.holdout))
         }
+        if s.observationSources?[s.primarySignalID]?.sweepRecordingReadings != nil, let curve = s.observations?[s.primarySignalID] {
+            output.append(StudySeries(id: "Recorded " + s.channel, curve: curve))
+        }
         if let r = s.measurement { output.append(StudySeries(id: "Measured baseline", curve: r)) }
         return output
     }
@@ -224,7 +228,7 @@ private struct StudyWorkbench: View {
                 }
                 VStack(alignment: .leading) {
                     Text("Upper limit (\(s.unit))").font(.caption)
-                    TextField(s.thermalFit == nil ? "Limit" : "Optional", text: $session.limit).frame(width: 90)
+                    TextField(s.evaluateLimit == false ? "Optional" : "Limit", text: $session.limit).frame(width: 90)
 
                 }
                 Picker("Evaluate", selection: $session.study.usePeak) { Text("Final value").tag(false); Text("Peak value").tag(true) }
@@ -252,6 +256,9 @@ private struct StudyWorkbench: View {
                     if s.thermalFit != nil { Toggle("Show design variants",isOn:$showFitVariants) }
                     Toggle("Overlay half-step baseline", isOn: $showFine).disabled(s.runs.first?.refined == nil)
                     Spacer()
+                    if s.hasRecordingSweep {
+                        Button("Recording errors…") { session.ranking = true }
+                    }
                     Button("Reproduce from model") { Task { await session.run(verify: true) } }
                 }
                 Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 5) {
@@ -265,7 +272,7 @@ private struct StudyWorkbench: View {
                                 let refined=s.usePeak ? r.refined?.value.max():r.refined?.value.last
                                 if let refined,(v<=limit) != (refined<=limit) { Text("Changes at half step").foregroundStyle(.orange) }
                                 else { Text(v<=limit ? "Within limit":"Exceeds limit") }
-                            } else { Text(s.thermalFit == nil ? "Set limit":"—") }
+                            } else { Text(s.evaluateLimit == false ? "—":"Set limit") }
                             Text(delta(r.curve, r.refined)); Text(delta(r.curve, r.reference))
                         }
                     }
@@ -293,6 +300,11 @@ private struct StudyWorkbench: View {
         }.padding(18).frame(minWidth: 800,minHeight: 510).disabled(session.busy)
         .sheet(isPresented:$session.setup) { ExperimentSetupView(session.setupDraft ?? s) { session.configure($0) } }
         .sheet(isPresented:$session.inspector) { StudyRunInspector(study:s) }
+        .sheet(isPresented:$session.ranking) {
+            RecordingScoresView(targets: s.recordingTargets(), parameter: s.parameter, fitEnd: s.recordingFitEnd) { end in
+                if session.study.recordingFitEnd != end { session.study.recordingFitEnd = end }
+            }
+        }
         .sheet(isPresented:$session.comparing) { StudyErrorView(comparisons: s.comparisons()) }
     }
     private func delta(_ coarse: StudyCurve, _ other: StudyCurve?) -> String {
@@ -332,6 +344,50 @@ final class NumiStudyWindow: NSObject, NSWindowDelegate {
         return NSApp.orderedWindows.first(where:{ $0.isVisible && $0.canBecomeKey }) === window
     }
     func close() { window.performClose(nil) }
+    func checkRecordingRank(snapshot: URL) async throws -> [String:Any] {
+        // Drive the same results sheet and row button that the workbench presents to a user.
+        present()
+        defer { session.ranking = false; finish(); window.close() }
+        await session.run()
+        let study = session.study
+        guard !study.runs.isEmpty else { throw NetworkError(session.message) }
+        await session.run(verify: true)
+        guard session.message.hasPrefix("Reproduced all") else { throw NetworkError(session.message) }
+        let targets = study.recordingTargets()
+        let scores = try targets.recordingScores(fitThrough: study.recordingFitEnd)
+        guard let score = scores.first(where: { $0.signalID == study.primarySignalID && $0.run != 0 }),
+              let comparison = targets.first(where: { $0.id == score.id }) else {
+            throw NetworkError("Missing a scored alternative.")
+        }
+        func button(_ parent: NSWindow?, _ id: String) -> NSButton? {
+            var pending = [parent?.contentView].compactMap { $0 }
+            while let view = pending.popLast() {
+                if view.identifier?.rawValue == id { return view as? NSButton }
+                pending.append(contentsOf: view.subviews)
+            }
+            return nil
+        }
+        session.ranking = true
+        let rowID = "ranking." + score.id
+        for _ in 0..<100 where button(window.attachedSheet, rowID) == nil { try await Task.sleep(for: .milliseconds(60)) }
+        guard let sheet = window.attachedSheet, let row = button(sheet, rowID), let view = sheet.contentView,
+              let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            throw NetworkError(NSScreen.screens.isEmpty ? "A logged-in Mac display is required to verify the results sheet." :
+                                "The measured setting was missing from the results sheet.")
+        }
+        view.layoutSubtreeIfNeeded(); view.displayIfNeeded()
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { throw NetworkError("Cannot capture the ranking.") }
+        try png.write(to: snapshot, options: .atomic)
+        row.performClick(nil)
+        let peakID = "study.worstError"
+        for _ in 0..<100 where button(sheet.attachedSheet, peakID) == nil { try await Task.sleep(for: .milliseconds(60)) }
+        guard let peak = button(sheet.attachedSheet, peakID), !peak.isEnabled,
+              peak.toolTip?.hasSuffix(comparison.designName + " · " + comparison.signal.label) == true,
+              let source = comparison.origin else { throw NetworkError("The selected setting did not open at its worst sample.") }
+        return ["source": source.sha256, "designs": study.runs.count, "comparisons": scores.count,
+                "setting": score.setting, "signal": score.signalID, "loggerReading": score.loggerReading, "worstTime": score.worstTime]
+    }
     func check(_ completion: @escaping (Bool) -> Void) {
         Task { @MainActor in
             window.displayIfNeeded()

@@ -267,7 +267,7 @@ extension DesignStudy {
             copy.commands=map.isEmpty ? nil:map
         }
         copy.externalReference=nil;copy.referenceName=nil;copy.thermalFit=nil
-        copy.measurement=nil;copy.measurementName=nil;copy.measurementSource=nil;copy.referenceSource=nil;copy.observations=nil;copy.observationSources=nil
+        copy.measurement=nil;copy.measurementName=nil;copy.measurementSource=nil;copy.referenceSource=nil;copy.observations=nil;copy.observationSources=nil;copy.recordingFitEnd=nil
         if let selected=copy.sweep, !copy.availableParameters().contains(selected) {
             let compatible=copy.availableParameters().filter { $0.target==selected.target }
             guard let next=compatible.first(where:{ $0.kind == (wave == nil ? .source:.inputGain) }) ?? compatible.first else {

@@ -20,8 +20,29 @@ struct NetworkMeasurement {
         }
     }
     let report: Report
+    let inputReadings: Int
+    let firstCoveredReading: Int
     let observations: [String:StudyCurve]
     let summaries: [String:StudyErrorSummary]
+
+    func makeStudy(primary: String) throws -> DesignStudy {
+        let measured = report.channels
+        guard measured.contains(where: { $0.nodeID == primary }) else {
+            throw NetworkError("Choose a measured node for the comparison.")
+        }
+        var study = try DesignStudy.make(report.model, channel: primary).upgrading()
+        study.selectedSignals = measured.map(\.nodeID).filter { $0 != primary }
+        study.question = "Which " + study.parameter + " best reproduces " + report.file + "?"
+        study.evaluateLimit = false
+        study.observations = observations
+        study.observationSources = Dictionary(uniqueKeysWithValues: measured.map { channel in
+            (channel.nodeID, StudyTraceSource(file: report.file, sha256: report.sha256, timeColumn: report.timeColumn,
+                                               signalColumn: channel.sourceColumn, timeOffset: 0,
+                                               skippedReadings: firstCoveredReading, sweepRecordingReadings: inputReadings))
+        })
+        try study.validate()
+        return study
+    }
 
     private static func fields(_ header: String) -> (name: String, unit: String?) {
         let opening: Character
@@ -35,8 +56,24 @@ struct NetworkMeasurement {
                 String(header[header.index(after: i)..<header.index(before: header.endIndex)]))
     }
 
+    struct Input {
+        let file: String
+        let data: Data
+        init(_ url: URL) throws {
+            guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 8 << 20 else {
+                throw NetworkError("Choose a CSV file below 8 MiB.")
+            }
+            file = url.lastPathComponent
+            data = try Data(contentsOf: url)
+        }
+    }
+
     init(trace: NetworkTrace, url: URL) throws {
-        let csv = try StudyCSV(url)
+        try self.init(trace: trace, input: Input(url))
+    }
+
+    init(trace: NetworkTrace, input: Input) throws {
+        let csv = try StudyCSV(data: input.data)
         let fields = csv.headers.map(Self.fields)
         let clocks = fields.indices.filter {
             ["time", "t"].contains(fields[$0].name.lowercased()) && ["s", "ms"].contains(fields[$0].unit)
@@ -61,6 +98,8 @@ struct NetworkMeasurement {
         }
         let covered = times.indices.filter { times[$0] >= 0 && times[$0] <= model.duration }
         guard covered.count >= 2 else { throw NetworkError("At least two readings must fall inside the simulation.") }
+        inputReadings = times.count
+        firstCoveredReading = covered[0]
         let observedTime = covered.map { times[$0] }
         var channels = [Channel](), curves = [String: StudyCurve](), ignored = [String]()
         for column in fields.indices where column != clock {
@@ -101,7 +140,7 @@ struct NetworkMeasurement {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let modelDigest = SHA256.hash(data: try encoder.encode(model)).map { String(format:"%02x",$0) }.joined()
-        report = Report(file: url.lastPathComponent, sha256: csv.sha256, timeColumn: csv.headers[clock],
+        report = Report(file: input.file, sha256: csv.sha256, timeColumn: csv.headers[clock],
                         model: model, modelSHA256: modelDigest,
                         ignoredColumns: ignored, channels: channels)
         observations = curves

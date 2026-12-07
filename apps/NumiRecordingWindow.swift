@@ -206,6 +206,7 @@ struct RecordingSheet: View {
 }
 struct InspectPeakButton: NSViewRepresentable {
   var identifier = "recording.inspectPeak"
+  var usePeakShortcut = true
   var explanation = "Show the joint and active contact at the largest error (⇧⌘E)"
   let title: String
   let action: () -> Void
@@ -221,7 +222,7 @@ struct InspectPeakButton: NSViewRepresentable {
     button.bezelStyle = .rounded
     button.identifier = .init(identifier)
     button.setAccessibilityIdentifier(identifier)
-    button.keyEquivalent = "e"
+    button.keyEquivalent = usePeakShortcut ? "e" : ""
     button.keyEquivalentModifierMask = [.command, .shift]
     button.toolTip = explanation
     return button

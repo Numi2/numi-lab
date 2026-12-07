@@ -130,7 +130,7 @@ struct StudyRunInspector: View {
             if study.runs.indices.contains(run) {
                 let result=study.runs[run]
                 let primary=RecordedSignal(signal:.init(id:study.network == nil ? "q:"+study.channel:study.channel,label:study.channel,unit:study.unit),values:result.curve.value)
-                SynchronizedPlots(time:result.curve.time,signals:[primary]+(result.signals ?? []).filter { $0.signal.id != study.channel && $0.signal.id != "q:"+study.channel },sample:$sample,observations:run == 0 ? (study.observations ?? [:]) : [:], policy:study.samplingPolicy(for:))
+                SynchronizedPlots(time:result.curve.time,signals:[primary]+(result.signals ?? []).filter { $0.signal.id != study.channel && $0.signal.id != "q:"+study.channel },sample:$sample,observations:(study.observations ?? [:]).filter { run == 0 || study.observationSources?[$0.key]?.sweepRecordingReadings != nil }, policy:study.samplingPolicy(for:))
                 Text(result.diagnostics?.summary ?? result.solver).textSelection(.enabled)
                 if let fine=result.refined,let change=try? fine.difference(from:result.curve) {
                     Text("Half-step maximum change · \(change.maximum.formatted()) \(study.unit)").font(.caption)
@@ -210,7 +210,7 @@ struct ExperimentSetupView:View {
                             }))
                             Spacer()
                             if working.observations?[spec.id] != nil {
-                                Button("Remove data") { working.observations?.removeValue(forKey:spec.id); working.observationSources?.removeValue(forKey:spec.id) }
+                                Button("Remove data") { working.observations?.removeValue(forKey:spec.id); working.observationSources?.removeValue(forKey:spec.id); if !working.hasRecordingSweep { working.recordingFitEnd = nil } }
                             }
                             Button("Add measured CSV…") { addMeasurement(spec) }
                         }
@@ -242,6 +242,7 @@ struct ExperimentSetupView:View {
             working.observations?[spec.id]=mapped.curve
             if working.observationSources == nil { working.observationSources=[:] }
             working.observationSources?[spec.id]=mapped.source
+            if !working.hasRecordingSweep { working.recordingFitEnd = nil }
             selected.insert(spec.id)
             error=""
         } catch { self.error=error.localizedDescription }

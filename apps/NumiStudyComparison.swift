@@ -16,6 +16,25 @@ struct StudyErrorSummary {
     let maximum: Double
 }
 
+private struct ErrorAccumulator {
+    var count = 0
+    var scale = 0.0
+    var sumSquares = 0.0
+
+    mutating func add(_ magnitude: Double) {
+        if magnitude > scale {
+            let ratio = scale / magnitude
+            sumSquares = 1 + sumSquares * ratio * ratio
+            scale = magnitude
+        } else if scale > 0 {
+            let ratio = magnitude / scale
+            sumSquares += ratio * ratio
+        }
+        count += 1
+    }
+    var rms: Double { count == 0 ? 0 : scale * sqrt(min(1, sumSquares / Double(count))) }
+}
+
 enum StudySamplingPolicy: String {
     case linear = "Linear interpolation"
     case control = "Command held through control interval"
@@ -27,8 +46,7 @@ extension StudyCurve {
     func aligned(to other: Self, using policy: StudySamplingPolicy = .linear, visit: (StudyDifferenceSample) throws -> Void) throws -> StudyErrorSummary {
         try validate()
         try other.validate()
-        var left = 0, count = 0
-        var scale = 0.0, sumSquares = 0.0
+        var left = 0, errors = ErrorAccumulator()
         for i in other.time.indices {
             let t = other.time[i]
             if t < time[0] { continue }
@@ -51,22 +69,14 @@ extension StudyCurve {
                                                time: t, prediction: prediction, observation: other.value[i])
             let magnitude = abs(sample.error)
             guard magnitude.isFinite else { throw NetworkError("Trace difference exceeds the numerical range.") }
-            if magnitude > scale {
-                let ratio = scale / magnitude
-                sumSquares = 1 + sumSquares * ratio * ratio
-                scale = magnitude
-            } else if scale > 0 {
-                let ratio = magnitude / scale
-                sumSquares += ratio * ratio
-            }
-            count += 1
+            errors.add(magnitude)
             try visit(sample)
         }
-        guard count >= 2 else {
+        guard errors.count >= 2 else {
             throw NetworkError(policy == .exact ? "At least two readings must match recorded output times for this signal." :
                                "At least two reference samples must overlap the simulated interval.")
         }
-        return StudyErrorSummary(count: count, rms: scale * sqrt(min(1, sumSquares / Double(count))), maximum: scale)
+        return StudyErrorSummary(count: errors.count, rms: errors.rms, maximum: errors.scale)
     }
 }
 
@@ -118,7 +128,7 @@ struct StudyComparison: Identifiable {
             if !rows.isEmpty && abs(sample.error) > abs(rows[worst].error) { worst = rows.count }
             rows.append(sample)
         }
-        return Detail(rows: rows, worst: worst, summary: summary, excluded: other.time.count - rows.count)
+        return Detail(rows: rows, worst: worst, summary: summary, excluded: (origin?.sweepRecordingReadings ?? other.time.count) - rows.count)
     }
 }
 
@@ -159,15 +169,17 @@ extension DesignStudy {
             if i == 0 {
                 add(.measured, measurement, measurementName, origin: measurementSource)
                 add(.external, externalReference, referenceName, origin: referenceSource)
-                add(.observed, observations?[primary.id], origin: observationSources?[primary.id])
                 add(.holdout, thermalFit?.holdout, thermalFit?.source, loggerOffset: thermalFit?.training.time.count)
                 add(.training, thermalFit?.training, thermalFit?.source, loggerOffset: 0)
+            }
+            if i == 0 || observationSources?[primary.id]?.sweepRecordingReadings != nil {
+                add(.observed, observations?[primary.id], origin: observationSources?[primary.id])
             }
             add(.reference, run.reference)
             add(.refined, run.refined)
             for channel in run.signals ?? [] where channel.signal.id != primary.id {
                 let predicted = StudyCurve(time: run.curve.time, value: channel.values)
-                if i == 0 {
+                if i == 0 || observationSources?[channel.signal.id]?.sweepRecordingReadings != nil {
                     add(.observed, observations?[channel.signal.id], signal: channel.signal, predicted: predicted, origin: observationSources?[channel.signal.id])
                 }
                 if let refined = run.refined, let values = channel.refined {
@@ -176,5 +188,88 @@ extension DesignStudy {
             }
         }
         return choices
+    }
+}
+
+struct RecordingScore: Encodable, Identifiable {
+    let id: String
+    let run: Int
+    let setting: Double
+    let signalID: String
+    let unit: String
+    let count: Int
+    let excluded: Int
+    let rms: Double
+    let maximum: Double
+    let worstTime: Double
+    let loggerReading: Int
+
+    struct Window: Encodable {
+        let count: Int
+        let rms: Double?
+        fileprivate init(_ errors: ErrorAccumulator) {
+            count = errors.count
+            rms = errors.count >= 2 ? errors.rms : nil
+        }
+    }
+    let fitThrough: Double?
+    let fit: Window?
+    let holdout: Window?
+
+    init(_ comparison: StudyComparison, fitThrough: Double?) throws {
+        guard let origin = comparison.origin, let total = origin.sweepRecordingReadings else {
+            throw NetworkError("Choose a recording for comparison across settings.")
+        }
+        var worst: StudyDifferenceSample?
+        var early = ErrorAccumulator(), later = ErrorAccumulator()
+        let summary = try comparison.prediction.aligned(to: comparison.other, using: comparison.policy) { sample in
+            if worst.map({ abs(sample.error) > abs($0.error) }) ?? true { worst = sample }
+            if let fitThrough {
+                if sample.time <= fitThrough { early.add(abs(sample.error)) } else { later.add(abs(sample.error)) }
+            }
+        }
+        guard let worst else { throw NetworkError("No overlapping readings.") }
+        self.fitThrough = fitThrough
+        fit = fitThrough.map { _ in Window(early) }
+        holdout = fitThrough.map { _ in Window(later) }
+        id = comparison.id
+        run = comparison.run
+        setting = comparison.setting
+        signalID = comparison.signal.id
+        unit = comparison.signal.unit
+        count = summary.count
+        excluded = total - summary.count
+        rms = summary.rms
+        maximum = summary.maximum
+        worstTime = worst.time
+        loggerReading = origin.skippedReadings + worst.observationIndex + 1
+    }
+}
+
+extension DesignStudy {
+    var hasRecordingSweep: Bool {
+        observationSources?.values.contains { $0.sweepRecordingReadings != nil } == true
+    }
+
+    func recordingTargets() -> [StudyComparison] {
+        comparisons().filter { $0.source == .observed && $0.origin?.sweepRecordingReadings != nil }
+    }
+}
+
+extension Array where Element == StudyComparison {
+    /// Rank within each signal so physical units and independent sensor channels stay separate.
+    func recordingScores(fitThrough: Double? = nil) throws -> [RecordingScore] {
+        if let t = fitThrough {
+            guard t.isFinite, t >= 0, let end = first?.prediction.time.last, t < end else {
+                throw NetworkError("Choose a fit end time inside the simulated interval.")
+            }
+        }
+        return try map { try RecordingScore($0, fitThrough: fitThrough) }.sorted {
+            if $0.signalID != $1.signalID { return $0.signalID < $1.signalID }
+            let a = fitThrough == nil ? $0.rms : $0.fit?.rms ?? .infinity
+            let b = fitThrough == nil ? $1.rms : $1.fit?.rms ?? .infinity
+            if a != b { return a < b }
+            return $0.run < $1.run
+        }
     }
 }

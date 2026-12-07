@@ -335,12 +335,24 @@ The [private pilot protocol](../examples/mac_pilot/README.md) records user-owned
 
 In build 18, choose **Start Here → Fit a heater step from CSV**. Select the elapsed-time column in seconds and sensor column in °C, enter the applied constant power in watts and the elapsed time at which calibration ends. The test starts from thermal equilibrium. Both fits use only readings through the cutoff. Later readings appear on the chart with separate single-node and two-node RMS errors. The two-node model uses one heated body and a sensor with finite thermal storage. A single measured channel constrains the response time constants and steady-state gain. Individual material properties need independent measurements.
 
-The portable study includes the observations, cutoff, power, both native models and predictions. **Reproduce from model** refits the earlier readings and checks the resulting temperatures. An upper design limit is optional for these experiments. To fit the published TCLab step directly from its original logger file, run:
+The portable study includes the observations, cutoff, power, both native models and predictions. **Reproduce from model** refits the earlier readings and checks the resulting temperatures. An upper design limit is optional for these experiments.
 
 From a running electrical, thermal, or electrothermal network, choose **Compare measurements…** to overlay a sensor CSV on the simulated nodes. Give each measured column the node's name or ID and unit, such as `Supply (mV)` or `Heater [K]`. Use `time (s)` or `time (ms)` on the simulation clock. The app matches columns in any order and converts readings to volts or degrees Celsius. Use **Inspect errors** to jump to a channel's largest absolute error or save the report with the measured file hash and the full network settings used. The report gives the signed difference (simulation minus measurement), RMS error, bracketing simulation frames, and the number of readings included and excluded. Fixed boundaries with scheduled inputs use matching output times. Other nodes use linear interpolation within the simulation interval.
 
+After importing a recording, edit the network and choose **Run** to rescore the same readings. **Compare settings…** opens a portable design study with the measured channels and source hashes. Choose **Configure…** to change the parameter or alternatives. After **Run comparison**, open **Recording errors…** to rank settings within each channel. Enter a fitting cutoff in seconds to rank on the earlier readings and evaluate the later readings separately. The cutoff belongs to the saved study. A window with fewer than two usable readings shows its sample count and an unavailable RMS. Selecting a time opens that setting’s largest absolute error over the whole recording. The source CSV can be moved after the study is saved.
+
+The Mac executable also accepts the following commands.
+
+```sh
+"$cli" --make-recording-study model.numinet sensors.csv heater settings.numistudy 400
+"$cli" --score-recording-study settings.numistudy
+"$cli" --verify-study settings.numistudy
+```
+
+
 For the same comparison from the command line, run `--compare-network PROJECT.numinet measurements.csv`. **Verify CSV** still checks exact replay of an exported simulation.
 
+To fit the published TCLab step from its original logger file, run the following command.
 
 ```sh
 "$app/Contents/MacOS/metalrobo_task_rollout" --fit-thermal-step tclab-data.csv Time T1 1.6 400 heater.numistudy
