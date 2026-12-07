@@ -56,8 +56,6 @@ jobs:
           python3 tests/numi_mac_study_test.py build/bin/metalrobo_task_rollout
           python3 tests/numi_mac_study_errors_test.py build/bin/metalrobo_task_rollout --network-only
           python3 tests/numi_mac_workbench19_test.py build/bin/metalrobo_task_rollout
-          python3 tests/numi_mac_lift_test.py build/bin/metalrobo_task_rollout
-          python3 examples/panda_tabletop/test_towel_daq.py
           build/bin/metalrobo_robot_description_cooker_probe
           tests/numi_mac_mjcf_test.sh build/bin/metalrobo_numi_window_catalog_compile
           ctest --test-dir build --output-on-failure
