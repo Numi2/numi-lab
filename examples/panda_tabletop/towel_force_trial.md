@@ -57,6 +57,22 @@ Each finger’s JSON result includes the largest measured force magnitude in the
 
 In the Mac fingertip inspector, select **Sample peak** to see the frame containing the highest individual sample, or **Interval peak** to see the largest interval average. An upward purple marker places an off-scale sample at its acquisition time. Select **Include sample peak in scale** to see its height. **Export CSV** preserves the sample’s time and signed vector once, on the row for its frame.
 
+## Comparing a raw trial in Numi Lab
+
+Choose **Measurement → Prepare measurement folder…** from the complete fold. The exported `fold-trial.template.json` identifies that exact recording. Copy the template into your acquisition folder, fill in the rig and specimen identifiers, measured poses, mounted checks, setup record and executed controls. Declare the accuracy limits before the loaded trial. Paths are relative to the plan file. Keep the three independent raw captures together with the acquisition records.
+
+With that fold open, choose **Measurement → Compare raw trial…**. Select the completed plan and a folder for the results. The app checks the twelve mounted loads and the independent empty repeat before decoding the loaded fold. It opens both signed fingertip traces at their shared acquisition times, including comparisons that exceed the accuracy limits. The results folder preserves the report, input identities, mounted and blank checks, aligned samples and executed control stream. **Show results in Finder** locates the files.
+
+For a pose logger on its own clock, add a `pose_acks` file to its run and supply `clock_limits` with `max_clock_residual_s` and `max_clock_drift_ppm`. For generated practice data select `"trial_kind": "synthetic_fixture"` in the plan. The capture receipts and mounted checks must agree with the selected kind. To use an older plan, copy the `reference_recording_sha256` from the exported template after checking the original acquisition was for that fold.
+
+The same comparison can run from an exported kit with Python 3.9 or newer.
+
+```sh
+python3 finish_daq_fold.py fold.numicloth acquisition/plan.json results
+```
+
+A completed comparison outside its declared limits writes the report and returns exit code 2. An acquisition or setup error returns exit code 1.
+
 ## Acquiring a new bilateral trial
 
 A concrete configuration uses one ATI Nano17 SI-12-0.12 transducer in the load path behind each removable pad, one matched ATI DAQ conditioner per sensor, and one NI PXIe-6368 in a supported PXI acquisition computer. Keep the 6.5 mm spherical pad centres and the opening measured at the contact surfaces. Survey the adapters, pad centres and sensor-to-world rotations. The transducer and its cable must have no parallel load path around the sensing element. Before mounting, establish that the adapters clear the other jaw and table through the entire recorded motion. These are proposed parts. The acquisition scripts have been checked with generated voltages on both Macs.

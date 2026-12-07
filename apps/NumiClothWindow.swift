@@ -19,6 +19,7 @@ final class ClothSession: ObservableObject {
     @Published var highlight=false
     @Published var finger = TowelFinger.left
     @Published private(set) var comparison: TowelTrialComparison?
+    @Published private(set) var rawTrialFolder: URL?
     @Published var focusFinger = false
     private(set) var history: TowelForceHistory?
     @Published private(set) var preparingMeasurement = false
@@ -76,12 +77,12 @@ final class ClothSession: ObservableObject {
     func install(_ loaded: Loaded) {
         pause()
         frame = 0; highlight = false; focusFinger = false; comparison = nil; finger = .left
-        history = loaded.history; data = loaded.data; recording = loaded.recording
+        history = loaded.history; data = loaded.data; recording = loaded.recording; rawTrialFolder = nil
     }
     func importComparison(_ bytes: Data) throws {
         guard let recording, let history else { throw CocoaError(.fileReadUnknown) }
         let result = try TowelTrialComparison(data: bytes, recording: recording, history: history)
-        pause(); comparison = result; focusFinger = true; highlight = false
+        pause(); rawTrialFolder = nil; comparison = result; focusFinger = true; highlight = false
     }
     func prepareMeasurement() {
         guard let data, !preparingMeasurement else { return }
@@ -112,6 +113,49 @@ final class ClothSession: ObservableObject {
             } catch { if operation == token { message = error.localizedDescription } }
         }
     }
+    func chooseRawTrial() {
+        guard let data, !running, !preparingMeasurement else { return }
+        let source = NSOpenPanel()
+        source.allowedContentTypes = [.json]
+        source.title = "Open the completed fingertip trial plan"
+        guard source.runModal() == .OK, let plan = source.url else { return }
+        let output = NSOpenPanel()
+        output.canChooseDirectories = true
+        output.canChooseFiles = false
+        output.canCreateDirectories = true
+        output.directoryURL = plan.deletingLastPathComponent()
+        output.message = "A new folder will hold both force traces, the calibration checks and the comparison report."
+        output.prompt = "Save results here"
+        guard output.runModal() == .OK, let parent = output.url else { return }
+        let work: URL
+        do { work = try makeWorkingDirectory() } catch { message = error.localizedDescription; return }
+        let token = operation, resources = self.resources
+        preparingMeasurement = true
+        message = "Checking the mounted sensors, empty runs and loaded fold…"
+        Task {
+            defer { preparingMeasurement = false }
+            do {
+                let (folder, bytes) = try await Task.detached(priority: .userInitiated) {
+                    defer { try? FileManager.default.removeItem(at: work) }
+                    let fold = work.appendingPathComponent("fold.numicloth")
+                    try data.write(to: fold)
+                    var name = "Fingertip comparison", index = 1
+                    while FileManager.default.fileExists(atPath: parent.appendingPathComponent(name).path) {
+                        index += 1
+                        name = "Fingertip comparison " + String(index)
+                    }
+                    let folder = parent.appendingPathComponent(name)
+                    return (folder, try PandaMeasurementKit.compare(fold: fold, plan: plan,
+                                                                   resources: resources, destination: folder))
+                }.value
+                guard operation == token else { return }
+                try importComparison(bytes)
+                rawTrialFolder = folder
+                message = "Saved " + folder.lastPathComponent + " · " + (comparison?.bilateralStatus ?? "")
+            } catch { if operation == token { message = error.localizedDescription } }
+        }
+    }
+
     func openComparison() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]

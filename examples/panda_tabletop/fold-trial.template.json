@@ -1,0 +1,37 @@
+{
+  "trial_kind": "hardware",
+  "reference_recording_sha256": null,
+  "trial_id": null,
+  "robot_serial": null,
+  "specimen_id": null,
+  "sync_trigger_id": null,
+  "mount_plan": "mount-plan.json",
+  "setup_record": "setup.pdf",
+  "executed_controls": "controller/executed.f32",
+  "baseline": {
+    "capture": "baseline",
+    "poses": "baseline-poses.csv"
+  },
+  "blank": {
+    "capture": "blank",
+    "poses": "blank-poses.csv"
+  },
+  "loaded": {
+    "capture": "loaded",
+    "poses": "loaded-poses.csv"
+  },
+  "pose_limits": {
+    "m": null,
+    "deg": null
+  },
+  "blank_limits": {
+    "rms_N": null,
+    "peak_N": null
+  },
+  "limits": {
+    "max_pad_position_error_m": null,
+    "force_vector_rms_error_N": null,
+    "peak_magnitude_error_N": null,
+    "impulse_vector_error_Ns": null
+  }
+}

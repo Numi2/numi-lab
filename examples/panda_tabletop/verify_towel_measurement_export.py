@@ -18,6 +18,12 @@ def verify(app, recording, work):
     run(recording, native).check_returncode()
     if (native / "fold.numicloth").read_bytes() != recording.read_bytes():
         raise ValueError("Saved recording changed")
+    plan = json.loads((native / "fold-trial.template.json").read_bytes())
+    identity = json.loads((native / "reference/reference.json").read_bytes())["recording_sha256"]
+    if plan["reference_recording_sha256"] != identity or plan["trial_kind"] != "hardware":
+        raise ValueError("The exported acquisition plan does not identify the reference fold")
+    if not (native / "finish_daq_fold.py").is_file():
+        raise ValueError("The raw acquisition comparator is missing")
     independent = work / "Independent reference"
     export(recording, independent)
     ref = native / "reference"

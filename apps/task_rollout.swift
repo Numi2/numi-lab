@@ -3847,6 +3847,13 @@ private enum TaskRolloutMain {
                                              to: URL(fileURLWithPath: args[2]))
                 return
             }
+            if args.first == "--compare-towel-trial", args.count == 4, let resources {
+                let paths = args.dropFirst().map { URL(fileURLWithPath: $0) }
+                _ = try PandaMeasurementKit.compare(fold: paths[0], plan: paths[1],
+                                                    resources: resources, destination: paths[2])
+                print(paths[2].appendingPathComponent("Fingertip comparison.json").path)
+                return
+            }
             if args.first=="--check-towel-forces",args.count==4 {
                 try MainActor.assumeIsolated { try checkTowelForces(URL(fileURLWithPath:args[1]),URL(fileURLWithPath:args[2]),URL(fileURLWithPath:args[3])) }
                 return

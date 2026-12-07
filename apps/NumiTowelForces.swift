@@ -291,8 +291,15 @@ struct TowelFingerInspector: View {
                     Menu("Measurement") {
                         Button("Prepare measurement folder…") { session.prepareMeasurement() }
                             .disabled(session.preparingMeasurement || r.frames.count != 1401)
+                        Button("Compare raw trial…") { session.chooseRawTrial() }
+                            .disabled(r.frames.count != 1401)
                         Button("Import comparison…") { session.openComparison() }
-                    }.disabled(session.running)
+                        if let folder = session.rawTrialFolder {
+                            Button("Show results in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([folder])
+                            }
+                        }
+                    }.disabled(session.running || session.preparingMeasurement)
                 }
             }
             if let report = session.comparison, let trial {
@@ -431,6 +438,29 @@ enum PandaMeasurementKit {
         let frames: [Frame]
     }
 
+    static func compare(fold: URL, plan: URL, resources: URL, destination: URL) throws -> Data {
+        let helper = resources.appendingPathComponent("NeuralCloth/Measurement/finish_daq_fold.py")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.currentDirectoryURL = helper.deletingLastPathComponent()
+        process.arguments = ["-E", "-s", "-B", helper.path, fold.path, plan.path, destination.path]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let message = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        process.waitUntilExit()
+        guard process.terminationReason == .exit, [0, 2].contains(process.terminationStatus),
+              let receipt = try? JSONDecoder().decode(TrialReceipt.self, from: Data(message.utf8)),
+              receipt.within_limits == (process.terminationStatus == 0) else {
+            throw NetworkError(message.isEmpty ? "The raw trial could not be compared." : String(message.suffix(1000)))
+        }
+        return try Data(contentsOf: destination.appendingPathComponent("Fingertip comparison.json"))
+    }
+
+    private struct TrialReceipt: Decodable { let within_limits: Bool }
+
     static func write(recording: Data, resources: URL, to destination: URL) throws {
         let files = FileManager.default
         let reference = try JSONDecoder().decode(Reference.self, from: recording)
@@ -467,6 +497,12 @@ enum PandaMeasurementKit {
         let staging = destination.deletingLastPathComponent().appendingPathComponent(".numi-trial-" + UUID().uuidString)
         defer { try? files.removeItem(at: staging) }
         try files.copyItem(at: resources.appendingPathComponent("NeuralCloth/Measurement"), to: staging)
+        let planURL = staging.appendingPathComponent("fold-trial.template.json")
+        guard var plan = try JSONSerialization.jsonObject(with: Data(contentsOf: planURL)) as? [String:Any] else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        plan["reference_recording_sha256"] = manifest["recording_sha256"]
+        try JSONSerialization.data(withJSONObject: plan, options: [.sortedKeys, .prettyPrinted]).write(to: planURL)
         try recording.write(to: staging.appendingPathComponent("fold.numicloth"))
         let folder = staging.appendingPathComponent("reference")
         try files.createDirectory(at: folder, withIntermediateDirectories: false)

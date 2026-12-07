@@ -6,10 +6,31 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from finish_daq_fold import finish
 from towel_force_trial import score
 
 
 class TowelReportTest(unittest.TestCase):
+    def test_raw_plan_binds_both_recording_and_acquisition_type(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            reference, plan, result = (root / name for name in ("fold.numicloth", "plan.json", "result"))
+            reference.write_bytes(b"reference")
+            plan.write_text(json.dumps({"reference_recording_sha256": "0" * 64}))
+            with self.assertRaisesRegex(ValueError, "exact fold"):
+                finish(reference, plan, result)
+            roles = ("baseline", "blank", "loaded")
+            spec = dict.fromkeys(("trial_id", "robot_serial", "specimen_id", "sync_trigger_id"), "test")
+            spec["reference_recording_sha256"] = hashlib.sha256(reference.read_bytes()).hexdigest()
+            for role in roles:
+                (root / role).mkdir()
+                (root / role / "capture.json").write_text(json.dumps({"source": "synthetic_fixture"}))
+                spec[role] = {"capture": role}
+            plan.write_text(json.dumps(spec))
+            with self.assertRaisesRegex(ValueError, "Capture source"):
+                finish(reference, plan, result)
+            self.assertFalse(result.exists())
+
     def test_time_aligned_signed_vectors(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
