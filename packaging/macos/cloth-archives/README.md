@@ -13,3 +13,5 @@ Refresh the three hashes per library and run the full fold on both Macs. The idl
 To check startup concurrency on a physical Mac, run the helper repeatedly from the packaged app. This exercises one recorded control in each fresh process and retains failures and replay hashes. Run the eight full folds separately for idle latency.
 
     python3 examples/panda_tabletop/stress_towel_startup.py "Numi Lab.app" new-startup-report.json
+
+For an encoder-level GPU fault report from a release build, start the helper with `NUMI_METAL_ENCODER_ERRORS=1`. Debug builds always collect this information. The standard timing run uses the release default. Command-buffer failures and numerical rejection still propagate through the regular run result.

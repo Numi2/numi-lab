@@ -277,6 +277,7 @@ struct BenchProject: Codable {
     try doc.check()
     if let lift = doc.lift {
       try lift.parameters.validate()
+      try lift.currentResponse?.validate()
       for t in lift.trials { try t.validate() }
     }
     if let m = doc.mechanism, m.recording != nil || m.inspection != nil { _ = try LogAnalysis(m) }
@@ -354,11 +355,16 @@ struct BenchProject: Codable {
       doc.lift = lift
       try doc.run()
       try doc.write(url(4))
-    case "--fit-lift":
-      guard args.count == 3 else { throw NetworkError("--fit-lift DOCUMENT OUTPUT") }
+    case "--fit-lift", "--fit-lift-current":
+      guard args.count == 3 else { throw NetworkError("\(op) DOCUMENT OUTPUT") }
       var doc = try read(url(1))
       guard doc.lift != nil else { throw NetworkError("Choose a lift document.") }
-      try doc.lift!.fit()
+      if op == "--fit-lift-current" {
+        doc.lift!.currentResponse = try LiftCurrentResponse.fit(doc.lift!)
+        try doc.lift!.run()
+      } else {
+        try doc.lift!.fit()
+      }
       try doc.write(url(2))
     case "--make-mechanism":
       guard args.count == 3 else {

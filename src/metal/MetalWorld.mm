@@ -17376,8 +17376,18 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                 diagnostics.layout.memoryPlan;
             MTLCommandBufferDescriptor* commandDescriptor =
                 [MTLCommandBufferDescriptor new];
-            commandDescriptor.errorOptions =
-                MTLCommandBufferErrorOptionEncoderExecutionStatus;
+            // Encoder-by-encoder fault attribution carries execution overhead.
+            // Keep ordinary command failures available on every run.
+#if defined(NDEBUG)
+            static const bool traceEncoderErrors = [] {
+                const char* flag = std::getenv("NUMI_METAL_ENCODER_ERRORS");
+                return flag && std::string_view(flag) == "1";
+            }();
+            if (traceEncoderErrors)
+#endif
+            {
+                commandDescriptor.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
+            }
             id<MTLCommandBuffer> commandBuffer =
                 [selectedState->queue
                     commandBufferWithDescriptor:commandDescriptor];

@@ -2,6 +2,7 @@ Measured lift
 Team 865 (WARP7), FRC-2025 Ontario district championship Q2 match log. Robot code and measured data are credited to Team 865. Data converted from the 15 s enabled autonomous interval in akit_25-04-03_09-18-42_oncmp1_q2.wpilog. The model was calibrated using practice P2. Time is aligned to enable. Voltage, position, speed, torque current and integrated Talon FX device temperature are recorded. Winding temperature is calculated. No assumptions about winding safety or permissible duty follow from the device temperature alone.
 Source: https://github.com/Team865/FRC-2025/tree/64d61aee12963a141f911cd41acff68fecbf4030/logs/dcmp
 Raw log SHA-256: 85bb2329cf9907d6ea99a90e9170e0ce7edec90c1ecb379d5e4000788e32a185
+The logged-current response uses 6,751 samples at the original logger times in the P2 practice match. It estimates the leader's signed current from terminal voltage and simulated speed. Drive current still supplies torque and winding heat. The encoder-speed trace in the signal export uses measured speed for diagnostic comparison.
 Repository license follows.
 
 Copyright (c) 2009-2024 FIRST and other WPILib contributors

@@ -112,8 +112,66 @@ def rotate(q, v):
     return [a+w*h+y*l-z*k,b+w*k+z*h-x*l,c+w*l+x*k-y*h]
 
 
+def blank_residual(rows, rms_limit, peak_limit):
+    """World-frame vector residual on two empty repeats over the entire fold."""
+    ensure(all(type(v) in (int,float) and math.isfinite(v) and v > 0 for v in (rms_limit, peak_limit)),
+           "Declare positive dynamic blank RMS and peak limits in newtons")
+    ensure(len(rows) >= 2 and rows[0][0] == 0 and rows[-1][0] == 7,
+           "Blank must cover the entire seven-second fold")
+    results = {}
+    for side, start in zip(SIDES, (4,10)):
+        energy = 0.
+        peak = -1.
+        for i, row in enumerate(rows):
+            vector = row[start:start+3]
+            ensure(len(vector) == 3 and all(math.isfinite(v) for v in vector), "Invalid blank force vector")
+            magnitude = math.hypot(*vector)
+            if magnitude > peak:
+                peak, peak_time = magnitude, row[0]
+            if i:
+                dt = row[0] - rows[i-1][0]
+                ensure(0 < dt <= .000505, "Gap in dynamic blank")
+                prev = rows[i-1][start:start+3]
+                energy += dt * math.fsum(a*a + a*b + b*b for a,b in zip(prev,vector)) / 3
+        rms = math.sqrt(energy / 7.)
+        results[side] = dict(rms_N=rms, peak_N=peak, peak_s=peak_time,
+                             passed=rms <= rms_limit and peak <= peak_limit)
+    return dict(rms_limit_N=rms_limit, peak_limit_N=peak_limit, fingertips=results,
+                passed=all(f["passed"] for f in results.values()))
+
+
+def verify_blank(folder, evidence):
+    with (folder/"alignment.json").open() as f:
+        previous = json.load(f)
+    ensure("empty_repeat" in previous and previous["rig_sha256"] == evidence["rig_sha256"]
+           and previous["source"] == evidence["source"] and len(set(evidence["source"])) == 1,
+           "Blank must use the same rig and acquisition source")
+    ensure(previous.get("device_serial") == evidence.get("device_serial"), "Blank DAQ serial differs from this fold")
+    ensure(previous["raw_sha256"][1] == evidence["raw_sha256"][1]
+           and previous["poses_sha256"][1] == evidence["poses_sha256"][1]
+           and len(set(previous["raw_sha256"] + evidence["raw_sha256"])) == 3,
+           "Blank requires an independent repeat and the same unloaded baseline")
+    ensure(previous["pose_clocks"]["unloaded"] == evidence["pose_clocks"]["unloaded"]
+           and all(a <= b for a,b in zip(previous["pose_limits"],evidence["pose_limits"])),
+           "Blank must use the same baseline clock and equally strict pose limits")
+    path = folder/"bilateral.csv"
+    ensure(file_id(path) == previous["bilateral_sha256"], "Blank trace changed")
+    with path.open(newline="") as f:
+        reader = csv.reader(f)
+        expected = ["t_s", *(f"{s}_{a}_{u}" for s in SIDES for u in ("m","N") for a in "xyz")]
+        ensure(next(reader) == expected, "Invalid blank trace columns")
+        rows = [[float(v) for v in row] for row in reader]
+    saved = previous["empty_repeat"]
+    check = blank_residual(rows, saved["rms_limit_N"], saved["peak_limit_N"])
+    ensure(check == saved and check["passed"], "Dynamic blank exceeds its declared limits or differs from receipt")
+    return dict(alignment_sha256=file_id(folder/"alignment.json"), raw_sha256=previous["raw_sha256"],
+                bilateral_sha256=previous["bilateral_sha256"], **check)
+
+
 def align(loaded, empty, loaded_poses, empty_poses, out, max_m, max_deg, *,
-          loaded_pose_events=None, unloaded_pose_events=None, max_clock_residual_s=None, max_clock_drift_ppm=None):
+          loaded_pose_events=None, unloaded_pose_events=None, max_clock_residual_s=None, max_clock_drift_ppm=None,
+          blank_limits=None, blank_check=None):
+    ensure(not (blank_limits and blank_check), "Choose either checking a blank or applying one")
     ensure(loaded.resolve()!=empty.resolve() and loaded_poses.resolve()!=empty_poses.resolve(),
            "Supply separately recorded loaded and unloaded runs")
     ensure(math.isfinite(max_m) and max_m>0 and math.isfinite(max_deg) and 0<max_deg<180,
@@ -165,17 +223,29 @@ def align(loaded, empty, loaded_poses, empty_poses, out, max_m, max_deg, *,
             row.extend(a)
             row.extend(rotate(q,[l[k]-e[k] for k in range(3*j,3*j+3)]))
         result.append(row)
+    evidence=dict(source=[r["source"] for r in receipts],raw_sha256=[r["raw_sha256"] for r in receipts],
+                  poses_sha256=list(map(file_id,(loaded_poses,empty_poses))),rig_sha256=receipts[0]["rig_sha256"],
+                  pose_clocks={k: c or {"mode": "supplied_in_daq_time"} for k, c in zip(("loaded", "unloaded"), clocks)},
+                  pose_limits=[max_m,max_deg],worst_baseline_position_m=max_pos,worst_baseline_angle_deg=max_angle)
+    if blank_limits or blank_check:
+        ensure(len(set(evidence["source"])) == 1 and evidence["source"][0] in ("NI-DAQmx","synthetic_fixture"),
+               "Blank requires matching physical or explicitly synthetic captures")
+        if evidence["source"][0] == "NI-DAQmx":
+            serial = receipts[0].get("device_serial")
+            ensure(serial and serial == receipts[1].get("device_serial"),
+                   "Decode both original captures with their acquisition device serial")
+            evidence["device_serial"] = serial
+    if blank_limits:
+        evidence["empty_repeat"] = blank_residual(result, *blank_limits)
+    if blank_check:
+        evidence["verified_empty_repeat"] = verify_blank(blank_check, evidence)
     out.mkdir(exist_ok=False, parents=True)
     with (out/"bilateral.csv").open("x",newline="") as f:
         w=csv.writer(f)
         w.writerow(["t_s", *(f"{s}_{a}_{unit}" for s in SIDES for unit in ("m","N") for a in "xyz")])
         w.writerows(result)
     (out/"control-events.csv").write_bytes((loaded/"control-events.csv").read_bytes())
-    evidence=dict(source=[r["source"] for r in receipts],raw_sha256=[r["raw_sha256"] for r in receipts],
-                  poses_sha256=list(map(file_id,(loaded_poses,empty_poses))),rig_sha256=receipts[0]["rig_sha256"],
-                  pose_clocks={k: c or {"mode": "supplied_in_daq_time"} for k, c in zip(("loaded", "unloaded"), clocks)},
-                  pose_limits=[max_m,max_deg],worst_baseline_position_m=max_pos,worst_baseline_angle_deg=max_angle,
-                  bilateral_sha256=file_id(out/"bilateral.csv"),control_events_sha256=file_id(out/"control-events.csv"))
+    evidence.update(bilateral_sha256=file_id(out/"bilateral.csv"), control_events_sha256=file_id(out/"control-events.csv"))
     (out/"alignment.json").write_text(json.dumps(evidence,indent=2)+"\n")
     return evidence
 
@@ -190,8 +260,16 @@ if __name__ == "__main__":
     p.add_argument("--unloaded-pose-events", type=Path, help="350 indexed control acknowledgements on the unloaded pose clock")
     p.add_argument("--max-clock-residual-s", type=float, help="Maximum allowed event timing error in seconds")
     p.add_argument("--max-clock-drift-ppm", type=float, help="Maximum allowed absolute clock rate correction in ppm")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--empty-repeat-limits", type=float, nargs=2, metavar=("RMS_N","PEAK_N"),
+                       help="Use a second empty run as the first input and evaluate the dynamic blank")
+    group.add_argument("--checked-empty-repeat", type=Path, help="Verify a completed blank against this fold's baseline")
     a=p.parse_args()
-    print(json.dumps(align(a.loaded,a.unloaded,a.loaded_poses,a.unloaded_poses,a.output,
+    result = align(a.loaded,a.unloaded,a.loaded_poses,a.unloaded_poses,a.output,
                            a.max_baseline_position_m,a.max_baseline_angle_deg,
                            loaded_pose_events=a.loaded_pose_events, unloaded_pose_events=a.unloaded_pose_events,
-                           max_clock_residual_s=a.max_clock_residual_s, max_clock_drift_ppm=a.max_clock_drift_ppm)))
+                           max_clock_residual_s=a.max_clock_residual_s, max_clock_drift_ppm=a.max_clock_drift_ppm,
+                           blank_limits=a.empty_repeat_limits, blank_check=a.checked_empty_repeat)
+    print(json.dumps(result))
+    if "empty_repeat" in result and not result["empty_repeat"]["passed"]:
+        raise SystemExit(1)

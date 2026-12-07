@@ -93,6 +93,17 @@ The alignment fits one offset and rate per run to its 350 indexed pairs. Every a
 
 Set those two limits from the mounted fixture's repeatability before exposing the contact trial. The alignment subtracts the unloaded fixture trace in each sensor's local axes, then rotates the difference to the world frame. It checks measured path agreement and stops on missing or clipped samples, duplicate channels, unexpected command timing or changed inputs. Match repeat speed and acceleration as well as positions, verify the unloaded subtraction on a second empty run, and include residual fixture inertia and drift in the uncertainty budget. A baseline run with the towel already pinched would remove part of the contact force.
 
+### Measure the moving fixture's residual on each fingertip
+
+Before handling the towel, choose RMS and peak force limits in newtons from the smallest force difference the experiment must resolve. Capture two independent empty-gripper repetitions with both transducers mounted. Use the same control sequence, calibrations and pose alignment settings planned for the loaded fold. For example, with poses already on the acquisition clock:
+
+~~~sh
+python3 align_towel_daq.py empty2-decoded unloaded-decoded empty2-poses.csv unloaded-poses.csv blank --max-baseline-position-m "$POSITION_LIMIT" --max-baseline-angle-deg "$ANGLE_LIMIT" --empty-repeat-limits "$BLANK_RMS_N" "$BLANK_PEAK_N"
+python3 align_towel_daq.py loaded-decoded unloaded-decoded loaded-poses.csv unloaded-poses.csv aligned --max-baseline-position-m "$POSITION_LIMIT" --max-baseline-angle-deg "$ANGLE_LIMIT" --checked-empty-repeat blank
+~~~
+
+The blank receipt records the time-weighted vector RMS, peak magnitude and peak time separately for the two fingertips over all seven seconds. A failed blank retains those values for inspection. The loaded comparison checks the underlying blank trace and requires its original baseline, the same rig and a third independent acquisition. Keep the blank and aligned folders together with the trial. Residual fixture motion, electronics and repeatability all contribute to this empirical force floor. A passed blank alone cannot establish accuracy under towel contact.
+
 Use the resulting `aligned/bilateral.csv` and `aligned/control-events.csv` in the trial manifest above, with `trigger_s` set to zero. Use the loaded run's independent executed control log for `applied_controls`; encoder tracking and the measured jaw path still have to pass. Preserve the raw captures, mounted calibration check and blank-run residual with the score. Completion requires a physical trial.
 
 ## Inspecting each finger in the Mac workbench

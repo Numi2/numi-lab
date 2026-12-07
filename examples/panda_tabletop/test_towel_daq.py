@@ -16,8 +16,8 @@ def exercise(out):
         cfg[s]=dict(channels=[f"Fixture/ai{6*j+i}" for i in range(6)],serial=f"fixture-{s}",calibration_id=s,
                     force_N_per_V=matrix,force_sign=1)
     n=14901
-    for loaded in (False,True):
-        name="loaded" if loaded else "empty"
+    for name in ("loaded", "empty", "empty-repeat"):
+        loaded = name == "loaded"
         d=out/name
         d.mkdir()
         (d/"rig.json").write_text(json.dumps(cfg))
@@ -27,7 +27,7 @@ def exercise(out):
                 k=i-400
                 ack=3.3 if 0<=k<350*40 and k%40<4 else 0
                 bias=.12+.000001*k
-                w.writerow([i,bias+(.4 if loaded else 0),0,0,0,0,0,0,bias+(-.6 if loaded else 0),0,0,0,0,ack])
+                w.writerow([i,bias+(.4 if loaded else (.003 if name == "empty-repeat" else 0)),0,0,0,0,0,0,bias+(-.6 if loaded else 0),0,0,0,0,ack])
         receipt=dict(samples=n,rate_Hz=rate,source="synthetic_fixture",rig_sha256=file_id(d/"rig.json"),bridge_sha256=file_id(d/"bridge.csv"))
         (d/"capture.json").write_text(json.dumps(receipt))
         decode(d,out/(name+"-decoded"))
@@ -37,6 +37,23 @@ def exercise(out):
                 t=i*.005
                 w.writerow([t,t/7,0,0,0,0,math.sqrt(.5),math.sqrt(.5),0,t/7,0,0,0,0,1])
     align(out/"loaded-decoded",out/"empty-decoded",out/"loaded/poses.csv",out/"empty/poses.csv",out/"scored",1e-6,.01)
+    repeated = (out/"empty-repeat-decoded",out/"empty-decoded",out/"empty-repeat/poses.csv",out/"empty/poses.csv")
+    contact = (out/"loaded-decoded",out/"empty-decoded",out/"loaded/poses.csv",out/"empty/poses.csv")
+    blank = align(*repeated, out/"blank", 1e-6, .01, blank_limits=(.004,.005))["empty_repeat"]
+    assert blank["passed"] and abs(blank["fingertips"]["left"]["rms_N"] - .003) < 1e-12
+    assert blank["fingertips"]["right"]["peak_N"] == 0
+    accepted = align(*contact, out/"checked", 1e-6,.01, blank_check=out/"blank")
+    assert accepted["verified_empty_repeat"]["passed"]
+    failed = align(*repeated, out/"tight", 1e-6, .01, blank_limits=(.002,.005))["empty_repeat"]
+    assert not failed["passed"] and failed["fingertips"]["right"]["passed"]
+    for pair, receipt, reason in ((contact,"tight","exceeds"),(repeated,"blank","independent")):
+        with unittest.TestCase().assertRaisesRegex(ValueError,reason):
+            align(*pair,out/"rejected",1e-6,.01,blank_check=out/receipt)
+        assert not (out/"rejected").exists()
+    with (out/"blank/bilateral.csv").open("a") as altered:
+        altered.write("\n")
+    with unittest.TestCase().assertRaisesRegex(ValueError, "trace changed"):
+        align(*contact, out/"changed-blank", 1e-6,.01,blank_check=out/"blank")
     with (out/"scored/bilateral.csv").open() as f:
         rows=list(csv.DictReader(f))
     assert len(rows)==14001

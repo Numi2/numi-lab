@@ -1,9 +1,18 @@
-import struct, sys
+import sys
+import warnings
+from pathlib import Path
 
 
-def entries(file):
-    b = open(file, "rb").read()
-    assert b[:6] == b"WPILOG"
+def entries(file, *, allow_partial_tail=False):
+    b = Path(file).read_bytes()
+    if len(b) < 12 or b[:6] != b"WPILOG":
+        raise ValueError("Invalid WPILog header")
+
+    def partial(start):
+        message = f"Incomplete final WPILog record at byte {start} of {len(b)}"
+        if not allow_partial_tail:
+            raise ValueError(message)
+        warnings.warn(message, RuntimeWarning)
     i = 12 + int.from_bytes(b[8:12], "little")
     names = {}
 
@@ -11,18 +20,27 @@ def entries(file):
         return int.from_bytes(buf, "little")
 
     while i < len(b):
+        start = i
         hdr = b[i]
         i += 1
         a = 1 + (hdr & 3)
         n = 1 + ((hdr >> 2) & 3)
         t = 1 + ((hdr >> 4) & 7)
+        if i + a + n + t > len(b):
+            partial(start)
+            return
         eid = uint(b[i : i + a])
         size = uint(b[i + a : i + a + n])
         stamp = uint(b[i + a + n : i + a + n + t]) * 1e-6
         i += a + n + t
+        if i + size > len(b):
+            partial(start)
+            return
         data = b[i : i + size]
         i += size
         if eid == 0:
+            if not data:
+                raise ValueError(f"Empty WPILog control record at byte {start}")
             if data[0] == 0:
                 off = 5
                 fld = []

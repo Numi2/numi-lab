@@ -153,6 +153,8 @@ def decode(directory, destination):
                   force_includes_fixture_and_bias=True, raw_sha256=receipt["bridge_sha256"],
                   rig_sha256=receipt["rig_sha256"],force_sha256=file_id(destination/"sensor-forces.csv"),
                   events_sha256=file_id(destination/"control-events.csv"))
+    if "device_serial" in receipt:
+        result["device_serial"] = receipt["device_serial"]
     (destination / "decoded.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 

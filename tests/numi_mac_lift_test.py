@@ -84,6 +84,57 @@ with tempfile.TemporaryDirectory() as tmp:
     assert state["position"] == 0 and math.isclose(
         stored, 2 / p["resistance"], rel_tol=1e-8
     )
+    # Known terminal-voltage response on an irregular clock, with independent
+    # encoder speeds. Only the calibration run may contribute to the fit.
+    p = demo["parameters"].copy()
+    p["copperAlpha"] = 0
+    ratio = p["ratio"]/p["radius"]
+    r, ke, tau = .032, .017, .034
+    samples = []
+    t = 0.
+    for j in range(180):
+        volts = 1.2*math.sin(.37*j) + math.cos(j*.13)
+        speed = .05*math.sin(j*.22) - .1*math.cos(j*.15)
+        target = (volts - ke*ratio*speed)/r
+        if j:
+            dt = .008 + .001*(j%7)
+            t += dt
+            gain = -math.expm1(-dt/tau)
+            current += gain*(last-current) + (1-gain*tau/dt)*(target-last)
+        else:
+            current = target
+        last = target
+        samples.append(dict(t=t,volts=volts,velocity=speed,current=current))
+    trials = [dict(name="Practice",calibration=True,samples=samples),dict(
+        name="Unseen",calibration=False,samples=[{**row,"current":1000} for row in samples])]
+    d["lift"] = dict(parameters=p,trials=trials,predictions=[])
+    doc.write_text(json.dumps(d))
+    run("--fit-lift-current",doc,hold)
+    fit = read(hold)
+    model = fit["currentResponse"]
+    assert model["calibrationRuns"] == ["Practice"] and model["calibrationSamples"] == 180
+    for key, truth in (("resistanceOhm",r),("backEMFVsPerRad",ke),("timeConstantS",tau)):
+        assert math.isclose(model[key],truth,rel_tol=.002), (key,model[key],truth)
+    original = fit["predictions"][1]
+    trials[1]["samples"][20].update(current=-2000, velocity=1.5)
+    del trials[1]["samples"][24]["velocity"]
+    doc.write_text(json.dumps(d))
+    run("--fit-lift-current",doc,hold)
+    fit = read(hold)
+    assert fit["currentResponse"] == model and fit["predictions"][1] == original
+    run("--verify-bench",hold)
+    run("--export-bench",hold,root/"signals.csv")
+    with (root/"signals.csv").open() as f:
+        diag = [v for v in csv.DictReader(f) if v["run"]=="Unseen" and v["signal"]=="encoder_speed_current_estimate_A"]
+    assert len(diag) == 180 and diag[24]["predicted"] == "" and abs(float(diag[20]["predicted"])-samples[20]["current"]) > 1
+    damaged = json.loads(hold.read_bytes())
+    damaged["lift"]["predictions"][1][11]["reportedCurrent"] += .2
+    hold.write_text(json.dumps(damaged))
+    run("--verify-bench",hold,ok=False)
+    for row in trials[0]["samples"]:
+        row["velocity"] = 0
+    doc.write_text(json.dumps(d))
+    run("--fit-lift-current",doc,hold,ok=False)
 print(
     "Lift duty, load, floor, holdout isolation, tamper rejection and thermal balance passed."
 )

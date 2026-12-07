@@ -72,6 +72,7 @@ struct LiftReading: Codable, Equatable {
   var current: Double
   var winding: Double
   var housing: Double
+  var reportedCurrent: Double?
   subscript(_ index: Int) -> Double { [position, velocity, current, winding, housing][index] }
 }
 struct LiftRecord: Codable {
@@ -79,9 +80,14 @@ struct LiftRecord: Codable {
   var trials: [LiftTrial]
   var predictions: [[LiftReading]] = []
   var fitLog: String?
+  var currentResponse: LiftCurrentResponse?
   static let channels = ["position_m", "speed_m_s", "current_A", "winding_C", "case_C"]
+  var signalNames: [String] { Self.channels + (currentResponse == nil ? [] : ["reported_motor_current_A"]) }
+  static func prediction(_ reading: LiftReading, _ channel: Int) -> Double? {
+    channel == 5 ? reading.reportedCurrent : reading[channel]
+  }
   static func measured(_ sample: LiftSample, _ index: Int) -> Double? {
-    [sample.position, sample.velocity, sample.current, sample.winding, sample.housing][index]
+    index == 5 ? sample.current : [sample.position, sample.velocity, sample.current, sample.winding, sample.housing][index]
   }
   static func example() -> LiftRecord {
     var p = LiftParameters()
@@ -162,7 +168,14 @@ struct LiftRecord: Codable {
   mutating func run() throws {
     guard (1...64).contains(trials.count), trials.reduce(0, { $0 + $1.samples.count }) <= 60000
     else { throw NetworkError("Use at most 64 runs and 60,000 total samples.") }
-    predictions = try trials.map { try Self.simulate(parameters, $0) }
+    predictions = try trials.map { trial in
+      var motion = try Self.simulate(parameters, trial)
+      if let currentResponse {
+        let amps = try currentResponse.trace(trial, motion:motion, parameters:parameters, encoder:false)
+        for i in motion.indices { motion[i].reportedCurrent = amps[i] }
+      }
+      return motion
+    }
   }
   func verify() throws {
     var fresh = self
@@ -173,7 +186,11 @@ struct LiftRecord: Codable {
     for (old, new) in zip(predictions, fresh.predictions) {
       guard old.count == new.count,
         zip(old, new).allSatisfy({ a, b in
-          (0..<5).allSatisfy { abs(a[$0] - b[$0]) <= 1e-9 * max(1, abs(b[$0])) }
+          guard (0..<5).allSatisfy({ abs(a[$0]-b[$0]) <= 1e-9 * max(1,abs(b[$0])) }) else { return false }
+          if let expected = b.reportedCurrent, let saved = a.reportedCurrent {
+            return abs(saved-expected) <= 1e-9 * max(1,abs(expected))
+          }
+          return a.reportedCurrent == nil && b.reportedCurrent == nil
         })
       else { throw NetworkError("Lift replay differs from saved predictions.") }
     }
@@ -343,35 +360,39 @@ struct LiftRecord: Codable {
     fitLog = "Fit on " + train.map(\.name).joined(separator: ", ")
     try run()
   }
-  func score(_ index: Int, _ channel: Int) -> (Double, Double, Int)? {
+  func score(_ index: Int, _ channel: Int) -> (rms: Double, peak: Double, count: Int, worstSample: Int)? {
     guard predictions.indices.contains(index) else { return nil }
-    var squares = 0.0
-    var peak = 0.0
-    var n = 0
-    for (s, y) in zip(trials[index].samples, predictions[index]) {
-      if let m = Self.measured(s, channel) {
-        let e = y[channel] - m
-        squares += e * e
-        peak = max(peak, abs(e))
+    var squares = 0.0, peak = 0.0
+    var n = 0, worst = 0
+    for (i,pair) in zip(trials[index].samples, predictions[index]).enumerated() {
+      if let m = Self.measured(pair.0, channel), let y = Self.prediction(pair.1, channel) {
+        let error = abs(y-m)
+        squares += error*error
+        if n == 0 || error > peak { peak = error; worst = i }
         n += 1
       }
     }
-    return n > 0 ? (sqrt(squares / Double(n)), peak, n) : nil
+    return n > 0 ? (sqrt(squares / Double(n)), peak, n, worst) : nil
   }
-  func csv() -> String {
+
+  func csv() throws -> String {
     var text = "run,role,time_s,voltage_V,signal,predicted,measured,residual\n"
     for i in trials.indices {
       let trial = trials[i]
-      for (s, y) in zip(trial.samples, predictions[i]) {
-        for k in Self.channels.indices {
-          let m = Self.measured(s, k)
-          let name = "\"" + trial.name.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-          text +=
-            [
-              name, trial.calibration ? "calibration" : "evaluation", String(s.t), String(s.volts),
-              Self.channels[k], String(y[k]), m.map { String($0) } ?? "",
-              m.map { String(y[k] - $0) } ?? "",
-            ].joined(separator: ",") + "\n"
+      let encoder = try currentResponse?.trace(trial, motion:predictions[i], parameters:parameters, encoder:true)
+      let names = signalNames + (encoder == nil ? [] : ["encoder_speed_current_estimate_A"])
+      let name = "\"" + trial.name.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+      for (j,pair) in zip(trial.samples, predictions[i]).enumerated() {
+        let (sample,reading) = pair
+        for (k,label) in names.enumerated() {
+          let value = k == 6 ? encoder?[j] ?? nil : Self.prediction(reading,k)
+          let measured = Self.measured(sample,min(k,5))
+          let residual = value.flatMap { v in measured.map { v-$0 } }
+          let fields = [name, trial.calibration ? "calibration" : "evaluation",
+                        String(sample.t),String(sample.volts),label,
+                        value.map { String($0) } ?? "", measured.map { String($0) } ?? "",
+                        residual.map { String($0) } ?? ""]
+          text += fields.joined(separator:",") + "\n"
         }
       }
     }

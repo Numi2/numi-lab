@@ -21,3 +21,9 @@ python3 "$scripts/validate_lift.py" "$data" "/Applications/Numi Lab.app" "$data/
 RustBelt's quasistatic up/down maneuvers calibrate the first lift. The dynamic up/down maneuvers test it. Team 865's championship practice match P2 calibrates a separate two-motor lift. Q2 and Q12 test transfer. After a revision informed by the initial Q2 failure, Q19 was reserved before scoring. The scripts produce a portable workbench file per evaluation and a JSON report with channel-wise sample count, RMS error, peak error, excursion and baseline. The velocity/current baselines predict zero. Position and drive temperature use the initial observation. The raw-log digests are in [recordings.sha256](recordings.sha256).
 
 [RustBelt characterization](https://github.com/RustBeltRobotics/2025Reefscape/tree/212116d03619a3e50f11f858f4e965dc0f1ef9a8) · [Team 865 match recordings](https://github.com/Team865/FRC-2025/tree/64d61aee12963a141f911cd41acff68fecbf4030/logs/dcmp)
+
+## Comparing the logged motor current
+
+The measured lift example includes an effective current-channel response calibrated using leader voltage, signed torque current and measured speed on P2. Choose **Logged motor current (A)** and **Inspect largest error** to jump to a sample. The independent prediction uses simulated shaft speed. The readout with measured encoder speed diagnoses how much motion error contributes. Drive current supplies torque and heating. The fitted time constant includes controller and telemetry dynamics.
+
+For a new mechanism import one or more calibration recordings, choose **Fit logged current**, then evaluate on other runs. The command-line equivalent is `--fit-lift-current INPUT OUTPUT`. Use `extract_team865.py --logger-time` for the original logger frame times. The default retains the 20 ms grid used by the earlier lift study. `validate_current.py --help` describes applying a frozen response to additional recorded runs.

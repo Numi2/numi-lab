@@ -64,6 +64,9 @@ private struct BenchView: View {
   @State private var mapping = LiftMapping()
   @State private var forFit = false
   @State private var mapOpen = false
+  @State private var encoderCurrent = [Double?]()
+  @State private var currentScore: (rms: Double, peak: Double, count: Int, worstSample: Int)?
+  @State private var worstTrial: Int?
   @State private var signalPoints: [PlotPoint] = []
   @State private var advanced = LiftParameters()
   @State private var massText = ""
@@ -142,10 +145,21 @@ private struct BenchView: View {
       let low = min(lift.parameters.lowerStop ?? 0, heights.min() ?? 0)
       let high = max(lift.parameters.upperStop ?? low, heights.max() ?? low)
       heightBounds = low...max(high, low + 0.001)
+      currentScore = lift.score(trial, channel)
+      worstTrial = lift.trials.indices.compactMap { i in
+        (i == trial ? currentScore : lift.score(i, channel)).map { (i, $0.rms) }
+      }.max { $0.1 < $1.1 }?.0
+      if channel == 5, let response = lift.currentResponse {
+        encoderCurrent = (try? response.trace(run, motion: ys, parameters: lift.parameters, encoder: true)) ?? []
+      } else {
+        encoderCurrent = []
+      }
       for i in run.samples.indices
-      where i < ys.count && (i % max(1, ys.count / 500) == 0 || i == ys.count - 1) {
+      where i < ys.count && (i % max(1, ys.count / 500) == 0 || i == ys.count - 1 || i == currentScore?.worstSample) {
         let s = run.samples[i]
-        pts.append(.init(id: 2 * i, time: s.t, value: ys[i][channel], series: "Predicted"))
+        if let y = LiftRecord.prediction(ys[i], channel) {
+          pts.append(.init(id: 2 * i, time: s.t, value: y, series: "Predicted"))
+        }
         if let m = LiftRecord.measured(s, channel) {
           pts.append(.init(id: 2 * i + 1, time: s.t, value: m, series: "Measured"))
         }
@@ -186,7 +200,7 @@ private struct BenchView: View {
       busy = false
     }
   }
-  private func run(_ fitting: Bool = false) {
+  private func run(_ fitting: Bool = false, fitCurrent: Bool = false) {
     var saved = doc
     if var lift = saved.lift {
       guard let mass = Double(massText), mass > 0 else {
@@ -211,6 +225,7 @@ private struct BenchView: View {
     }
     execute(saved) { input in
       var d = input
+      if fitCurrent { d.lift!.currentResponse = try LiftCurrentResponse.fit(d.lift!) }
       if fitting { try d.lift!.fit() } else { try d.run() }
       return d
     }
@@ -367,6 +382,8 @@ private struct BenchView: View {
               Text("Moving load (kg)")
               TextField("kg", text: $massText).frame(width: 75)
               Button("Run") { run() }
+              Button("Fit logged current") { run(fitCurrent: true) }.disabled(
+                !lift.trials.contains(where: \.calibration))
               Button("Fit calibration runs") { run(true) }.disabled(
                 !lift.trials.contains(where: \.calibration))
             }
@@ -408,8 +425,8 @@ private struct BenchView: View {
                 }
               }
               Picker("Signal", selection: $channel) {
-                ForEach(LiftRecord.channels.indices, id: \.self) { i in
-                  Text(LiftRecord.channels[i]).tag(i)
+                ForEach(lift.signalNames.indices, id: \.self) { i in
+                  Text(i == 5 ? "Logged motor current (A)" : (i == 2 ? "Drive current (A)" : lift.signalNames[i])).tag(i)
                 }
               }
             }
@@ -424,7 +441,7 @@ private struct BenchView: View {
             {
               let i = sampleIndex(lift.trials[trial].samples)
               let sample = lift.trials[trial].samples[i]
-              let value = lift.predictions[trial][i][channel]
+              let value = LiftRecord.prediction(lift.predictions[trial][i], channel)
               HStack {
                 Button(playing ? "Pause" : "Play") {
                   if !playing && fraction >= 1 { fraction = 0 }
@@ -433,22 +450,35 @@ private struct BenchView: View {
                 Slider(value: $fraction, in: 0...1, onEditingChanged: { if $0 { playing = false } })
                   .accessibilityLabel("Recording time")
                 Text(
-                  "\(sample.t.formatted()) s   Predicted \(value.formatted())   Measured \(LiftRecord.measured(sample,channel)?.formatted() ?? "—")"
+                  "\(sample.t.formatted()) s   Predicted \(value?.formatted() ?? "—")   Measured \(LiftRecord.measured(sample,channel)?.formatted() ?? "—")"
                 ).monospacedDigit()
               }
             }
-            if let s = lift.score(trial, channel) {
+            if channel == 5, let fit = lift.currentResponse, lift.trials.indices.contains(trial) {
+              let i = sampleIndex(lift.trials[trial].samples)
+              if encoderCurrent.indices.contains(i), let diagnostic = encoderCurrent[i] {
+                Text("With measured encoder speed \(diagnostic.formatted()) A").monospacedDigit()
+              }
+              Text("Current response fitted on \(fit.calibrationSamples) readings from " +
+                fit.calibrationRuns.joined(separator: ", ")).foregroundStyle(.secondary)
+            }
+            if let s = currentScore {
+              Button("Inspect largest error") {
+                playing = false
+                let samples = lift.trials[trial].samples
+                if let end = samples.last?.t, end > 0 {
+                  fraction = min(1, (samples[s.worstSample].t / end).nextUp)
+                }
+              }
               Text(
                 "RMS error \(s.0.formatted())   ·   Peak error \(s.1.formatted())   ·   \(s.2) measurements"
               )
             } else {
               Text("Prediction only for this signal").foregroundStyle(.secondary)
             }
-            if let worst = lift.trials.indices.compactMap({ i in
-              lift.score(i, channel).map { (i, $0.0) }
-            }).max(by: { $0.1 < $1.1 }) {
-              Button("Largest RMS for this signal · " + lift.trials[worst.0].name) {
-                trial = worst.0
+            if let worst = worstTrial {
+              Button("Largest RMS for this signal · " + lift.trials[worst].name) {
+                trial = worst
               }
             }
             if let fit = lift.fitLog { Text(fit).foregroundStyle(.secondary) }
