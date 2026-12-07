@@ -27,7 +27,8 @@ def reference(path):
     capture = json.loads(raw)
     frames = capture["frames"]
     substeps = capture["controlSubsteps"]
-    require(capture["scene"] == "panda-fold" and substeps == 4 and len(frames) == 1401,
+    require(capture["scene"] == "panda-fold" and substeps == 4 and len(frames) == 1401
+            and math.isfinite(capture["dt"]) and abs(capture["dt"] - 0.005) < 1e-8,
             "Expected the complete 350-control Panda towel fold")
     require(all(f["steps"] == i and f["status"] == 0 and len(f["pads"]) == 2
                 for i, f in enumerate(frames)), "Invalid physical steps or fingertip channels")
@@ -41,8 +42,38 @@ def reference(path):
     return frames, capture["dt"], bytes(controls), digest(raw)
 
 
+def stock_hand_travel(frames, dt):
+    require(math.isfinite(dt) and dt > 0 and all(len(f["q"]) == 9 and
+            all(math.isfinite(x) for x in f["q"]) for f in frames), "Invalid finger travel or time step")
+    rating = 0.05  # Franka Hand product manual, travel speed per finger in m/s.
+    result = {"rated_per_finger_m_s": rating}
+    for joint, side in enumerate(SIDES, start=7):
+        speeds = [abs(y["q"][joint] - x["q"][joint]) / dt for x, y in zip(frames, frames[1:])]
+        result[side] = dict(peak_m_s=max(speeds), intervals_above_rating=sum(v > rating for v in speeds))
+    result["within_travel_speed"] = all(result[s]["intervals_above_rating"] == 0 for s in SIDES)
+    return result
+
+
+def limit_jaw_commands(recording, destination, speed):
+    frames, dt, actions, _ = reference(recording)
+    require(math.isfinite(speed) and 0 < speed <= 0.05, "Choose a jaw target speed above zero and at most 0.05 m/s")
+    # NumiTowelTrajectory.hpp maps each finger target from metres to a normalized command.
+    # The simulation integrates motor dynamics, so inspect the resulting recorded travel as well.
+    max_delta = speed * dt * 4 / 0.04
+    previous = [(q - 0.0195) / 0.04 for q in frames[0]["q"][7:9]]
+    require(len(previous) == 2 and all(math.isfinite(x) for x in previous), "Invalid initial finger positions")
+    result = bytearray()
+    for row in struct.iter_unpack("<9f", actions):
+        for side, target in enumerate(row[7:9]):
+            previous[side] += max(-max_delta, min(max_delta, target - previous[side]))
+        result.extend(struct.pack("<9f", *row[:7], *previous))
+    with destination.open("xb") as stream:
+        stream.write(result)
+
+
 def export(path, directory):
     frames, dt, actions, source = reference(path)
+    travel = stock_hand_travel(frames, dt)
     directory.mkdir(parents=True, exist_ok=False)
     (directory / "reference-actions.f32").write_bytes(actions)
     with (directory / "reference-motion.csv").open("w", newline="") as stream:
@@ -51,7 +82,7 @@ def export(path, directory):
                          *(f"{s}_{a}_m" for s in SIDES for a in AXES)])
         for i, frame in enumerate(frames):
             writer.writerow([i * dt, *frame["q"], *frame["pads"][0][:3], *frame["pads"][1][:3]])
-    manifest = dict(recording_sha256=source, normalized_controls_sha256=digest(actions),
+    manifest = dict(stock_hand_travel=travel, recording_sha256=source, normalized_controls_sha256=digest(actions),
                     control_count=350, substeps=4, duration_s=(len(frames)-1)*dt,
                     reference_motion="Numi simulation", specimen_width_m=0.4, specimen_length_m=0.4,
                     initial_upright_hem_m=0.08, pad_radius_m=frames[0]["pads"][0][3])
@@ -171,9 +202,15 @@ def main():
         cmd.add_argument(second, type=Path)
         if verb == "compare":
             cmd.add_argument("--report", type=Path, help="Write the per-finger comparison for the Mac workbench")
+    limited = commands.add_parser("limit-jaw-commands", help="Create alternative simulation inputs for the stock hand")
+    limited.add_argument("recording", type=Path)
+    limited.add_argument("destination", type=Path)
+    limited.add_argument("--speed-m-s", type=float, default=0.032, help="Maximum target travel per finger")
     args = parser.parse_args()
     if args.command == "export":
         export(args.recording, args.directory)
+    elif args.command == "limit-jaw-commands":
+        limit_jaw_commands(args.recording, args.destination, args.speed_m_s)
     else:
         if args.report and args.report.exists():
             parser.error("Choose a new comparison report filename")

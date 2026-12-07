@@ -12,6 +12,8 @@ struct ClothRecordingReaderTests {
     static func check(_ bytes: Data) throws {
         let reference = try JSONDecoder().decode(ClothRecording.self, from: bytes).validated()
         let actual = try ClothRecording.read(bytes)
+        let settings = try? JSONDecoder().decode(ClothRecording.Parameters.self, from: bytes)
+        try require(actual.parameters == settings, "Recorded run settings differ between decoding paths")
         try require(actual.format == reference.format && actual.scene == reference.scene &&
                     actual.dt == reference.dt && actual.triangles == reference.triangles &&
                     actual.frames == reference.frames, "Document differs from whole-file decoding")
@@ -20,7 +22,7 @@ struct ClothRecordingReaderTests {
     static func main() throws {
         let point = "[0.125,-0.5,1.25]"
         let vertices = Array(repeating: point, count: 256).joined(separator: ",")
-        let root = #"{"format":"numi.cloth.v1","scene":"test","dt":0.005,"triangles":[[0,1,2]]"#
+        let root = #"{"format":"numi.cloth.v1","scene":"test","dt":0.005,"shear":49,"bulk":112,"bend":0.000112,"density":0.32,"friction":0.45,"solver":"neural","iterations":8,"controlSubsteps":1,"repairSweeps":12,"learnedIterations":1,"newton":true,"triangles":[[0,1,2]]"#
         func frame(_ i: Int) -> String {
             "{\"steps\":\(i),\"status\":0,\"rms\":0,\"worstNode\":0,\"worstForceResidualN\":0," +
             "\"positions\":[\(vertices)],\"q\":[],\"action\":[],\"pads\":[]}"

@@ -169,3 +169,61 @@ func checkLiveTowel(_ resources: URL, _ reference: URL) throws {
                                "recordingSHA256":expected.history.recordingHash]
     print(String(decoding:try JSONSerialization.data(withJSONObject:result,options:[.sortedKeys]),as:UTF8.self))
 }
+
+@MainActor
+func checkSavedTowel(_ resources: URL, _ reference: URL) throws {
+    let expected = try ClothSession.Loaded(Data(contentsOf: reference))
+    let session = ClothSession(resources)
+    defer { session.stop() }
+    func require(_ value: Bool, _ why: String) throws {
+        if !value { throw NSError(domain:"NumiSavedTowel", code:1, userInfo:[NSLocalizedDescriptionKey:why]) }
+    }
+    func waitForSession() throws {
+        let deadline = Date().addingTimeInterval(180)
+        while session.running && Date() < deadline {
+            RunLoop.current.run(until:Date().addingTimeInterval(0.01))
+        }
+        try require(!session.running, "Timed out waiting for the towel workbench.")
+    }
+    session.stiffness = 2.8
+    session.friction = 0.1
+    var opened = false
+    session.openRecording(reference) { opened = true }
+    try waitForSession()
+    try require(opened && session.history?.recordingHash == expected.history.recordingHash, session.message)
+    guard let recipe = session.recipe else {
+        try require(session.mode == ClothSession.inspectionMode, "An unavailable scene selected a different preset.")
+        session.run()
+        try require(!session.running, "An unavailable scene started another experiment.")
+        session.usePreset()
+        try require(session.mode == "Panda fold trial" && session.recipe == nil, "Could not select a fresh preset.")
+        print("{\"inspectionOnly\":true}")
+        return
+    }
+    try require(session.mode == recipe.name && session.stiffness == recipe.stiffness &&
+                session.friction == recipe.parameters.friction, "Recorded scene or material was lost.")
+    session.run()
+    try waitForSession()
+    try require(session.message.contains("accepted substeps") && session.recording?.frames == expected.recording.frames &&
+                session.recording?.parameters == expected.recording.parameters, "Rerun changed the physics. " + session.message)
+    let exactHash = session.history?.recordingHash == expected.history.recordingHash
+    session.stiffness = recipe.stiffness < 2 ? 2.25 : 0.75
+    session.friction = recipe.parameters.friction < 0.5 ? 0.85 : 0.15
+    session.run()
+    try waitForSession()
+    guard let changed = session.recording, let edited = ClothRunRecipe(changed) else {
+        throw CocoaError(.fileReadCorruptFile)
+    }
+    try require(session.message.contains("accepted substeps") && edited.scene == recipe.scene && edited.ticks == recipe.ticks &&
+                edited.parameters.solver == recipe.parameters.solver && edited.commands == recipe.commands &&
+                abs(edited.stiffness - session.stiffness) < 1e-5 && abs(edited.parameters.friction - session.friction) < 1e-5,
+                "Changing the material lost the recorded motion or failed to apply the edit. " + session.message)
+    session.usePreset()
+    try require(session.recipe == nil && session.stiffness == 1 && session.friction == 0.7, "Could not restore the preset.")
+    let result: [String: Any] = ["scene":recipe.scene,"controlsOrSteps":recipe.ticks,"meshSide":recipe.side,
+        "recordedStiffness":recipe.stiffness,"recordedFriction":recipe.parameters.friction,
+        "frames":expected.recording.frames.count,"identicalPhysics":true,"identicalFile":exactHash,
+        "editedStiffness":edited.stiffness,"editedFriction":edited.parameters.friction,
+        "retainedCommandBytes":recipe.commands?.count ?? 0]
+    print(String(decoding:try JSONSerialization.data(withJSONObject:result,options:[.sortedKeys]),as:UTF8.self))
+}

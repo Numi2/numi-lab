@@ -461,20 +461,28 @@ enum PandaMeasurementKit {
 
     private struct TrialReceipt: Decodable { let within_limits: Bool }
 
-    static func write(recording: Data, resources: URL, to destination: URL) throws {
+    @discardableResult
+    static func write(recording: Data, resources: URL, to destination: URL) throws -> String {
         let files = FileManager.default
         let reference = try JSONDecoder().decode(Reference.self, from: recording)
         guard reference.format == "numi.cloth.v1", reference.scene == "panda-fold",
-              reference.controlSubsteps == 4, reference.dt.isFinite, reference.dt > 0,
+              reference.controlSubsteps == 4, abs(reference.dt - 0.005) < 1e-8,
               reference.frames.count == 1401 else { throw CocoaError(.fileReadCorruptFile) }
         var controls = Data()
         var motion = "t_s,q1,q2,q3,q4,q5,q6,q7,q8,q9,left_x_m,left_y_m,left_z_m,right_x_m,right_y_m,right_z_m\n"
         var action = [Float]()
+        let ratedSpeed = 0.05 // Franka Hand product manual, travel speed per finger in m/s.
+        var peakSpeed = [0.0, 0.0], overLimit = [0, 0]
         for (index, frame) in reference.frames.enumerated() {
             guard frame.steps == index, frame.status == 0, frame.q.count == 9, frame.q.allSatisfy(\.isFinite),
                   frame.pads.count == 2, frame.pads.allSatisfy({ $0.count == 7 && $0[3] > 0 && $0.allSatisfy(\.isFinite) })
             else { throw CocoaError(.fileReadCorruptFile) }
             if index > 0 {
+                for side in 0..<2 {
+                    let speed = abs(frame.q[7 + side] - reference.frames[index - 1].q[7 + side]) / reference.dt
+                    peakSpeed[side] = max(peakSpeed[side], speed)
+                    if speed > ratedSpeed { overLimit[side] += 1 }
+                }
                 if (index - 1).isMultiple(of: reference.controlSubsteps) {
                     action = frame.action
                     guard action.count == 9, action.allSatisfy(\.isFinite) else { throw CocoaError(.fileReadCorruptFile) }
@@ -492,7 +500,13 @@ enum PandaMeasurementKit {
             "recording_sha256":hash(recording), "normalized_controls_sha256":hash(controls), "control_count":350,
             "substeps":4, "duration_s":1400 * reference.dt, "reference_motion":"Numi simulation",
             "specimen_width_m":0.4, "specimen_length_m":0.4, "initial_upright_hem_m":0.08,
-            "pad_radius_m":reference.frames[0].pads[0][3]
+            "pad_radius_m":reference.frames[0].pads[0][3],
+            "stock_hand_travel": [
+                "rated_per_finger_m_s":ratedSpeed,
+                "left":["peak_m_s":peakSpeed[0], "intervals_above_rating":overLimit[0]],
+                "right":["peak_m_s":peakSpeed[1], "intervals_above_rating":overLimit[1]],
+                "within_travel_speed":overLimit == [0, 0]
+            ] as [String:Any]
         ]
         let staging = destination.deletingLastPathComponent().appendingPathComponent(".numi-trial-" + UUID().uuidString)
         defer { try? files.removeItem(at: staging) }
@@ -511,6 +525,9 @@ enum PandaMeasurementKit {
         try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys,.prettyPrinted])
             .write(to: folder.appendingPathComponent("reference.json"))
         try files.moveItem(at: staging, to: destination)
+        let verdict = overLimit == [0, 0] ? "within the stock hand’s travel speed" : "above the stock hand’s travel speed"
+        return String(format:"Simulated finger peaks %.1f mm/s left and %.1f mm/s right, %@.",
+                      peakSpeed[0] * 1000, peakSpeed[1] * 1000, verdict)
     }
 }
 

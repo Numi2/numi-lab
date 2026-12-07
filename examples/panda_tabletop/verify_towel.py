@@ -3,6 +3,7 @@ import argparse
 import importlib.util
 import json
 import math
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -88,6 +89,15 @@ def main():
         if recording:
             report[name] = run(tool, resources, project, "--replay", recording.resolve(), out / (name + ".json"))
     report["trackingChecks"] = verify_tracking(args.app, out / "fold.json")
+    # A short user-authored motion makes falling back to the stock clip or duration observable.
+    actions = out / "edited-controls.f32"
+    commands = bytearray((project / "towel-fold.actions.f32").read_bytes()[:24 * 9 * 4])
+    for tick in range(24):
+        struct.pack_into("<f", commands, (tick * 9 + 7) * 4, 0.17 + tick * 0.0007)
+    actions.write_bytes(commands)
+    saved = out / "edited-fold.numicloth"
+    run(tool, resources, project, "fold", 24, saved, 11, 5, 1.45, 0.35, actions, "tangent")
+    report["savedRunSettings"] = run(root / "MacOS/metalrobo_task_rollout", "--check-saved-towel", saved)
     report["liveViewer"] = run(root / "MacOS/metalrobo_task_rollout", "--check-towel-live", out / "fold.json")
     report["viewer"] = run(root / "MacOS/metalrobo_task_rollout", "--check-towel-view", out / "fold.json", out / "lift.png")
     if report["viewer"].get("measuredPlatenLoads") != 5 or report["viewer"]["worstPlatenRelativeError"] >= .10:

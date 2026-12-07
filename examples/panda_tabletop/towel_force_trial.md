@@ -73,6 +73,25 @@ python3 finish_daq_fold.py fold.numicloth acquisition/plan.json results
 
 A completed comparison outside its declared limits writes the report and returns exit code 2. An acquisition or setup error returns exit code 1.
 
+## Checking whether the hand can follow this fold
+
+Each exported reference includes the peak travel speed and count of 5 ms intervals above the stock hand’s rating for each finger. The calculation uses simulated finger joint displacement along the slide. Arm motion in world coordinates would give the wrong speed for this check. The published stock Franka Hand rating is 50 mm/s per finger. [Franka Hand product manual, mechanical data](https://franka.de/hubfs/Product%20Manual%20Franka%20Hand_R50010_1.2_EN.pdf#page=11)
+
+On the original seven-second fold, the left and right fingers reach 150.5 and 148.5 mm/s. To investigate that exact release, the physical rig needs a hand that can follow the recorded pad trajectories with the instrumented pads installed. Survey the geometry and check travel, timing and unloaded tracking before comparing forces. A change of hand also changes its mechanics. Record the hand, pads and calibration used for the trial.
+
+For the stock hand, create a separate simulation reference with slower jaw targets. The following commands assume the current measurement folder and an installed Numi Lab app. Set the app path to the installed version on your Mac.
+
+~~~sh
+app="/Applications/Numi Lab.app"
+resources="$app/Contents/Resources"
+python3 towel_force_trial.py limit-jaw-commands fold.numicloth stock-hand.f32 --speed-m-s 0.032
+"$app/Contents/Helpers/numi-panda-cloth" "$resources" \
+  "$resources/Examples/Panda Tabletop.numiproject" fold 350 stock-hand.numicloth 11 4 1 0.7 stock-hand.f32 tangent
+"$app/Contents/MacOS/metalrobo_task_rollout" --export-towel-measurement stock-hand.numicloth "Stock hand trial"
+~~~
+
+These simulation settings are for the standard 11 × 11 fold. The new clip retains all seven arm command channels, the original sample times and the seven-second duration. Check the simulated travel in the new reference receipt. The speed limit on a target and the resulting motor travel differ. Use the new folder and its own recording hash for the slower trial. A physical two-sensor fold is required to establish agreement with either simulation.
+
 ## Acquiring a new bilateral trial
 
 A concrete configuration uses one ATI Nano17 SI-12-0.12 transducer in the load path behind each removable pad, one matched ATI DAQ conditioner per sensor, and one NI PXIe-6368 in a supported PXI acquisition computer. Keep the 6.5 mm spherical pad centres and the opening measured at the contact surfaces. Survey the adapters, pad centres and sensor-to-world rotations. The transducer and its cable must have no parallel load path around the sensing element. Before mounting, establish that the adapters clear the other jaw and table through the entire recorded motion. These are proposed parts. The acquisition scripts have been checked with generated voltages on both Macs.

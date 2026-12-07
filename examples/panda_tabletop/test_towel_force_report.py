@@ -7,10 +7,20 @@ import tempfile
 import unittest
 
 from finish_daq_fold import finish
-from towel_force_trial import score
+from towel_force_trial import score, stock_hand_travel
 
 
 class TowelReportTest(unittest.TestCase):
+    def test_hand_speed_checks_each_slide_independently(self):
+        motion = [{"q": [arm] * 7 + [left, right]} for arm, left, right in
+                  [(0, .02, .02), (1, .0202, .0206), (2, .0204, .0206)]]
+        travel = stock_hand_travel(motion, .005)
+        self.assertAlmostEqual(travel["left"]["peak_m_s"], .04)
+        self.assertAlmostEqual(travel["right"]["peak_m_s"], .12)
+        self.assertEqual(travel["left"]["intervals_above_rating"], 0)
+        self.assertEqual(travel["right"]["intervals_above_rating"], 1)
+        self.assertFalse(travel["within_travel_speed"])
+
     def test_raw_plan_binds_both_recording_and_acquisition_type(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

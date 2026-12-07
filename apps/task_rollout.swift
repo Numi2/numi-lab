@@ -3840,6 +3840,10 @@ private enum TaskRolloutMain {
                 try MainActor.assumeIsolated { try NumiStartWindow.checkLibrary(image: URL(fileURLWithPath: args[1])) }
                 return
             }
+            if args.first=="--check-saved-towel", args.count==2, let resources {
+                try MainActor.assumeIsolated { try checkSavedTowel(resources, URL(fileURLWithPath:args[1])) }
+                return
+            }
             if args.first=="--check-towel-live", args.count==2, let resources {
                 try MainActor.assumeIsolated { try checkLiveTowel(resources, URL(fileURLWithPath:args[1])) }
                 return

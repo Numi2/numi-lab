@@ -23,7 +23,26 @@ final class ClothSession: ObservableObject {
     @Published var focusFinger = false
     private(set) var history: TowelForceHistory?
     @Published private(set) var preparingMeasurement = false
-    @Published var mode="Panda fold trial"
+    @Published var mode="Panda fold trial" {
+        didSet {
+            if mode != oldValue, recipe != nil {
+                recipe = nil
+                pandaMeshSide = 11
+                stiffness = 1
+                friction = 0.7
+            }
+        }
+    }
+    @Published private(set) var recipe: ClothRunRecipe?
+    static let inspectionMode = "Saved recording"
+    func usePreset() {
+        recipe = nil
+        pandaMeshSide = 11
+        stiffness = 1
+        friction = 0.7
+        if mode == Self.inspectionMode { mode = "Panda fold trial" }
+        message = "Ready to run the " + mode + " preset."
+    }
     @Published var pandaMeshSide=11
     static let pandaMeshSides = [11, 21, 31, 48]
     var meshMenuSizes: [Int] {
@@ -98,18 +117,18 @@ final class ClothSession: ObservableObject {
         Task {
             defer { preparingMeasurement = false }
             do {
-                let folder = try await Task.detached {
+                let (folder, travel) = try await Task.detached {
                     var folder = parent.appendingPathComponent("Panda fingertip measurement")
                     var suffix = 2
                     while FileManager.default.fileExists(atPath: folder.path) {
                         folder = parent.appendingPathComponent("Panda fingertip measurement " + String(suffix))
                         suffix += 1
                     }
-                    try PandaMeasurementKit.write(recording: data, resources: resources, to: folder)
-                    return folder
+                    let travel = try PandaMeasurementKit.write(recording: data, resources: resources, to: folder)
+                    return (folder, travel)
                 }.value
                 NSWorkspace.shared.activateFileViewerSelecting([folder])
-                if operation == token { message = "Prepared " + folder.lastPathComponent }
+                if operation == token { message = "Prepared " + folder.lastPathComponent + ". " + travel }
             } catch { if operation == token { message = error.localizedDescription } }
         }
     }
@@ -277,15 +296,22 @@ final class ClothSession: ObservableObject {
                 guard operation == token else { return }
                 documentDirectory = url.deletingLastPathComponent()
                 install(decoded)
-                if ["panda-fold", "panda-open"].contains(decoded.recording.scene),
-                   let count = decoded.recording.frames.first?.positions.count {
-                    let side = Int(Double(count).squareRoot())
-                    if (3...48).contains(side), side * side == count {
-                        pandaMeshSide = side
-                        mode = decoded.recording.scene == "panda-open" ? "Panda with open fingers" : "Panda fold trial"
-                    }
+                if let saved = ClothRunRecipe(decoded.recording) {
+                    mode = saved.name
+                    recipe = saved
+                    pandaMeshSide = saved.commands == nil ? 11 : saved.side
+                    stiffness = saved.stiffness
+                    friction = saved.parameters.friction
+                    message = "Opened " + url.lastPathComponent + " · restored the recorded run settings."
+                } else {
+                    mode = Self.inspectionMode
+                    recipe = nil
+                    pandaMeshSide = 11
+                    stiffness = 1
+                    friction = 0.7
+                    message = "Opened " + url.lastPathComponent + " for inspection. Choose a scene to start a new experiment."
                 }
-                message="Opened "+url.lastPathComponent; didOpen?()
+                didOpen?()
             } catch { if operation == token { message=error.localizedDescription } }
         }
     }
@@ -335,7 +361,7 @@ final class ClothSession: ObservableObject {
         liveFrame = nil
     }
     func run(){
-        guard !running else{return};pause();running=true;message="Simulating…"
+        guard !running, mode != Self.inspectionMode else{return};pause();running=true;message="Simulating…"
         let token=UUID();operation=token
         let work: URL
         do { work = try makeWorkingDirectory() }
@@ -343,13 +369,18 @@ final class ClothSession: ObservableObject {
         let panda=mode.hasPrefix("Panda"),name=mode
         let output=work.appendingPathComponent("recording.json"),log=work.appendingPathComponent("run.log")
         let p=Process();let helpers=resources.deletingLastPathComponent().appendingPathComponent("Helpers")
-        p.executableURL=helpers.appendingPathComponent(panda ? "numi-panda-cloth":"numi-cloth")
-        let physics=resources.appendingPathComponent("NeuralCloth")
-        if panda {p.arguments=[resources.path,resources.appendingPathComponent("Examples/Panda Tabletop.numiproject").path,
-            mode=="Panda with open fingers" ? "open":"fold","350",output.path,String(pandaMeshSide),"4",String(stiffness),String(friction)]}
-        else {p.arguments=[physics.appendingPathComponent("NumiNeuralCloth.metallib").path,physics.appendingPathComponent("nedo-fp32.bin").path,
-            mode=="Pinned towel" ? "drape":(mode=="Two-layer drape" ? "layers":"press"),"neural","11","150","12",output.path,String(stiffness),String(friction)]}
         do {
+            if let recipe {
+                try recipe.configure(p, resources: resources, work: work, output: output,
+                                     mesh: pandaMeshSide, stiffness: stiffness, friction: friction)
+            } else {
+                p.executableURL=helpers.appendingPathComponent(panda ? "numi-panda-cloth":"numi-cloth")
+                let physics=resources.appendingPathComponent("NeuralCloth")
+                if panda {p.arguments=[resources.path,resources.appendingPathComponent("Examples/Panda Tabletop.numiproject").path,
+                    mode=="Panda with open fingers" ? "open":"fold","350",output.path,String(pandaMeshSide),"4",String(stiffness),String(friction)]}
+                else {p.arguments=[physics.appendingPathComponent("NumiNeuralCloth.metallib").path,physics.appendingPathComponent("nedo-fp32.bin").path,
+                    mode=="Pinned towel" ? "drape":(mode=="Two-layer drape" ? "layers":"press"),"neural","11","150","12",output.path,String(stiffness),String(friction)]}
+            }
             FileManager.default.createFile(atPath:log.path,contents:nil)
             let file=try FileHandle(forWritingTo:log);p.standardOutput=file;p.standardError=file
             p.terminationHandler={ [weak self] task in
@@ -632,7 +663,13 @@ private struct ClothPanel:View{
     @State private var showCompression = false
     @ObservedObject var s:ClothSession
     var body:some View { VStack(alignment:.leading,spacing:12) {
-        HStack { Picker("Scene",selection:$s.mode){ForEach(s.modes,id:\.self){Text($0)}}.disabled(s.running);Spacer()
+        HStack { Picker("Scene",selection:$s.mode){
+            if s.mode == ClothSession.inspectionMode { Text(s.recording?.scene ?? s.mode).tag(ClothSession.inspectionMode) }
+            ForEach(s.modes,id:\.self){Text($0)}
+        }.disabled(s.running)
+            if s.recipe != nil { Button("Use preset"){s.usePreset()}.disabled(s.running)
+                .help("Start a new experiment with the scene’s original settings and controls") }
+            Spacer()
             Button("Fabric compression…"){showCompression=true}.disabled(s.running)
             Button("Open recording…"){s.open()}.disabled(s.running);Button("Save…"){s.save()}.disabled(s.recording==nil || s.running) }
         HStack {
@@ -644,9 +681,12 @@ private struct ClothPanel:View{
                 }.fixedSize().disabled(s.running)
                 .help("Vertices across and along the towel for the next Panda run")
             }
-            Text("Towel stiffness");Slider(value:$s.stiffness,in:0.25...3,step:0.05).disabled(s.running);Text(String(format:"%.2f×",s.stiffness)).monospacedDigit()
-            if s.mode != "Pinned towel" && s.mode != "Two-layer drape"{ Text("Finger friction");Slider(value:$s.friction,in:0...1.2,step:0.05).disabled(s.running);Text(String(format:"%.2f",s.friction)).monospacedDigit() }
-            Button(s.running ? "Stop":"Run"){s.running ? s.stop():s.run()}.keyboardShortcut(.return) }
+            Text("Towel stiffness");Slider(value:$s.stiffness,in:min(0.25,s.recipe?.stiffness ?? 0.25)...max(3,s.recipe?.stiffness ?? 3),step:0.05).disabled(s.running);Text(String(format:"%.2f×",s.stiffness)).monospacedDigit()
+            if s.mode != "Pinned towel" && s.mode != "Two-layer drape"{ Text("Finger friction");Slider(value:$s.friction,in:0...max(1.2,s.recipe?.parameters.friction ?? 1.2),step:0.05).disabled(s.running);Text(String(format:"%.2f",s.friction)).monospacedDigit() }
+            Button(s.running ? "Stop" : (s.recipe?.commands != nil ? "Run recorded motion" : "Run")) {
+                s.running ? s.stop() : s.run()
+            }.keyboardShortcut(.return)
+        }.disabled(s.mode == ClothSession.inspectionMode && !s.running)
         ZStack {
             TowelView(recording:s.liveFrame ?? s.recording,index:s.liveFrame == nil ? s.frame : 0,
                       highlight:s.liveFrame == nil && s.highlight,resources:s.resources,
