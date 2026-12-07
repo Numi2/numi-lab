@@ -65,6 +65,23 @@ def main():
     report["viewer"] = run(root / "MacOS/metalrobo_task_rollout", "--check-towel-view", out / "fold.json", out / "lift.png")
     if report["viewer"].get("measuredPlatenLoads") != 5 or report["viewer"]["worstPlatenRelativeError"] >= .10:
         raise RuntimeError("Measured terry compression check failed in the installed viewer")
+    # Exercise every mesh offered by the installed viewer, including contact transitions
+    # that occur partway through the fold. The standard mesh was already checked above.
+    meshes = report["viewer"]["pandaMeshSides"]
+    if 11 not in meshes:
+        raise RuntimeError("The Panda mesh menu is missing its standard resolution")
+    report["meshFolds"] = {}
+    for side in meshes:
+        if side == 11:
+            continue
+        path = out / f"fold-{side}.numicloth"
+        summary = run(tool, resources, project, "fold", 350, path, side)
+        if summary["completedTicks"] != 350 or summary["clothSteps"] != 1400 or summary["failedTicks"]:
+            raise RuntimeError(f"Incomplete Panda fold at {side} by {side}")
+        replay = run(tool, resources, project, "--replay", path, out / f"replay-{side}.numicloth")
+        if not replay["replay"] or replay["substeps"] != 1400:
+            raise RuntimeError(f"Could not replay the {side} by {side} fold")
+        report["meshFolds"][str(side)] = {"runtime": summary, "replay": replay}
     (out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
 

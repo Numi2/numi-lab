@@ -282,6 +282,10 @@ static int simulate(int argc, char **argv) {
             cloth.assembled = mode != "vbd";
             cloth.newtonFirst = mode == "tangent";
             cloth.vertexOnly = mode == "vbd";
+            // The GPU checks convergence every four sweeps and skips subsequent blocks once
+            // accepted. Allow one extra block for contact transitions in coupled tangent solves.
+            if (mode == "tangent")
+                cloth.repairSweeps = 16;
             if (const char *value = std::getenv("NUMI_TOWEL_REPAIR_SWEEPS"))
                 cloth.repairSweeps = integer(value, 128);
             unsigned left = taskBodyIndex(h, "panda_leftfinger"), right = taskBodyIndex(h, "panda_rightfinger");

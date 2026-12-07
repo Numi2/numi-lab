@@ -716,7 +716,7 @@ func checkTowelViewer(_ input:URL,_ image:URL,_ animation:URL?=nil) throws {
     }
     if let movie,!CGImageDestinationFinalize(movie){throw CocoaError(.fileWriteUnknown)}
     guard FileManager.default.fileExists(atPath:image.path) else{throw CocoaError(.fileWriteUnknown)}
-    var summary:[String:Any]=["renderedFrames":elapsed.count,"offscreenWidth":800,"offscreenHeight":450,
+    var summary:[String:Any]=["pandaMeshSides":ClothSession.pandaMeshSides,"renderedFrames":elapsed.count,"offscreenWidth":800,"offscreenHeight":450,
         "p95ViewerFrameMs":elapsed.sorted()[Int(ceil(0.95*Double(elapsed.count)))-1]]
     if let resources = Bundle.main.resourceURL,
        FileManager.default.fileExists(atPath: resources.appendingPathComponent("NeuralCloth/terry-6883.tsv").path) {
