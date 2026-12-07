@@ -9,6 +9,9 @@ from unittest.mock import patch
 from verify_towel_idle import verify
 
 
+from stress_towel_startup import check as stress_startup
+
+
 class IdleFoldCheck(unittest.TestCase):
     def test_each_run_must_meet_both_timing_and_recording_requirements(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -51,3 +54,19 @@ class IdleFoldCheck(unittest.TestCase):
             self.assertEqual(interrupted["interruptedRound"]["returnCode"], -11)
             self.assertEqual(interrupted["interruptedRound"]["stderr"], "pipeline setup")
             self.assertEqual(interrupted["runs"], [])
+    def test_startup_stress_keeps_crashes_and_replay_mismatches(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            def simulated_run(_app, ticks, output):
+                self.assertEqual(ticks, 1)
+                outcome = next(cases)
+                if outcome == "crash":
+                    raise subprocess.CalledProcessError(-11, ["test"], stderr="startup")
+                output.write_text(json.dumps({"frames": [{"steps": i, "status": 0} for i in range(5)], "value": outcome}))
+                return {"startupThroughFirstTickMs": 10.0}
+            cases = iter(["original", "crash", "changed", "original"])
+            with patch("stress_towel_startup.run", side_effect=simulated_run):
+                report = stress_startup(root / "App", root / "report.json", 4)
+            self.assertEqual(report["failedLaunches"], [2, 3])
+            self.assertEqual(report["runs"][1]["returnCode"], -11)
+            self.assertEqual(report["runs"][3]["status"], "passed")

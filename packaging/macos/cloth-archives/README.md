@@ -9,3 +9,7 @@ To refresh both captures, build the `numi-cloth-bake` target on the build Mac. R
     xcrun metal-lipo -archs combined.binary.metallib
 
 Refresh the three hashes per library and run the full fold on both Macs. The idle benchmark accepts `--require-cloth-archive` and `--require-world-archive` to verify which pipelines the installed helper actually loaded. A fallback uses the same physics and may take longer to launch.
+
+To check startup concurrency on a physical Mac, run the helper repeatedly from the packaged app. This exercises one recorded control in each fresh process and retains failures and replay hashes. Run the eight full folds separately for idle latency.
+
+    python3 examples/panda_tabletop/stress_towel_startup.py "Numi Lab.app" new-startup-report.json
