@@ -1,15 +1,14 @@
-file(READ "${METAL_WORLD_SOURCE}" source)
-# Derive default pipeline descriptors from the same kernel calls that load
-# them at runtime. Specialized descriptors need their own script entries.
-string(REGEX MATCHALL "createPipeline\\([ \t\r\n]*@\"mr_[a-z0-9_]+\"" calls "${source}")
+# Use exactly the default compute descriptors loaded by MetalWorld.
+file(STRINGS "${METAL_WORLD_PROGRAMS}" programs)
 set(pipelines)
-foreach(call IN LISTS calls)
-    string(REGEX MATCH "mr_[a-z0-9_]+" kernel "${call}")
-    list(APPEND pipelines "    {\"compute_function\": \"alias:MetalRobo#${kernel}\"}")
+foreach(program IN LISTS programs)
+    if(NOT program MATCHES [[^MR_WORLD_PIPELINE\([a-zA-Z0-9_]+, "(mr_[a-z0-9_]+)"\)$]])
+        message(FATAL_ERROR "Invalid MetalWorld pipeline entry: ${program}")
+    endif()
+    list(APPEND pipelines "    {\"compute_function\": \"alias:MetalRobo#${CMAKE_MATCH_1}\"}")
 endforeach()
-list(REMOVE_DUPLICATES pipelines)
 if(NOT pipelines)
-    message(FATAL_ERROR "No MetalWorld pipelines found in ${METAL_WORLD_SOURCE}")
+    message(FATAL_ERROR "No MetalWorld pipelines found in ${METAL_WORLD_PROGRAMS}")
 endif()
 list(JOIN pipelines ",\n" entries)
 string(CONCAT script

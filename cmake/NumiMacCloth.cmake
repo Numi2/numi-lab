@@ -19,7 +19,7 @@ if(NUMI_MAC_EXPERIMENTAL_CLOTH)
     add_executable(numi-panda-cloth apps/numi_panda_cloth.mm)
     set(adapter_identity "")
     foreach(source IN ITEMS apps/numi_panda_cloth.mm apps/NumiTowelTrajectory.hpp apps/NumiTowelReplay.inc
-            src/metal/MetalWorld.mm src/c_api.cpp)
+            src/metal/MetalWorld.mm src/metal/MetalWorldPipelines.def src/c_api.cpp)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
         file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${source}" digest)
         string(APPEND adapter_identity "${digest}")

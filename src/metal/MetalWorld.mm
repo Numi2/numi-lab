@@ -323,7 +323,13 @@ bool privateImmutableBuffer(std::size_t index);
 
 namespace detail {
 
-struct MetalWorldContextState {
+struct MetalWorldPrograms {
+#define MR_WORLD_PIPELINE(member, kernel) __strong id<MTLComputePipelineState> member = nil;
+#include "MetalWorldPipelines.def"
+#undef MR_WORLD_PIPELINE
+};
+
+struct MetalWorldContextState : MetalWorldPrograms {
     explicit MetalWorldContextState(MetalWorldConfig configured)
         : config(std::move(configured)) {}
 
@@ -339,127 +345,6 @@ struct MetalWorldContextState {
     __strong id<MTLDevice> device = nil;
     __strong id<MTLCommandQueue> queue = nil;
     __strong id<MTLLibrary> library = nil;
-    __strong id<MTLComputePipelineState> abaPipeline = nil;
-    __strong id<MTLComputePipelineState> parameterizedABAPipeline = nil;
-    __strong id<MTLComputePipelineState> smallABAPipeline = nil;
-    __strong id<MTLComputePipelineState> multiABAPipeline = nil;
-    __strong id<MTLComputePipelineState> preparePipeline = nil;
-    __strong id<MTLComputePipelineState> driveRefreshPipeline = nil;
-    __strong id<MTLComputePipelineState> commitPipeline = nil;
-    __strong id<MTLComputePipelineState> capturePipeline = nil;
-    __strong id<MTLComputePipelineState> operatorPipeline = nil;
-    __strong id<MTLComputePipelineState>
-        parameterizedOperatorPipeline = nil;
-    __strong id<MTLComputePipelineState> taskObservePipeline = nil;
-    __strong id<MTLComputePipelineState> taskThreatSelectPipeline = nil;
-    __strong id<MTLComputePipelineState> taskJointCbfPipeline = nil;
-    __strong id<MTLComputePipelineState> taskMotionPipeline = nil;
-    __strong id<MTLComputePipelineState> taskApplyPipeline = nil;
-    __strong id<MTLComputePipelineState> taskNativeActuatorPipeline = nil;
-    __strong id<MTLComputePipelineState> taskEffortPipeline = nil;
-    __strong id<MTLComputePipelineState> taskImpactContactPipeline = nil;
-    __strong id<MTLComputePipelineState> taskCompletePipeline = nil;
-    __strong id<MTLComputePipelineState> taskEvidencePipeline = nil;
-    __strong id<MTLComputePipelineState> multicopterPipeline = nil;
-    __strong id<MTLComputePipelineState> multicopterCommitPipeline = nil;
-    __strong id<MTLComputePipelineState> policyDensePipeline = nil;
-    __strong id<MTLComputePipelineState> policySamplePipeline = nil;
-    __strong id<MTLComputePipelineState> contactPreparePipeline = nil;
-    __strong id<MTLComputePipelineState>
-        observationStateSelectPipeline = nil;
-    __strong id<MTLComputePipelineState> bodyProjectionPipeline = nil;
-    __strong id<MTLComputePipelineState> scenePredictionPipeline = nil;
-    __strong id<MTLComputePipelineState> colliderProjectionPipeline = nil;
-    __strong id<MTLComputePipelineState> sweptProjectionPipeline = nil;
-    __strong id<MTLComputePipelineState> ccdPipeline = nil;
-    __strong id<MTLComputePipelineState> ccdEventInitializePipeline = nil;
-    __strong id<MTLComputePipelineState> ccdEventPreparePipeline = nil;
-    __strong id<MTLComputePipelineState> ccdEventSelectPipeline = nil;
-    __strong id<MTLComputePipelineState> ccdEventFinalizePipeline = nil;
-    __strong id<MTLComputePipelineState> eventArticulationPipeline = nil;
-    __strong id<MTLComputePipelineState> eventScenePredictionPipeline = nil;
-    __strong id<MTLComputePipelineState> eventBodyOverlayPipeline = nil;
-    __strong id<MTLComputePipelineState> jointLimitPipeline = nil;
-    __strong id<MTLComputePipelineState> eventColliderProjectionPipeline = nil;
-    __strong id<MTLComputePipelineState> inactiveEventRestorePipeline = nil;
-    __strong id<MTLComputePipelineState> eventSegmentPublishPipeline = nil;
-    __strong id<MTLComputePipelineState> rodEventInitializePipeline = nil;
-    __strong id<MTLComputePipelineState> inactiveRodEventRestorePipeline = nil;
-    __strong id<MTLComputePipelineState> rodEventSegmentPublishPipeline = nil;
-    __strong id<MTLComputePipelineState> rodSweptProjectionPipeline = nil;
-    __strong id<MTLComputePipelineState> rodCCDPipeline = nil;
-    __strong id<MTLComputePipelineState> rodCCDWitnessTagPipeline = nil;
-    __strong id<MTLComputePipelineState> rodContactLatchPipeline = nil;
-    __strong id<MTLComputePipelineState> pairFlagPipeline = nil;
-    __strong id<MTLComputePipelineState> scanBlocksPipeline = nil;
-    __strong id<MTLComputePipelineState> scanAddPipeline = nil;
-    __strong id<MTLComputePipelineState> pairClassFlagPipeline = nil;
-    __strong id<MTLComputePipelineState> smallPairQueuePipeline = nil;
-    __strong id<MTLComputePipelineState> pairQueueScatterPipeline = nil;
-    __strong id<MTLComputePipelineState> pairNarrowphasePipeline = nil;
-    __strong id<MTLComputePipelineState> convexNarrowphasePipeline = nil;
-    __strong id<MTLComputePipelineState> hullNarrowphasePipeline = nil;
-    __strong id<MTLComputePipelineState> meshNarrowphasePipeline = nil;
-    __strong id<MTLComputePipelineState> collisionCompilePipeline = nil;
-    __strong id<MTLComputePipelineState> manifoldFinalizePipeline = nil;
-    __strong id<MTLComputePipelineState> manifoldScanPipeline = nil;
-    __strong id<MTLComputePipelineState> manifoldRecordScatterPipeline = nil;
-    __strong id<MTLComputePipelineState> manifoldIRScatterPipeline = nil;
-    __strong id<MTLComputePipelineState> multiQueryInitializePipeline = nil;
-    __strong id<MTLComputePipelineState> multiOperatorComposePipeline = nil;
-    __strong id<MTLComputePipelineState> factorDispatchPipeline = nil;
-    __strong id<MTLComputePipelineState> pointQueryTailPipeline = nil;
-    __strong id<MTLComputePipelineState> streamedInversePipeline = nil;
-    __strong id<MTLComputePipelineState> evaluateIRPipeline = nil;
-    __strong id<MTLComputePipelineState> islandPipeline = nil;
-    __strong id<MTLComputePipelineState> buildTilesPipeline = nil;
-    __strong id<MTLComputePipelineState> islandQueueScatterPipeline = nil;
-    __strong id<MTLComputePipelineState> solverCohortPipeline = nil;
-    __strong id<MTLComputePipelineState> distributedIslandFlagPipeline = nil;
-    __strong id<MTLComputePipelineState> distributedIslandScatterPipeline = nil;
-    __strong id<MTLComputePipelineState> distributedTileFlagPipeline = nil;
-    __strong id<MTLComputePipelineState> distributedTileScatterPipeline = nil;
-    __strong id<MTLComputePipelineState> contactSolvePipeline = nil;
-    __strong id<MTLComputePipelineState> wave32SolvePipeline = nil;
-    __strong id<MTLComputePipelineState> wave32DistributedPreparePipeline = nil;
-    __strong id<MTLComputePipelineState> wave32DistributedDeltaPipeline = nil;
-    __strong id<MTLComputePipelineState> wave32DistributedReducePipeline = nil;
-    __strong id<MTLComputePipelineState> wave32ReducePipeline = nil;
-    __strong id<MTLComputePipelineState> referenceServoPipeline = nil;
-    __strong id<MTLComputePipelineState> contactIntegratePipeline = nil;
-    __strong id<MTLComputePipelineState> contactLatchPipeline = nil;
-    __strong id<MTLComputePipelineState> contactCommitPipeline = nil;
-    __strong id<MTLComputePipelineState> convexCachePublishPipeline = nil;
-    __strong id<MTLComputePipelineState> contactCapturePipeline = nil;
-    __strong id<MTLComputePipelineState> qualityPreparePipeline = nil;
-    __strong id<MTLComputePipelineState> qualityWarmStartPipeline = nil;
-    __strong id<MTLComputePipelineState> qualityQueuePipeline = nil;
-    __strong id<MTLComputePipelineState> qualitySolvePipeline = nil;
-    __strong id<MTLComputePipelineState> qualityApplyPipeline = nil;
-    __strong id<MTLComputePipelineState> qualityQueueStatusPipeline = nil;
-    __strong id<MTLComputePipelineState> rodPreparePipeline = nil;
-    __strong id<MTLComputePipelineState>
-        rodContactPreparePipeline = nil;
-    __strong id<MTLComputePipelineState> rodPackPipeline = nil;
-    __strong id<MTLComputePipelineState> rodStepPipeline = nil;
-    __strong id<MTLComputePipelineState> rodFactorPipeline = nil;
-    __strong id<MTLComputePipelineState> rodUnpackPipeline = nil;
-    __strong id<MTLComputePipelineState> rodLatchPipeline = nil;
-    __strong id<MTLComputePipelineState>
-        rodToolNarrowphasePipeline = nil;
-    __strong id<MTLComputePipelineState>
-        rodContactScanPipeline = nil;
-    __strong id<MTLComputePipelineState>
-        rodContactScatterPipeline = nil;
-    __strong id<MTLComputePipelineState>
-        rodContactSolvePipeline = nil;
-    __strong id<MTLComputePipelineState> rodCommitPipeline = nil;
-    __strong id<MTLComputePipelineState>
-        rodContactCommitPipeline = nil;
-    __strong id<MTLComputePipelineState>
-        authoredIRSeedPipeline = nil;
-    __strong id<MTLComputePipelineState>
-        generalizedConstraintSolvePipeline = nil;
     __strong id<MTLHeap> immutableHeap = nil;
     __strong id<MTLHeap> persistentHeap = nil;
     __strong id<MTLHeap> transientHeap = nil;
@@ -4834,719 +4719,199 @@ MetalWorldDiagnostics initializeContext(
             programs = [device newResidencySetWithDescriptor:info error:nil];
         }
     }
-    unsigned archiveHits = 0;
-    auto createPipeline = [&](NSString* functionName) {
-        error = nil;
-        auto compiled = makePipeline(device, library, functionName, &error, archive,
-                            &archiveHits);
-        if (@available(macOS 15.0,iOS 18.0,*)) { if (compiled) [programs addAllocation:compiled]; }
-        return compiled;
+    detail::MetalWorldPrograms compiled;
+    struct Request {
+        NSString *name;
+        id<MTLComputePipelineState> __strong *destination;
     };
-
-    id<MTLComputePipelineState> aba = createPipeline(@"mr_articulated_aba_step");
-    if (aba == nil) {
-        return reject(
-            std::move(diagnostics),
-            MetalWorldHostStatus::metalPipelineFailure,
-            "failed to create ABA pipeline: " +
-                describeError(error)
-        );
+    const Request requests[] = {
+#define MR_WORLD_PIPELINE(member, kernel) {@kernel, &compiled.member},
+#include "MetalWorldPipelines.def"
+#undef MR_WORLD_PIPELINE
+    };
+    struct Result {
+        id<MTLComputePipelineState> state = nil;
+        NSError *error = nil;
+        unsigned archiveHit = 0;
+    };
+    constexpr auto count = std::size(requests);
+    std::array<Result, count> results;
+    const auto *work = requests;
+    auto *output = results.data();
+    // Keep each worker's result independent. Residency sets are mutated by one owner.
+    const size_t workers = archive == nil ? 1 : 4;
+    dispatch_apply(workers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t worker) {
+        @autoreleasepool {
+            for (size_t i = worker; i < count; i += workers) {
+                NSError *failure = nil;
+                output[i].state = makePipeline(device, library, work[i].name, &failure, archive,
+                                               &output[i].archiveHit);
+                output[i].error = failure;
+            }
+        }
+    });
+    unsigned archiveHits = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto &result = results[i];
+        if (!result.state) {
+            return reject(std::move(diagnostics), MetalWorldHostStatus::metalPipelineFailure,
+                          "failed to create " + nsString(requests[i].name) + ": " + describeError(result.error));
+        }
+        *requests[i].destination = result.state;
+        archiveHits += result.archiveHit;
+        if (@available(macOS 15.0, iOS 18.0, *)) {
+            [programs addAllocation:result.state];
+        }
     }
-    id<MTLComputePipelineState> parameterizedABA = createPipeline(@"mr_parameterized_articulated_aba_step");
-    if (parameterizedABA == nil) {
-        return reject(
-            std::move(diagnostics),
-            MetalWorldHostStatus::metalPipelineFailure,
-            "failed to create parameterized ABA pipeline: " +
-                describeError(error)
-        );
-    }
-    id<MTLComputePipelineState> smallABA = createPipeline(@"mr_articulated_aba_step_small");
-    if (smallABA == nil) {
-        return reject(
-            std::move(diagnostics),
-            MetalWorldHostStatus::metalPipelineFailure,
-            "failed to create small-capacity ABA pipeline: " +
-                describeError(error)
-        );
-    }
-    id<MTLComputePipelineState> multiABA = createPipeline(@"mr_multi_articulated_aba_step");
-    if (multiABA == nil) {
-        return reject(
-            std::move(diagnostics),
-            MetalWorldHostStatus::metalPipelineFailure,
-            "failed to create multi-articulation ABA pipeline: " +
-                describeError(error)
-        );
-    }
-    id<MTLComputePipelineState> prepare = createPipeline(@"mr_metal_world_prepare");
-    if (prepare == nil) {
-        return reject(
-            std::move(diagnostics),
-            MetalWorldHostStatus::metalPipelineFailure,
-            "failed to create MetalWorld prepare pipeline: " +
-                describeError(error)
-        );
-    }
-    id<MTLComputePipelineState> driveRefresh = createPipeline(@"mr_metal_world_refresh_drives");
-    if (driveRefresh == nil) {
-        return reject(
-            std::move(diagnostics),
-            MetalWorldHostStatus::metalPipelineFailure,
-            "failed to create MetalWorld drive-refresh pipeline: " +
-                describeError(error)
-        );
-    }
-    id<MTLComputePipelineState> commit = createPipeline(@"mr_metal_world_commit");
-    if (commit == nil) {
-        return reject(
-            std::move(diagnostics),
-            MetalWorldHostStatus::metalPipelineFailure,
-            "failed to create MetalWorld commit pipeline: " +
-                describeError(error)
-        );
-    }
-    id<MTLComputePipelineState> capture = createPipeline(@"mr_metal_world_capture");
-    if (capture == nil) {
-        return reject(
-            std::move(diagnostics),
-            MetalWorldHostStatus::metalPipelineFailure,
-            "failed to create MetalWorld capture pipeline: " +
-                describeError(error)
-        );
-    }
-
-    __strong id<MTLComputePipelineState> operatorPipeline = nil;
-    __strong id<MTLComputePipelineState>
-        parameterizedOperatorPipeline = nil;
-    __strong id<MTLComputePipelineState> taskObserve = nil;
-    __strong id<MTLComputePipelineState> taskThreatSelect = nil;
-    __strong id<MTLComputePipelineState> taskJointCbf = nil;
-    __strong id<MTLComputePipelineState> taskMotion = nil;
-    __strong id<MTLComputePipelineState> taskApply = nil;
-    __strong id<MTLComputePipelineState> taskNativeActuator = nil;
-    __strong id<MTLComputePipelineState> taskEffort = nil;
-    __strong id<MTLComputePipelineState> taskImpactContact = nil;
-    __strong id<MTLComputePipelineState> taskComplete = nil;
-    __strong id<MTLComputePipelineState> taskEvidence = nil;
-    __strong id<MTLComputePipelineState> multicopter = nil;
-    __strong id<MTLComputePipelineState> multicopterCommit = nil;
-    __strong id<MTLComputePipelineState> policyDense = nil;
-    __strong id<MTLComputePipelineState> policySample = nil;
-    __strong id<MTLComputePipelineState> contactPrepare = nil;
-    __strong id<MTLComputePipelineState> observationStateSelect = nil;
-    __strong id<MTLComputePipelineState> bodyProjection = nil;
-    __strong id<MTLComputePipelineState> scenePrediction = nil;
-    __strong id<MTLComputePipelineState> colliderProjection = nil;
-    __strong id<MTLComputePipelineState> sweptProjection = nil;
-    __strong id<MTLComputePipelineState> ccd = nil;
-    __strong id<MTLComputePipelineState> ccdEventInitialize = nil;
-    __strong id<MTLComputePipelineState> ccdEventPrepare = nil;
-    __strong id<MTLComputePipelineState> ccdEventSelect = nil;
-    __strong id<MTLComputePipelineState> ccdEventFinalize = nil;
-    __strong id<MTLComputePipelineState> eventArticulation = nil;
-    __strong id<MTLComputePipelineState> eventScenePrediction = nil;
-    __strong id<MTLComputePipelineState> eventBodyOverlay = nil;
-    __strong id<MTLComputePipelineState> jointLimits = nil;
-    __strong id<MTLComputePipelineState> eventColliderProjection = nil;
-    __strong id<MTLComputePipelineState> inactiveEventRestore = nil;
-    __strong id<MTLComputePipelineState> eventSegmentPublish = nil;
-    __strong id<MTLComputePipelineState> pairFlags = nil;
-    __strong id<MTLComputePipelineState> scanBlocks = nil;
-    __strong id<MTLComputePipelineState> scanAdd = nil;
-    __strong id<MTLComputePipelineState> pairClassFlags = nil;
-    __strong id<MTLComputePipelineState> pairQueueScatter = nil;
-    __strong id<MTLComputePipelineState> pairNarrowphase = nil;
-    __strong id<MTLComputePipelineState> convexNarrowphase = nil;
-    __strong id<MTLComputePipelineState> hullNarrowphase = nil;
-    __strong id<MTLComputePipelineState> meshNarrowphase = nil;
-    __strong id<MTLComputePipelineState> collisionCompile = nil;
-    __strong id<MTLComputePipelineState> manifoldFinalize = nil;
-    __strong id<MTLComputePipelineState> manifoldScan = nil;
-    __strong id<MTLComputePipelineState> manifoldRecordScatter = nil;
-    __strong id<MTLComputePipelineState> manifoldIRScatter = nil;
-    __strong id<MTLComputePipelineState> multiQueryInitialize = nil;
-    __strong id<MTLComputePipelineState> multiOperatorCompose = nil;
-    __strong id<MTLComputePipelineState> factorDispatch = nil;
-    __strong id<MTLComputePipelineState> pointQueryTail = nil;
-    __strong id<MTLComputePipelineState> streamedInverse = nil;
-    __strong id<MTLComputePipelineState> evaluateIR = nil;
-    __strong id<MTLComputePipelineState> islands = nil;
-    __strong id<MTLComputePipelineState> buildTiles = nil;
-    __strong id<MTLComputePipelineState> islandQueueScatter = nil;
-    __strong id<MTLComputePipelineState> solverCohort = nil;
-    __strong id<MTLComputePipelineState> distributedIslandFlags = nil;
-    __strong id<MTLComputePipelineState> distributedIslandScatter = nil;
-    __strong id<MTLComputePipelineState> distributedTileFlags = nil;
-    __strong id<MTLComputePipelineState> distributedTileScatter = nil;
-    __strong id<MTLComputePipelineState> contactSolve = nil;
-    __strong id<MTLComputePipelineState> wave32Solve = nil;
-    __strong id<MTLComputePipelineState> wave32DistributedPrepare = nil;
-    __strong id<MTLComputePipelineState> wave32DistributedDelta = nil;
-    __strong id<MTLComputePipelineState> wave32DistributedReduce = nil;
-    __strong id<MTLComputePipelineState> wave32Reduce = nil;
-    __strong id<MTLComputePipelineState> referenceServo = nil;
-    __strong id<MTLComputePipelineState> contactIntegrate = nil;
-    __strong id<MTLComputePipelineState> contactLatch = nil;
-    __strong id<MTLComputePipelineState> contactCommit = nil;
-    __strong id<MTLComputePipelineState> convexCachePublish = nil;
-    __strong id<MTLComputePipelineState> contactCapture = nil;
-    __strong id<MTLComputePipelineState> qualityPrepare = nil;
-    __strong id<MTLComputePipelineState> qualityWarmStart = nil;
-    __strong id<MTLComputePipelineState> qualityQueue = nil;
-    __strong id<MTLComputePipelineState> qualitySolve = nil;
-    __strong id<MTLComputePipelineState> qualityApply = nil;
-    __strong id<MTLComputePipelineState> qualityQueueStatus = nil;
-    __strong id<MTLComputePipelineState> rodPrepare = nil;
-    __strong id<MTLComputePipelineState> rodContactPrepare = nil;
-    __strong id<MTLComputePipelineState> rodPack = nil;
-    __strong id<MTLComputePipelineState> rodStep = nil;
-    __strong id<MTLComputePipelineState> rodFactor = nil;
-    __strong id<MTLComputePipelineState> rodUnpack = nil;
-    __strong id<MTLComputePipelineState> rodLatch = nil;
-    __strong id<MTLComputePipelineState> rodContactLatch = nil;
-    __strong id<MTLComputePipelineState> rodToolNarrowphase = nil;
-    __strong id<MTLComputePipelineState> rodContactScan = nil;
-    __strong id<MTLComputePipelineState> rodContactScatter = nil;
-    __strong id<MTLComputePipelineState> rodContactSolve = nil;
-    __strong id<MTLComputePipelineState> rodCommit = nil;
-    __strong id<MTLComputePipelineState> rodContactCommit = nil;
-    __strong id<MTLComputePipelineState> rodEventInitialize = nil;
-    __strong id<MTLComputePipelineState> inactiveRodEventRestore = nil;
-    __strong id<MTLComputePipelineState> rodEventSegmentPublish = nil;
-    __strong id<MTLComputePipelineState> rodSweptProjection = nil;
-    __strong id<MTLComputePipelineState> rodCCD = nil;
-    __strong id<MTLComputePipelineState> rodCCDWitnessTag = nil;
-    __strong id<MTLComputePipelineState> authoredIRSeed = nil;
-    __strong id<MTLComputePipelineState>
-        generalizedConstraintSolve = nil;
-    operatorPipeline =
-        createPipeline(@"mr_articulated_operator");
-    parameterizedOperatorPipeline = createPipeline(
-        @"mr_parameterized_articulated_operator"
-    );
-    taskObserve =
-        createPipeline(@"mr_locomotion_task_observe");
-    taskThreatSelect = createPipeline(
-        @"mr_locomotion_task_select_threat_query"
-    );
-    taskJointCbf = createPipeline(
-        @"mr_locomotion_task_joint_cbf_teacher"
-    );
-    taskMotion = createPipeline(
-        @"mr_locomotion_task_motion_features"
-    );
-    taskApply =
-        createPipeline(@"mr_locomotion_task_apply_actions");
-    taskNativeActuator = createPipeline(
-        @"mr_locomotion_task_apply_native_actuators"
-    );
-    taskEffort =
-        createPipeline(@"mr_locomotion_task_measure_effort");
-    multicopter = createPipeline(
-        @"mr_step_compiled_multicopters"
-    );
-    multicopterCommit = createPipeline(
-        @"mr_commit_compiled_multicopters"
-    );
-    taskImpactContact = createPipeline(
-        @"mr_locomotion_task_latch_impact_contact"
-    );
-    taskComplete =
-        createPipeline(@"mr_locomotion_task_complete");
-    taskEvidence = createPipeline(
-        @"mr_locomotion_task_update_evidence"
-    );
-    policyDense =
-        createPipeline(@"mr_policy_dense_layer");
-    policySample = createPipeline(
-        @"mr_policy_sample_and_score"
-    );
-    contactPrepare =
-        createPipeline(@"mr_world_prepare_contact_step");
-    observationStateSelect = createPipeline(
-        @"mr_world_select_observation_state"
-    );
-    bodyProjection =
-        createPipeline(@"mr_world_build_body_states");
-    scenePrediction =
-        createPipeline(@"mr_world_predict_scene");
-    colliderProjection =
-        createPipeline(@"mr_world_project_colliders");
-    sweptProjection = createPipeline(
-        @"mr_world_project_swept_colliders"
-    );
-    ccd = createPipeline(@"mr_world_resolve_ccd");
-    ccdEventInitialize = createPipeline(
-        @"mr_world_initialize_ccd_event_state"
-    );
-    ccdEventPrepare = createPipeline(
-        @"mr_world_prepare_ccd_event_pass"
-    );
-    ccdEventSelect =
-        createPipeline(@"mr_world_select_ccd_event_state");
-    ccdEventFinalize =
-        createPipeline(@"mr_world_finalize_ccd_event_state");
-    eventArticulation = createPipeline(
-        @"mr_world_materialize_event_articulation"
-    );
-    eventScenePrediction = createPipeline(
-        @"mr_world_predict_scene_event"
-    );
-    eventBodyOverlay = createPipeline(
-        @"mr_world_overlay_event_articulation_bodies"
-    );
-    jointLimits = createPipeline(
-        @"mr_world_project_joint_limits"
-    );
-    eventColliderProjection = createPipeline(
-        @"mr_world_project_event_colliders"
-    );
-    inactiveEventRestore = createPipeline(
-        @"mr_world_restore_inactive_event_candidate"
-    );
-    eventSegmentPublish = createPipeline(
-        @"mr_world_publish_event_segment"
-    );
-    rodEventInitialize = createPipeline(
-        @"mr_world_initialize_rod_event_state"
-    );
-    inactiveRodEventRestore = createPipeline(
-        @"mr_world_restore_inactive_rod_event_candidate"
-    );
-    rodEventSegmentPublish = createPipeline(
-        @"mr_world_publish_rod_event_segment"
-    );
-    rodSweptProjection = createPipeline(
-        @"mr_world_project_swept_rod_colliders"
-    );
-    rodCCD = createPipeline(
-        @"mr_world_resolve_rod_ccd"
-    );
-    rodCCDWitnessTag = createPipeline(
-        @"mr_world_tag_rod_ccd_witnesses"
-    );
-    pairFlags =
-        createPipeline(@"mr_world_flag_eligible_pairs");
-    scanBlocks =
-        createPipeline(@"mr_world_scan_blocks");
-    scanAdd =
-        createPipeline(@"mr_world_scan_add_block_offsets");
-    pairClassFlags =
-        createPipeline(@"mr_world_flag_pair_work_class");
-    const auto smallPairQueue = createPipeline(@"mr_world_compact_small_pair_queue");
-    pairQueueScatter =
-        createPipeline(@"mr_world_scatter_pair_queue");
-    pairNarrowphase =
-        createPipeline(@"mr_world_narrowphase_pair_queue");
-    convexNarrowphase =
-        createPipeline(@"mr_world_narrowphase_convex_queue");
-    hullNarrowphase =
-        createPipeline(@"mr_world_narrowphase_hull_queue");
-    meshNarrowphase =
-        createPipeline(@"mr_world_narrowphase_mesh_queue");
-    collisionCompile =
-        createPipeline(@"mr_world_collide_compile");
-    manifoldFinalize = createPipeline(
-        @"mr_world_finalize_pair_manifold"
-    );
-    manifoldScan = createPipeline(
-        @"mr_world_scan_manifold_ir"
-    );
-    manifoldRecordScatter = createPipeline(
-        @"mr_world_scatter_manifold_records"
-    );
-    manifoldIRScatter = createPipeline(
-        @"mr_world_scatter_manifold_ir"
-    );
-    multiQueryInitialize = createPipeline(
-        @"mr_world_initialize_multi_articulation_queries"
-    );
-    multiOperatorCompose = createPipeline(
-        @"mr_world_compose_multi_articulation_operator"
-    );
-    factorDispatch = createPipeline(
-        @"mr_world_finalize_factor_dispatch"
-    );
-    pointQueryTail = createPipeline(
-        @"mr_world_fill_point_query_tail"
-    );
-    streamedInverse = createPipeline(
-        @"mr_world_parallel_streaming_articulated_inverse_mass"
-    );
-    evaluateIR =
-        createPipeline(@"mr_world_evaluate_constraint_ir");
-    islands =
-        createPipeline(@"mr_world_build_contact_islands");
-    buildTiles =
-        createPipeline(@"mr_world_build_contact_tiles");
-    islandQueueScatter =
-        createPipeline(@"mr_world_scatter_island_queue");
-    solverCohort =
-        createPipeline(@"mr_world_select_solver_cohort");
-    distributedIslandFlags = createPipeline(
-        @"mr_world_flag_distributed_islands"
-    );
-    distributedIslandScatter = createPipeline(
-        @"mr_world_scatter_distributed_island_queue"
-    );
-    distributedTileFlags = createPipeline(
-        @"mr_world_flag_distributed_tiles"
-    );
-    distributedTileScatter = createPipeline(
-        @"mr_world_scatter_distributed_tile_queue"
-    );
-    contactSolve =
-        createPipeline(@"mr_world_solve_contact_islands");
-    wave32Solve =
-        createPipeline(@"mr_world_wave32_solve");
-    wave32DistributedPrepare = createPipeline(
-        @"mr_world_wave32_distributed_prepare"
-    );
-    wave32DistributedDelta = createPipeline(
-        @"mr_world_wave32_distributed_delta"
-    );
-    wave32DistributedReduce = createPipeline(
-        @"mr_world_wave32_distributed_reduce"
-    );
-    wave32Reduce =
-        createPipeline(@"mr_world_reduce_wave32_status");
-    referenceServo = createPipeline(@"mr_world_integrate_reference_servos");
-    contactIntegrate =
-        createPipeline(@"mr_world_integrate_contact_state");
-    contactLatch =
-        createPipeline(@"mr_world_latch_contact_status");
-    contactCommit =
-        createPipeline(@"mr_world_commit_contact_state");
-    convexCachePublish =
-        createPipeline(@"mr_world_publish_convex_cache");
-    contactCapture =
-        createPipeline(@"mr_world_capture_contact");
-    qualityPrepare = createPipeline(
-        @"mr_world_prepare_unified_quality"
-    );
-    qualityWarmStart = createPipeline(
-        @"mr_world_reconstruct_unified_quality_warm_start"
-    );
-    qualityQueue = createPipeline(
-        @"mr_world_build_unified_quality_queue"
-    );
-    qualitySolve = createPipeline(
-        @"mr_unified_quality_solve_queued"
-    );
-    qualityApply = createPipeline(
-        @"mr_world_apply_unified_quality"
-    );
-    qualityQueueStatus = createPipeline(
-        @"mr_world_publish_unified_quality_queue_status"
-    );
-    rodPrepare = createPipeline(
-        @"mr_world_prepare_rod_state"
-    );
-    rodContactPrepare = createPipeline(
-        @"mr_world_prepare_rod_contact_cache"
-    );
-    rodPack = createPipeline(
-        @"mr_world_pack_rod_state"
-    );
-    rodStep = createPipeline(
-        @"mr_discrete_elastic_rod_step"
-    );
-    rodFactor = createPipeline(
-        @"mr_world_factor_rod_operator"
-    );
-    rodUnpack = createPipeline(
-        @"mr_world_unpack_rod_state"
-    );
-    rodLatch = createPipeline(
-        @"mr_world_latch_rod_status"
-    );
-    rodContactLatch = createPipeline(
-        @"mr_world_latch_rod_contact_status"
-    );
-    rodToolNarrowphase = createPipeline(
-        @"mr_rod_tool_narrowphase"
-    );
-    rodContactScan = createPipeline(
-        @"mr_world_scan_rod_contact_ir"
-    );
-    rodContactScatter = createPipeline(
-        @"mr_world_scatter_rod_contact_ir"
-    );
-    rodContactSolve = createPipeline(
-        @"mr_world_solve_rod_contact_constraints"
-    );
-    rodCommit = createPipeline(
-        @"mr_world_commit_rod_state"
-    );
-    rodContactCommit = createPipeline(
-        @"mr_world_commit_rod_contact_cache"
-    );
-    authoredIRSeed = createPipeline(
-        @"mr_world_seed_authored_constraint_ir"
-    );
-    generalizedConstraintSolve = createPipeline(
-        @"mr_world_solve_generalized_constraints"
-    );
-    if (operatorPipeline == nil ||
-        parameterizedOperatorPipeline == nil ||
-        taskObserve == nil ||
-        taskThreatSelect == nil ||
-        taskJointCbf == nil ||
-        taskMotion == nil ||
-        taskApply == nil ||
-        taskNativeActuator == nil ||
-        taskEffort == nil ||
-        taskImpactContact == nil ||
-        taskComplete == nil ||
-        taskEvidence == nil ||
-        multicopter == nil ||
-        multicopterCommit == nil ||
-        policyDense == nil ||
-        policySample == nil ||
-        contactPrepare == nil ||
-        observationStateSelect == nil ||
-        bodyProjection == nil ||
-        scenePrediction == nil ||
-        colliderProjection == nil ||
-        sweptProjection == nil ||
-        ccd == nil ||
-        ccdEventInitialize == nil ||
-        ccdEventPrepare == nil ||
-        ccdEventSelect == nil ||
-        ccdEventFinalize == nil ||
-        eventArticulation == nil ||
-        eventScenePrediction == nil ||
-        eventBodyOverlay == nil ||
-        jointLimits == nil ||
-        eventColliderProjection == nil ||
-        inactiveEventRestore == nil ||
-        eventSegmentPublish == nil ||
-        rodEventInitialize == nil ||
-        inactiveRodEventRestore == nil ||
-        rodEventSegmentPublish == nil ||
-        rodSweptProjection == nil ||
-        rodCCD == nil ||
-        rodCCDWitnessTag == nil ||
-        pairFlags == nil ||
-        scanBlocks == nil ||
-        scanAdd == nil ||
-        pairClassFlags == nil ||
-        pairQueueScatter == nil ||
-        pairNarrowphase == nil ||
-        convexNarrowphase == nil ||
-        hullNarrowphase == nil ||
-        meshNarrowphase == nil ||
-        collisionCompile == nil ||
-        manifoldFinalize == nil ||
-        manifoldScan == nil ||
-        manifoldRecordScatter == nil ||
-        manifoldIRScatter == nil ||
-        multiQueryInitialize == nil ||
-        multiOperatorCompose == nil ||
-        factorDispatch == nil ||
-        pointQueryTail == nil ||
-        streamedInverse == nil ||
-        evaluateIR == nil ||
-        islands == nil ||
-        buildTiles == nil ||
-        islandQueueScatter == nil ||
-        solverCohort == nil ||
-        distributedIslandFlags == nil ||
-        distributedIslandScatter == nil ||
-        distributedTileFlags == nil ||
-        distributedTileScatter == nil ||
-        contactSolve == nil ||
-        wave32Solve == nil ||
-        wave32DistributedPrepare == nil ||
-        wave32DistributedDelta == nil ||
-        wave32DistributedReduce == nil ||
-        wave32Reduce == nil ||
-        referenceServo == nil ||
-        contactIntegrate == nil ||
-        contactLatch == nil ||
-        contactCommit == nil ||
-        convexCachePublish == nil ||
-        contactCapture == nil ||
-        qualityPrepare == nil ||
-        qualityWarmStart == nil ||
-        qualityQueue == nil ||
-        qualitySolve == nil ||
-        qualityApply == nil ||
-        qualityQueueStatus == nil ||
-        rodPrepare == nil ||
-        rodContactPrepare == nil ||
-        rodPack == nil ||
-        rodStep == nil ||
-        rodUnpack == nil ||
-        rodLatch == nil ||
-        rodContactLatch == nil ||
-        rodToolNarrowphase == nil ||
-        rodContactScan == nil ||
-        rodContactScatter == nil ||
-        rodContactSolve == nil ||
-        rodCommit == nil ||
-        rodContactCommit == nil ||
-        authoredIRSeed == nil ||
-        generalizedConstraintSolve == nil) {
-        return reject(
-            std::move(diagnostics),
-            MetalWorldHostStatus::metalPipelineFailure,
-            "failed to create device-resident contact pipeline: " +
-                describeError(error)
-        );
-    }
-
-    if (aba.maxTotalThreadsPerThreadgroup <
+    if (compiled.abaPipeline.maxTotalThreadsPerThreadgroup <
             kABAThreadsPerThreadgroup ||
-        smallABA.maxTotalThreadsPerThreadgroup <
+        compiled.smallABAPipeline.maxTotalThreadsPerThreadgroup <
             kABAThreadsPerThreadgroup ||
-        multiABA.maxTotalThreadsPerThreadgroup <
+        compiled.multiABAPipeline.maxTotalThreadsPerThreadgroup <
             kABAThreadsPerThreadgroup ||
-        aba.staticThreadgroupMemoryLength >
+        compiled.abaPipeline.staticThreadgroupMemoryLength >
             device.maxThreadgroupMemoryLength ||
-        smallABA.staticThreadgroupMemoryLength >
+        compiled.smallABAPipeline.staticThreadgroupMemoryLength >
             device.maxThreadgroupMemoryLength ||
-        multiABA.staticThreadgroupMemoryLength >
+        compiled.multiABAPipeline.staticThreadgroupMemoryLength >
             device.maxThreadgroupMemoryLength ||
-        operatorPipeline.maxTotalThreadsPerThreadgroup <
+        compiled.operatorPipeline.maxTotalThreadsPerThreadgroup <
             kOperatorThreadsPerThreadgroup ||
-        operatorPipeline.staticThreadgroupMemoryLength >
+        compiled.operatorPipeline.staticThreadgroupMemoryLength >
             device.maxThreadgroupMemoryLength ||
-        prepare.maxTotalThreadsPerThreadgroup == 0u ||
-        commit.maxTotalThreadsPerThreadgroup == 0u ||
-        capture.maxTotalThreadsPerThreadgroup == 0u ||
-        taskObserve.maxTotalThreadsPerThreadgroup == 0u ||
-        taskApply.maxTotalThreadsPerThreadgroup == 0u ||
-        taskEffort.maxTotalThreadsPerThreadgroup == 0u ||
-        taskComplete.maxTotalThreadsPerThreadgroup == 0u ||
-        taskEvidence.maxTotalThreadsPerThreadgroup == 0u ||
-        multicopter.maxTotalThreadsPerThreadgroup == 0u ||
-        multicopterCommit.maxTotalThreadsPerThreadgroup == 0u ||
-        policyDense.maxTotalThreadsPerThreadgroup == 0u ||
-        policySample.maxTotalThreadsPerThreadgroup == 0u ||
-        contactPrepare.maxTotalThreadsPerThreadgroup == 0u ||
-        bodyProjection.maxTotalThreadsPerThreadgroup == 0u ||
-        scenePrediction.maxTotalThreadsPerThreadgroup == 0u ||
-        colliderProjection.maxTotalThreadsPerThreadgroup == 0u ||
-        sweptProjection.maxTotalThreadsPerThreadgroup == 0u ||
-        ccd.maxTotalThreadsPerThreadgroup == 0u ||
-        ccdEventInitialize.maxTotalThreadsPerThreadgroup == 0u ||
-        ccdEventPrepare.maxTotalThreadsPerThreadgroup == 0u ||
-        ccdEventSelect.maxTotalThreadsPerThreadgroup == 0u ||
-        ccdEventFinalize.maxTotalThreadsPerThreadgroup == 0u ||
-        eventArticulation.maxTotalThreadsPerThreadgroup == 0u ||
-        eventScenePrediction.maxTotalThreadsPerThreadgroup == 0u ||
-        eventBodyOverlay.maxTotalThreadsPerThreadgroup == 0u ||
-        jointLimits.maxTotalThreadsPerThreadgroup == 0u ||
-        eventColliderProjection.maxTotalThreadsPerThreadgroup == 0u ||
-        inactiveEventRestore.maxTotalThreadsPerThreadgroup == 0u ||
-        eventSegmentPublish.maxTotalThreadsPerThreadgroup == 0u ||
-        pairFlags.maxTotalThreadsPerThreadgroup == 0u ||
-        scanBlocks.maxTotalThreadsPerThreadgroup <
+        compiled.preparePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.commitPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.capturePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.taskObservePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.taskApplyPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.taskEffortPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.taskCompletePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.taskEvidencePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.multicopterPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.multicopterCommitPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.policyDensePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.policySamplePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.contactPreparePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.bodyProjectionPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.scenePredictionPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.colliderProjectionPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.sweptProjectionPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.ccdPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.ccdEventInitializePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.ccdEventPreparePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.ccdEventSelectPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.ccdEventFinalizePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.eventArticulationPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.eventScenePredictionPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.eventBodyOverlayPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.jointLimitPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.eventColliderProjectionPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.inactiveEventRestorePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.eventSegmentPublishPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.pairFlagPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.scanBlocksPipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        scanAdd.maxTotalThreadsPerThreadgroup <
+        compiled.scanAddPipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        pairClassFlags.maxTotalThreadsPerThreadgroup <
+        compiled.pairClassFlagPipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        pairQueueScatter.maxTotalThreadsPerThreadgroup <
+        compiled.pairQueueScatterPipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        pairNarrowphase.maxTotalThreadsPerThreadgroup <
+        compiled.pairNarrowphasePipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        convexNarrowphase.maxTotalThreadsPerThreadgroup <
+        compiled.convexNarrowphasePipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        hullNarrowphase.maxTotalThreadsPerThreadgroup <
+        compiled.hullNarrowphasePipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        meshNarrowphase.maxTotalThreadsPerThreadgroup <
+        compiled.meshNarrowphasePipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        collisionCompile.maxTotalThreadsPerThreadgroup == 0u ||
-        manifoldFinalize.maxTotalThreadsPerThreadgroup == 0u ||
-        manifoldScan.maxTotalThreadsPerThreadgroup <
+        compiled.collisionCompilePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.manifoldFinalizePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.manifoldScanPipeline.maxTotalThreadsPerThreadgroup <
             MR_SIMD_WIDTH ||
-        manifoldRecordScatter.maxTotalThreadsPerThreadgroup == 0u ||
-        manifoldIRScatter.maxTotalThreadsPerThreadgroup == 0u ||
-        multiQueryInitialize.maxTotalThreadsPerThreadgroup == 0u ||
-        multiOperatorCompose.maxTotalThreadsPerThreadgroup == 0u ||
-        factorDispatch.maxTotalThreadsPerThreadgroup == 0u ||
-        pointQueryTail.maxTotalThreadsPerThreadgroup <
+        compiled.manifoldRecordScatterPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.manifoldIRScatterPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.multiQueryInitializePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.multiOperatorComposePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.factorDispatchPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.pointQueryTailPipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        streamedInverse.maxTotalThreadsPerThreadgroup <
+        compiled.streamedInversePipeline.maxTotalThreadsPerThreadgroup <
             kABAThreadsPerThreadgroup ||
-        streamedInverse.staticThreadgroupMemoryLength >
+        compiled.streamedInversePipeline.staticThreadgroupMemoryLength >
             device.maxThreadgroupMemoryLength ||
-        evaluateIR.maxTotalThreadsPerThreadgroup <
+        compiled.evaluateIRPipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        islands.maxTotalThreadsPerThreadgroup <
+        compiled.islandPipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        buildTiles.maxTotalThreadsPerThreadgroup <
+        compiled.buildTilesPipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        islandQueueScatter.maxTotalThreadsPerThreadgroup <
+        compiled.islandQueueScatterPipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        solverCohort.maxTotalThreadsPerThreadgroup <
+        compiled.solverCohortPipeline.maxTotalThreadsPerThreadgroup <
             MR_WAVE32_CONTACTS_PER_TILE ||
-        distributedIslandFlags.maxTotalThreadsPerThreadgroup <
+        compiled.distributedIslandFlagPipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        distributedIslandScatter.maxTotalThreadsPerThreadgroup <
+        compiled.distributedIslandScatterPipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        distributedTileFlags.maxTotalThreadsPerThreadgroup <
+        compiled.distributedTileFlagPipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        distributedTileScatter.maxTotalThreadsPerThreadgroup <
+        compiled.distributedTileScatterPipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        contactSolve.maxTotalThreadsPerThreadgroup <
+        compiled.contactSolvePipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        wave32Solve.maxTotalThreadsPerThreadgroup <
+        compiled.wave32SolvePipeline.maxTotalThreadsPerThreadgroup <
             MR_WAVE32_CONTACTS_PER_TILE ||
-        wave32DistributedPrepare.maxTotalThreadsPerThreadgroup <
+        compiled.wave32DistributedPreparePipeline.maxTotalThreadsPerThreadgroup <
             MR_WAVE32_CONTACTS_PER_TILE ||
-        wave32DistributedDelta.maxTotalThreadsPerThreadgroup <
+        compiled.wave32DistributedDeltaPipeline.maxTotalThreadsPerThreadgroup <
             MR_WAVE32_CONTACTS_PER_TILE ||
-        wave32DistributedReduce.maxTotalThreadsPerThreadgroup <
+        compiled.wave32DistributedReducePipeline.maxTotalThreadsPerThreadgroup <
             MR_WAVE32_CONTACTS_PER_TILE ||
-        wave32Reduce.maxTotalThreadsPerThreadgroup <
+        compiled.wave32ReducePipeline.maxTotalThreadsPerThreadgroup <
             kWorldThreadsPerThreadgroup ||
-        contactIntegrate.maxTotalThreadsPerThreadgroup == 0u ||
-        contactLatch.maxTotalThreadsPerThreadgroup == 0u ||
-        contactCommit.maxTotalThreadsPerThreadgroup == 0u ||
-        convexCachePublish.maxTotalThreadsPerThreadgroup == 0u ||
-        contactCapture.maxTotalThreadsPerThreadgroup == 0u ||
-        qualityPrepare.maxTotalThreadsPerThreadgroup <
+        compiled.contactIntegratePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.contactLatchPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.contactCommitPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.convexCachePublishPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.contactCapturePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.qualityPreparePipeline.maxTotalThreadsPerThreadgroup <
             MR_SIMD_WIDTH ||
-        qualityWarmStart.maxTotalThreadsPerThreadgroup <
+        compiled.qualityWarmStartPipeline.maxTotalThreadsPerThreadgroup <
             MR_SIMD_WIDTH ||
-        qualityQueue.maxTotalThreadsPerThreadgroup <
+        compiled.qualityQueuePipeline.maxTotalThreadsPerThreadgroup <
             MR_SIMD_WIDTH ||
-        qualitySolve.maxTotalThreadsPerThreadgroup <
+        compiled.qualitySolvePipeline.maxTotalThreadsPerThreadgroup <
             MR_SIMD_WIDTH ||
-        qualityApply.maxTotalThreadsPerThreadgroup == 0u ||
-        qualityQueueStatus.maxTotalThreadsPerThreadgroup == 0u ||
-        rodPrepare.maxTotalThreadsPerThreadgroup == 0u ||
-        rodContactPrepare.maxTotalThreadsPerThreadgroup == 0u ||
-        rodPack.maxTotalThreadsPerThreadgroup == 0u ||
-        rodStep.maxTotalThreadsPerThreadgroup <
+        compiled.qualityApplyPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.qualityQueueStatusPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.rodPreparePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.rodContactPreparePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.rodPackPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.rodStepPipeline.maxTotalThreadsPerThreadgroup <
             MR_ROD_GPU_MAX_NODES ||
-        rodFactor.maxTotalThreadsPerThreadgroup == 0u ||
-        rodUnpack.maxTotalThreadsPerThreadgroup == 0u ||
-        rodLatch.maxTotalThreadsPerThreadgroup == 0u ||
-        rodContactLatch.maxTotalThreadsPerThreadgroup == 0u ||
-        rodToolNarrowphase.maxTotalThreadsPerThreadgroup == 0u ||
-        rodContactScan.maxTotalThreadsPerThreadgroup <
+        compiled.rodFactorPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.rodUnpackPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.rodLatchPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.rodContactLatchPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.rodToolNarrowphasePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.rodContactScanPipeline.maxTotalThreadsPerThreadgroup <
             MR_WAVE32_CONTACTS_PER_TILE ||
-        rodContactScatter.maxTotalThreadsPerThreadgroup == 0u ||
-        rodContactSolve.maxTotalThreadsPerThreadgroup == 0u ||
-        rodCommit.maxTotalThreadsPerThreadgroup == 0u ||
-        rodContactCommit.maxTotalThreadsPerThreadgroup == 0u ||
-        authoredIRSeed.maxTotalThreadsPerThreadgroup == 0u ||
-        generalizedConstraintSolve
-                .maxTotalThreadsPerThreadgroup == 0u ||
-        rodStep.staticThreadgroupMemoryLength >
+        compiled.rodContactScatterPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.rodContactSolvePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.rodCommitPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.rodContactCommitPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.authoredIRSeedPipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.generalizedConstraintSolvePipeline.maxTotalThreadsPerThreadgroup == 0u ||
+        compiled.rodStepPipeline.staticThreadgroupMemoryLength >
             device.maxThreadgroupMemoryLength ||
-        qualityPrepare.staticThreadgroupMemoryLength >
+        compiled.qualityPreparePipeline.staticThreadgroupMemoryLength >
             device.maxThreadgroupMemoryLength ||
-        qualityWarmStart.staticThreadgroupMemoryLength >
+        compiled.qualityWarmStartPipeline.staticThreadgroupMemoryLength >
             device.maxThreadgroupMemoryLength ||
-        qualityQueue.staticThreadgroupMemoryLength >
+        compiled.qualityQueuePipeline.staticThreadgroupMemoryLength >
             device.maxThreadgroupMemoryLength ||
-        qualitySolve.staticThreadgroupMemoryLength >
+        compiled.qualitySolvePipeline.staticThreadgroupMemoryLength >
             device.maxThreadgroupMemoryLength) {
         return reject(
             std::move(diagnostics),
@@ -5554,35 +4919,35 @@ MetalWorldDiagnostics initializeContext(
             "device cannot execute the MetalWorld kernel geometry"
         );
     }
-    if (pairNarrowphase.threadExecutionWidth !=
+    if (compiled.pairNarrowphasePipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE ||
-        manifoldScan.threadExecutionWidth !=
+        compiled.manifoldScanPipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE ||
-        solverCohort.threadExecutionWidth !=
+        compiled.solverCohortPipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE ||
-        wave32Solve.threadExecutionWidth !=
+        compiled.wave32SolvePipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE ||
-        wave32DistributedPrepare.threadExecutionWidth !=
+        compiled.wave32DistributedPreparePipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE ||
-        wave32DistributedDelta.threadExecutionWidth !=
+        compiled.wave32DistributedDeltaPipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE ||
-        wave32DistributedReduce.threadExecutionWidth !=
+        compiled.wave32DistributedReducePipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE ||
-        qualityPrepare.threadExecutionWidth !=
+        compiled.qualityPreparePipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE ||
-        qualityWarmStart.threadExecutionWidth !=
+        compiled.qualityWarmStartPipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE ||
-        qualityQueue.threadExecutionWidth !=
+        compiled.qualityQueuePipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE ||
-        qualitySolve.threadExecutionWidth !=
+        compiled.qualitySolvePipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE ||
-        streamedInverse.threadExecutionWidth !=
+        compiled.streamedInversePipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE ||
-        rodToolNarrowphase.threadExecutionWidth !=
+        compiled.rodToolNarrowphasePipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE ||
-        rodContactScan.threadExecutionWidth !=
+        compiled.rodContactScanPipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE ||
-        rodStep.threadExecutionWidth !=
+        compiled.rodStepPipeline.threadExecutionWidth !=
             MR_WAVE32_CONTACTS_PER_TILE) {
         return reject(
             std::move(diagnostics),
@@ -5597,136 +4962,9 @@ MetalWorldDiagnostics initializeContext(
     }
     context.queue = queue;
     context.library = library;
-    context.abaPipeline = aba;
-    context.parameterizedABAPipeline = parameterizedABA;
-    context.smallABAPipeline = smallABA;
-    context.multiABAPipeline = multiABA;
-    context.preparePipeline = prepare;
-    context.driveRefreshPipeline = driveRefresh;
-    context.commitPipeline = commit;
-    context.capturePipeline = capture;
-    context.operatorPipeline = operatorPipeline;
-    context.parameterizedOperatorPipeline =
-        parameterizedOperatorPipeline;
-    context.taskObservePipeline = taskObserve;
-    context.taskThreatSelectPipeline = taskThreatSelect;
-    context.taskJointCbfPipeline = taskJointCbf;
-    context.taskMotionPipeline = taskMotion;
-    context.taskApplyPipeline = taskApply;
-    context.taskNativeActuatorPipeline = taskNativeActuator;
-    context.taskEffortPipeline = taskEffort;
-    context.taskImpactContactPipeline = taskImpactContact;
-    context.taskCompletePipeline = taskComplete;
-    context.taskEvidencePipeline = taskEvidence;
-    context.multicopterPipeline = multicopter;
-    context.multicopterCommitPipeline = multicopterCommit;
-    context.policyDensePipeline = policyDense;
-    context.policySamplePipeline = policySample;
-    context.contactPreparePipeline = contactPrepare;
-    context.observationStateSelectPipeline =
-        observationStateSelect;
-    context.bodyProjectionPipeline = bodyProjection;
-    context.scenePredictionPipeline = scenePrediction;
-    context.colliderProjectionPipeline = colliderProjection;
-    context.sweptProjectionPipeline = sweptProjection;
-    context.ccdPipeline = ccd;
-    context.ccdEventInitializePipeline = ccdEventInitialize;
-    context.ccdEventPreparePipeline = ccdEventPrepare;
-    context.ccdEventSelectPipeline = ccdEventSelect;
-    context.ccdEventFinalizePipeline = ccdEventFinalize;
-    context.eventArticulationPipeline = eventArticulation;
-    context.eventScenePredictionPipeline = eventScenePrediction;
-    context.eventBodyOverlayPipeline = eventBodyOverlay;
-    context.jointLimitPipeline = jointLimits;
-    context.eventColliderProjectionPipeline = eventColliderProjection;
-    context.inactiveEventRestorePipeline = inactiveEventRestore;
-    context.eventSegmentPublishPipeline = eventSegmentPublish;
-    context.rodEventInitializePipeline = rodEventInitialize;
-    context.inactiveRodEventRestorePipeline =
-        inactiveRodEventRestore;
-    context.rodEventSegmentPublishPipeline =
-        rodEventSegmentPublish;
-    context.rodSweptProjectionPipeline = rodSweptProjection;
-    context.rodCCDPipeline = rodCCD;
-    context.rodCCDWitnessTagPipeline = rodCCDWitnessTag;
-    context.pairFlagPipeline = pairFlags;
-    context.scanBlocksPipeline = scanBlocks;
-    context.scanAddPipeline = scanAdd;
-    context.pairClassFlagPipeline = pairClassFlags;
-    context.smallPairQueuePipeline = smallPairQueue;
-    context.pairQueueScatterPipeline = pairQueueScatter;
-    context.pairNarrowphasePipeline = pairNarrowphase;
-    context.convexNarrowphasePipeline = convexNarrowphase;
-    context.hullNarrowphasePipeline = hullNarrowphase;
-    context.meshNarrowphasePipeline = meshNarrowphase;
-    context.collisionCompilePipeline = collisionCompile;
-    context.manifoldFinalizePipeline = manifoldFinalize;
-    context.manifoldScanPipeline = manifoldScan;
-    context.manifoldRecordScatterPipeline =
-        manifoldRecordScatter;
-    context.manifoldIRScatterPipeline = manifoldIRScatter;
-    context.multiQueryInitializePipeline =
-        multiQueryInitialize;
-    context.multiOperatorComposePipeline =
-        multiOperatorCompose;
-    context.factorDispatchPipeline = factorDispatch;
-    context.pointQueryTailPipeline = pointQueryTail;
-    context.streamedInversePipeline = streamedInverse;
-    context.evaluateIRPipeline = evaluateIR;
-    context.islandPipeline = islands;
-    context.buildTilesPipeline = buildTiles;
-    context.islandQueueScatterPipeline = islandQueueScatter;
-    context.solverCohortPipeline = solverCohort;
-    context.distributedIslandFlagPipeline =
-        distributedIslandFlags;
-    context.distributedIslandScatterPipeline =
-        distributedIslandScatter;
-    context.distributedTileFlagPipeline =
-        distributedTileFlags;
-    context.distributedTileScatterPipeline =
-        distributedTileScatter;
-    context.contactSolvePipeline = contactSolve;
-    context.wave32SolvePipeline = wave32Solve;
-    context.wave32DistributedPreparePipeline =
-        wave32DistributedPrepare;
-    context.wave32DistributedDeltaPipeline =
-        wave32DistributedDelta;
-    context.wave32DistributedReducePipeline =
-        wave32DistributedReduce;
-    context.wave32ReducePipeline = wave32Reduce;
-    context.referenceServoPipeline = referenceServo;
-    context.contactIntegratePipeline = contactIntegrate;
-    context.contactLatchPipeline = contactLatch;
-    context.contactCommitPipeline = contactCommit;
-    context.convexCachePublishPipeline = convexCachePublish;
-    context.contactCapturePipeline = contactCapture;
-    context.qualityPreparePipeline = qualityPrepare;
-    context.qualityWarmStartPipeline = qualityWarmStart;
-    context.qualityQueuePipeline = qualityQueue;
-    context.qualitySolvePipeline = qualitySolve;
-    context.qualityApplyPipeline = qualityApply;
-    context.qualityQueueStatusPipeline = qualityQueueStatus;
-    context.rodPreparePipeline = rodPrepare;
-    context.rodContactPreparePipeline = rodContactPrepare;
-    context.rodPackPipeline = rodPack;
-    context.rodStepPipeline = rodStep;
-    context.rodFactorPipeline = rodFactor;
-    context.rodUnpackPipeline = rodUnpack;
-    context.rodLatchPipeline = rodLatch;
-    context.rodContactLatchPipeline = rodContactLatch;
-    context.rodToolNarrowphasePipeline = rodToolNarrowphase;
-    context.rodContactScanPipeline = rodContactScan;
-    context.rodContactScatterPipeline = rodContactScatter;
-    context.rodContactSolvePipeline = rodContactSolve;
-    context.rodCommitPipeline = rodCommit;
-    context.rodContactCommitPipeline = rodContactCommit;
-    context.authoredIRSeedPipeline = authoredIRSeed;
-    context.generalizedConstraintSolvePipeline =
-        generalizedConstraintSolve;
     context.stats.queriedThreadExecutionWidth =
-        static_cast<std::uint32_t>(
-            pairNarrowphase.threadExecutionWidth
-        );
+        static_cast<std::uint32_t>(compiled.pairNarrowphasePipeline.threadExecutionWidth);
+    static_cast<detail::MetalWorldPrograms &>(context) = std::move(compiled);
     if (archive != nil && NSProcessInfo.processInfo.environment[@"NUMI_MAC_PROFILE_PIPELINES"] != nil) {
         fprintf(stderr, "MetalWorld archive hits: %u\n", archiveHits);
     }

@@ -294,22 +294,35 @@ final class ClothSession: ObservableObject {
         if panel.runModal() == .OK,let url=panel.url{do{try data.write(to:url,options:.atomic);documentDirectory = url.deletingLastPathComponent();if url.pathExtension.lowercased()=="numicloth" { NumiRecentDocuments.remember(url) };message="Saved "+url.lastPathComponent}
             catch{message=error.localizedDescription}}
     }
-    private func followRecording(_ url: URL, token: UUID) {
-        previewTask = Task.detached(priority: .utility) { [weak self] in
+    private func followRecording(_ file: FileHandle, token: UUID) {
+        previewTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: file.fileDescriptor, eventMask: .write, queue: .global(qos: .userInitiated))
+            let (changes, events) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            source.setEventHandler { events.yield(()) }
+            source.setCancelHandler { try? file.close() }
+            // An early write may predate registration. Read once as soon as the watch is installed.
+            source.setRegistrationHandler { events.yield(()) }
+            source.activate()
+            defer { source.cancel(); events.finish() }
             var reader = ClothPreviewReader()
-            var file: FileHandle?
-            defer { try? file?.close() }
-            while !Task.isCancelled {
-                if file == nil { file = try? FileHandle(forReadingFrom: url) }
-                do {
-                    if let bytes = try file?.read(upToCount: 512 * 1024), !bytes.isEmpty,
-                       let snapshot = try reader.consume(bytes) {
-                        guard !Task.isCancelled else { return }
-                        await self?.showPreview(snapshot, token: token)
+            do {
+                for await _ in changes {
+                    var latest: ClothRecording?
+                    // Bound each pass so a fast writer cannot postpone display indefinitely.
+                    for chunk in 0..<4 where !Task.isCancelled {
+                        guard let bytes = try file.read(upToCount: 512 * 1024), !bytes.isEmpty else { break }
+                        if let frame = try reader.consume(bytes) { latest = frame }
+                        if chunk == 3 { events.yield(()) }
                     }
-                    try await Task.sleep(nanoseconds: 60_000_000)
-                } catch { return }
-            }
+                    guard !Task.isCancelled else { return }
+                    if let latest {
+                        await self?.showPreview(latest, token: token)
+                        // Publish at most one scene update per display frame and coalesce later writes.
+                        try await Task.sleep(nanoseconds: 16_666_667)
+                    }
+                }
+            } catch { return }
         }
     }
     private func showPreview(_ snapshot: ClothRecording, token: UUID) {
@@ -355,8 +368,12 @@ final class ClothSession: ObservableObject {
                     } catch {if self.operation == token { self.message=String(detail.prefix(350)).isEmpty ? error.localizedDescription:String(detail.prefix(350)) }}
                 }
             }
+            guard FileManager.default.createFile(atPath: output.path, contents: nil) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            let previewFile = try FileHandle(forReadingFrom: output)
             process=p;try p.run()
-            followRecording(output, token:token)
+            followRecording(previewFile, token:token)
         } catch {running=false;process=nil;message=error.localizedDescription;try? FileManager.default.removeItem(at:work)}
     }
     func stop(){

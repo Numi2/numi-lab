@@ -249,6 +249,8 @@ static int simulate(int argc, char **argv) {
             if (!handle)
                 throw std::runtime_error(mr_last_error());
             auto h = handle.get();
+            // The layout includes live context statistics. Read it before the startup worker locks that context.
+            auto layout = mr_task_rollout_layout(h);
             auto programs = std::async(std::launch::async, [h] {
                 return prepareTaskPrograms(h);
             });
@@ -282,7 +284,6 @@ static int simulate(int argc, char **argv) {
             cloth.vertexOnly = mode == "vbd";
             if (const char *value = std::getenv("NUMI_TOWEL_REPAIR_SWEEPS"))
                 cloth.repairSweeps = integer(value, 128);
-            auto layout = mr_task_rollout_layout(h);
             unsigned left = taskBodyIndex(h, "panda_leftfinger"), right = taskBodyIndex(h, "panda_rightfinger");
             if (layout.nq != 9 || layout.action_count != 9 || left == UINT32_MAX || right == UINT32_MAX)
                 throw std::runtime_error("Panda finger binding failed");

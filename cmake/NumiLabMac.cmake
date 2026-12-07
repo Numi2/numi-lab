@@ -1,6 +1,6 @@
 set(numi_mac_resources "${CMAKE_CURRENT_BINARY_DIR}/generated/numi-mac")
 set(numi_mac_contents "Numi Lab.app/Contents")
-set(NUMI_MAC_BUILD_NUMBER "66" CACHE STRING "Numi Lab Mac app build number")
+set(NUMI_MAC_BUILD_NUMBER "67" CACHE STRING "Numi Lab Mac app build number")
 configure_file(packaging/macos/Info.plist.in "${numi_mac_resources}/Info.plist" @ONLY)
 
 option(NUMI_MAC_AOT_PIPELINES "Include precompiled Metal pipelines in Numi Lab.app" ON)
@@ -55,7 +55,7 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/examples/mechanisms/force_profile
         DESTINATION "${numi_grip_resources}/force_profiles" COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
 
 if(NUMI_MAC_AOT_PIPELINES)
-    set(numi_mac_world_source "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/MetalWorld.mm")
+    set(numi_mac_world_programs "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/MetalWorldPipelines.def")
     set(numi_mac_pipeline_script "${METALROBO_SHADER_DIR}/NumiLab.mtlp-json")
 
     set(numi_mac_pipeline_script_generator
@@ -63,10 +63,10 @@ if(NUMI_MAC_AOT_PIPELINES)
     add_custom_command(
         OUTPUT "${numi_mac_pipeline_script}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${METALROBO_SHADER_DIR}"
-        COMMAND "${CMAKE_COMMAND}" "-DMETAL_WORLD_SOURCE=${numi_mac_world_source}"
+        COMMAND "${CMAKE_COMMAND}" "-DMETAL_WORLD_PROGRAMS=${numi_mac_world_programs}"
                 "-DPIPELINE_SCRIPT=${numi_mac_pipeline_script}"
                 -P "${numi_mac_pipeline_script_generator}"
-        DEPENDS "${numi_mac_world_source}" "${numi_mac_pipeline_script_generator}"
+        DEPENDS "${numi_mac_world_programs}" "${numi_mac_pipeline_script_generator}"
         VERBATIM
     )
     add_executable(metalrobo_numi_mac_bake_pipelines EXCLUDE_FROM_ALL tools/bake_macos_pipelines.mm)
