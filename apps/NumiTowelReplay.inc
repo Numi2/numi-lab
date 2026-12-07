@@ -150,6 +150,7 @@ static int replayPanda(char **argv) {
     if (other.count != frames.count)
         throw std::runtime_error("Replay duration changed");
     double worst = 0, total = 0, aImpulse[2] = {}, bImpulse[2] = {}, dt = [d[@"dt"] doubleValue];
+    std::array<double, 2> referencePeak{}, maximumForceError{};
     for (NSUInteger k = 0; k < frames.count; ++k) {
         NSArray *a = frames[k][@"positions"], *b = other[k][@"positions"];
         if (a.count != n || b.count != n)
@@ -175,22 +176,34 @@ static int replayPanda(char **argv) {
             auto mag = [](NSArray *p) {
                 return std::hypot([p[4] doubleValue], [p[5] doubleValue], [p[6] doubleValue]);
             };
-            aImpulse[j] += dt * mag(u);
+            const double expected = mag(u);
+            referencePeak[j] = std::max(referencePeak[j], expected);
+            const double vectorError = std::hypot([u[4] doubleValue] - [v[4] doubleValue],
+                                                  [u[5] doubleValue] - [v[5] doubleValue],
+                                                  [u[6] doubleValue] - [v[6] doubleValue]);
+            maximumForceError[j] = std::max(maximumForceError[j], vectorError);
+            aImpulse[j] += dt * expected;
             bImpulse[j] += dt * mag(v);
         }
     }
     if (previousRuntime && ![frames isEqualToArray:other])
-        throw std::runtime_error("Build 35 replay differs from the recorded physical frames");
+        throw std::runtime_error("Replay differs from the saved physical frames");
     double force = 0;
     for (unsigned j = 0; j < 2; ++j) {
         double load = std::max(aImpulse[j], bImpulse[j]);
         if (load > 1.e-7)
             force = std::max(force, std::abs(aImpulse[j] - bImpulse[j]) / load);
     }
-    const bool accepted = worst <= .0005 && force <= .02;
+    // Apply the existing two-percent force budget to each signed reaction.
+    // A numerical floor in newtons accommodates effectively unloaded pads.
+    const bool vectorsMatch = maximumForceError[0] <= std::max(1.e-7, .02 * referencePeak[0]) &&
+                              maximumForceError[1] <= std::max(1.e-7, .02 * referencePeak[1]);
+    const bool accepted = worst <= .0005 && force <= .02 && vectorsMatch;
     if (accepted) fs::rename(candidateRecording, output);
     std::cout << "{\"replay\":" << (accepted ? "true" : "false") << ",\"substeps\":" << frames.count - 1
               << ",\"positionRmsM\":" << std::sqrt(total / (n * frames.count)) << ",\"worstFrameRmsM\":" << worst
-              << ",\"impulseRelativeDifference\":" << force << "}\n";
+              << ",\"impulseRelativeDifference\":" << force
+              << ",\"leftPeakVectorErrorN\":" << maximumForceError[0]
+              << ",\"rightPeakVectorErrorN\":" << maximumForceError[1] << "}\n";
     return accepted ? 0 : 1;
 }

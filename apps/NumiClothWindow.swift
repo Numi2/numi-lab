@@ -148,7 +148,10 @@ final class ClothSession: ObservableObject {
                     self.running=false;self.process=nil
                     if let worst,let impulse {
                         let status=task.terminationStatus==0 ? "Replay verified":"Replay outside tolerance"
-                        self.message=String(format:"%@ · worst frame %.4f mm RMS · finger impulse difference %.3f%%",status,worst*1000,impulse*100)
+                        let left=summary?["leftPeakVectorErrorN"] as? Double, right=summary?["rightPeakVectorErrorN"] as? Double
+                        var text=String(format:"%@ · worst frame %.4f mm RMS · finger impulse error %.3f%%",status,worst*1000,impulse*100)
+                        if let left,let right { text += String(format:" · peak vector error L %.5f N, R %.5f N",left,right) }
+                        self.message=text
                     }else{self.message=last.isEmpty ? "Replay stopped before verification.":String(last.prefix(350))}
                 }
             }
