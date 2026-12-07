@@ -17,6 +17,7 @@ trap 'exit 1' HUP INT TERM
 
 if [ -x "$app/Contents/Helpers/numi-panda-cloth" ]; then
     python3 "$repo/tests/numi_mac_cloth_storage_test.py" "$app"
+    python3 "$repo/tests/numi_mac_towel_peaks_test.py" "$app"
 fi
 
 source="$repo/assets/window/bench-pendulum.urdf"

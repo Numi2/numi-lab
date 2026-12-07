@@ -42,10 +42,12 @@ struct TowelForceHistory {
     let times: [Double]
     let loads: [TowelLoadTrace]
     let recordingHash: String
+    let intervalLoads: Bool
     let namedFingers: Bool
 
     init(_ recording: ClothRecording, bytes: Data) {
-        namedFingers = recording.scene.hasPrefix("panda-") && recording.frames.allSatisfy { $0.pads.count == 2 }
+        intervalLoads = recording.scene.hasPrefix("panda-")
+        namedFingers = intervalLoads && recording.frames.allSatisfy { $0.pads.count == 2 }
         recordingHash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         let stamps = recording.frames.map { Double($0.steps) * recording.dt }
         times = stamps
@@ -69,6 +71,13 @@ struct TowelForceHistory {
                 columns += [label+"_force_vector_error_N",label+"_pad_position_error_m"]
             }
         }
+        let hasSamplePeaks = comparison?.fingers.contains { $0.samplePeak != nil } == true
+        if hasSamplePeaks {
+            for label in labels {
+                columns.append(label + "_sample_peak_time_s")
+                columns += axes.map { label + "_sample_peak_" + $0 }
+            }
+        }
         var result=columns.joined(separator:",")+"\n"
         func fields(_ v: SIMD3<Double>?) -> [String] {
             guard let v else { return ["","","",""] }
@@ -87,17 +96,35 @@ struct TowelForceHistory {
                     row.append(String(trial.positionErrors[i]))
                 }
             }
+            if hasSamplePeaks, let comparison {
+                for trial in comparison.fingers {
+                    let event = trial.samplePeak.flatMap { $0.frame == i ? $0 : nil }
+                    row.append(event.map { String($0.time) } ?? "")
+                    row += fields(event?.vector)
+                }
+            }
             result+=row.joined(separator:",")+"\n"
         }
         return result
     }
 
-    func nearestFrame(to time: Double) -> Int {
+    private func lowerBound(_ time: Double) -> Int {
         var lo = 0, hi = times.count
         while lo < hi {
             let mid = (lo + hi) / 2
             if times[mid] < time { lo = mid + 1 } else { hi = mid }
         }
+        return lo
+    }
+
+    func forceFrame(at time: Double) -> Int {
+        // Each Panda load applies to the interval ending at the stored frame.
+        if intervalLoads { return min(lowerBound(time), times.count - 1) }
+        return nearestFrame(to: time)
+    }
+
+    func nearestFrame(to time: Double) -> Int {
+        let lo = lowerBound(time)
         guard lo > 0 else { return 0 }
         guard lo < times.count else { return times.count - 1 }
         return time - times[lo-1] <= times[lo] - time ? lo-1 : lo
@@ -118,11 +145,30 @@ private struct TrialTraceFile: Decodable {
     }
     let format: String, reference_sha256: String, trial_id: String, trial_kind: String
     let traces: [String: Jaw]
-    let limits: TowelTrialMetrics, fingers: [String:TowelTrialMetrics]
+    struct SamplePeak: Decodable {
+        let time_s: Double, vector_N: [Double], magnitude_N: Double
+    }
+    struct FingerReport: Decodable {
+        let scores: TowelTrialMetrics
+        let samplePeak: SamplePeak?
+
+        private enum CodingKeys: String, CodingKey { case measured_sample_peak }
+        init(from decoder: Decoder) throws {
+            scores = try TowelTrialMetrics(from: decoder)
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            samplePeak = try values.decodeIfPresent(SamplePeak.self, forKey: .measured_sample_peak)
+        }
+    }
+    let limits: TowelTrialMetrics, fingers: [String:FingerReport]
 }
 
 struct TowelTrialComparison {
+    struct SamplePeak {
+        let time: Double, vector: SIMD3<Double>, frame: Int
+        var magnitude: Double { simd_length(vector) }
+    }
     struct Finger {
+        let samplePeak: SamplePeak?
         let scores: TowelTrialMetrics
         let force: TowelLoadTrace
         let worstForceFrame: Int, worstPositionFrame: Int
@@ -170,10 +216,21 @@ struct TowelTrialComparison {
         self.source = file.trial_kind == "hardware" ? "Reported hardware trial" :
                       file.trial_kind == "synthetic_fixture" ? "Synthetic fixture" : "Unspecified trial source"
         self.fingers = try TowelFinger.allCases.map { side in
-            guard let scores=file.fingers[side.name.lowercased()],scores.values.allSatisfy({ $0.isFinite && $0>=0 }),
+            guard let jaw=file.fingers[side.name.lowercased()],jaw.scores.values.allSatisfy({ $0.isFinite && $0>=0 }),
                   let trace = file.traces[side.name.lowercased()], trace.pad_positions_m.count == frames.count,
                   trace.interval_forces_N.count == frames.count - 1 else {
                 throw reportError("The \(side.name.lowercased()) trace does not cover the entire fold.")
+            }
+            let scores = jaw.scores
+            let samplePeak = try jaw.samplePeak.map { raw -> SamplePeak in
+                let direction = try vector(raw.vector_N)
+                let magnitude = simd_length(direction)
+                guard let stop = history.times.last, (0...stop).contains(raw.time_s),
+                      magnitude.isFinite, raw.magnitude_N >= 0,
+                      abs(raw.magnitude_N - magnitude) <= 1e-12 + 1e-9 * magnitude else {
+                    throw reportError("Invalid sample peak for the \(side.name.lowercased()) fingertip.")
+                }
+                return SamplePeak(time: raw.time_s, vector: direction, frame: history.forceFrame(at: raw.time_s))
             }
             var vectors: [SIMD3<Double>?] = [nil]
             var positionErrors=[Double]()
@@ -201,7 +258,7 @@ struct TowelTrialComparison {
             guard zip(scores.values,observed).allSatisfy({ expected, actual in
                 actual.isFinite && abs(expected-actual) <= 1e-12+1e-9*max(abs(expected),abs(actual))
             }) else { throw reportError("The reported errors disagree with the synchronized force or position trace.") }
-            return Finger(scores:scores,force:forceTrace, worstForceFrame:forceFrame,
+            return Finger(samplePeak:samplePeak, scores:scores,force:forceTrace, worstForceFrame:forceFrame,
                           worstPositionFrame:posFrame, forceError:maxForce, positionError:maxPosition,positionErrors:positionErrors)
         }
     }
@@ -211,10 +268,13 @@ struct TowelFingerInspector: View {
     @ObservedObject var session: ClothSession
     let history: TowelForceHistory
     @State private var limitsVisible=false
+    @State private var scaleToSamplePeak=false
     var body: some View {
         let side = session.finger.rawValue, predicted = history.loads[side]
         let trial = session.comparison?.fingers[side]
-        let ceiling = max(predicted.peak, trial?.force.peak ?? 0, 0.001)
+        let curveCeiling = max(predicted.peak, trial?.force.peak ?? 0, 0.001)
+        let sampleMagnitude = trial?.samplePeak?.magnitude ?? 0
+        let ceiling = scaleToSamplePeak && sampleMagnitude > curveCeiling ? sampleMagnitude * 1.1 : curveCeiling
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Picker(history.namedFingers ? "Fingertip" : "Contact",selection:Binding(get:{session.finger},set:{session.finger=$0;session.focusFinger=true;session.highlight=false})) {
@@ -223,7 +283,7 @@ struct TowelFingerInspector: View {
                             .disabled(history.loads[finger.rawValue].peakFrame == nil)
                     }
                 }.pickerStyle(.segmented).frame(width:180)
-                Button("Peak load") { if let index = predicted.peakFrame { session.inspectFinger(at:index) } }
+                Button(trial == nil ? "Peak load" : "Simulated peak") { if let index = predicted.peakFrame { session.inspectFinger(at:index) } }
                     .disabled(predicted.peakFrame == nil)
                 Spacer()
                 Button("Export CSV…") { session.exportForces() }
@@ -246,7 +306,7 @@ struct TowelFingerInspector: View {
                                     let factor=i==0 ? 1000.0:1.0
                                     let unit=["mm","N","N","N·s"][i]
                                     GridRow {
-                                        Text(["Pad position","Force vector RMS","Peak force","Net impulse"][i])
+                                        Text(["Pad position","Force vector RMS","Interval peak force","Net impulse"][i])
                                         ForEach(TowelFinger.allCases) { finger in
                                             let value=report.fingers[finger.rawValue].scores.values[i]
                                             let exceeds=value > report.limits.values[i]
@@ -267,6 +327,30 @@ struct TowelFingerInspector: View {
                     }
                 }.font(.caption)
             }
+            if let event = trial?.samplePeak, let trial {
+                HStack(spacing: 10) {
+                    Button {
+                        session.inspectFinger(at: event.frame)
+                    } label: {
+                        Label {
+                            Text(String(format: "Sample peak %.3f N at %.5f s", event.magnitude, event.time))
+                        } icon: {
+                            Image(systemName: "diamond.fill").foregroundStyle(.purple)
+                        }
+                    }
+                    .help("Show the frame containing this sensor sample. " + reading(event.vector))
+                    if let interval = trial.force.peakFrame {
+                        Button(String(format: "Interval peak %.3f N", trial.force.peak)) {
+                            session.inspectFinger(at: interval)
+                        }
+                    }
+                    if sampleMagnitude > curveCeiling {
+                        Spacer()
+                        Toggle("Include sample peak in scale", isOn: $scaleToSamplePeak)
+                            .toggleStyle(.checkbox)
+                    }
+                }.font(.caption).monospacedDigit()
+            }
             GeometryReader { geo in
                 Canvas { ctx, size in
                     let transform = CGAffineTransform(a:size.width,b:0,c:0,d:-size.height/ceiling,tx:0,ty:size.height)
@@ -279,11 +363,28 @@ struct TowelFingerInspector: View {
                     let x = duration > 0 ? (history.times[session.frame]-history.times[0])/duration*size.width : 0
                     var cursor=Path(); cursor.move(to:CGPoint(x:x,y:0)); cursor.addLine(to:CGPoint(x:x,y:size.height))
                     ctx.stroke(cursor,with:.color(.primary.opacity(0.8)),lineWidth:1)
+                    if let peak = trial?.samplePeak, duration > 0 {
+                        let x = (peak.time - history.times[0]) / duration * size.width
+                        let y = (1 - peak.magnitude / ceiling) * size.height
+                        var marker = Path()
+                        if peak.magnitude > ceiling {
+                            marker.move(to: CGPoint(x: x, y: 0))
+                            marker.addLine(to: CGPoint(x: x + 5, y: 7))
+                            marker.addLine(to: CGPoint(x: x - 5, y: 7))
+                        } else {
+                            marker.move(to: CGPoint(x: x, y: y - 4))
+                            marker.addLine(to: CGPoint(x: x + 4, y: y))
+                            marker.addLine(to: CGPoint(x: x, y: y + 4))
+                            marker.addLine(to: CGPoint(x: x - 4, y: y))
+                        }
+                        marker.closeSubpath()
+                        ctx.fill(marker, with: .color(.purple))
+                    }
                 }
                 .background(Color.secondary.opacity(0.09)).contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance:0).onChanged { value in
                     let ratio = min(1,max(0,value.location.x/max(1,geo.size.width)))
-                    session.inspectFinger(at:history.nearestFrame(to:history.times[0] + ratio*(history.times.last!-history.times[0])))
+                    session.inspectFinger(at:history.forceFrame(at:history.times[0] + ratio*(history.times.last!-history.times[0])))
                 })
             }.frame(height:52)
             .accessibilityLabel("\(session.finger.name) fingertip load over time")
@@ -306,7 +407,7 @@ struct TowelFingerInspector: View {
                 Text(reading(predicted.vectors[session.frame]))
                 if let trial {
                     Text("┄").foregroundStyle(.orange).accessibilityHidden(true)
-                    Text("Trial")
+                    Text("Trial interval mean")
                     Text(reading(trial.force.vectors[session.frame]))
                 }
                 Spacer()
@@ -398,6 +499,13 @@ enum PandaMeasurementKit {
         rows[side.name]=["peakFrame":peak,"peakTimeS":peakTime,"peakForceN":loaded.history.loads[index].peak,
                          "worstForceFrame":session.frame,"worstPositionFrame":positionFrame,
                          "vectorErrorN":trace.forceError,"positionErrorM":trace.positionError]
+        if let event = trace.samplePeak {
+            session.inspectFinger(at: event.frame)
+            rows[side.name]?["samplePeak"] = ["time_s":event.time, "frame":session.frame,
+                                               "vector_N":[event.vector.x,event.vector.y,event.vector.z],
+                                               "magnitude_N":event.magnitude]
+            rows[side.name]?["intervalPeakN"] = trace.force.peak
+        }
     }
     let view=TowelFingerInspector(session:session,history:loaded.history)
         .padding(16).frame(width:900).background(Color(nsColor:.windowBackgroundColor))
