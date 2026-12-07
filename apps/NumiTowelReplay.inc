@@ -25,12 +25,19 @@ static int replayPanda(char **argv) {
     auto rig = rigIdentity(root, project);
     const bool sameRuntime = [d[@"rigAssetsSHA256"] isEqual:@(rig.c_str())] &&
         [d[@"solverCodeSHA256"] isEqual:@NUMI_CLOTH_CODE_ID] && [d[@"shaderSHA256"] isEqual:@(shader.c_str())];
-    // Build 35 used the same physical model. Verify its original asset binding
-    // and require every physical frame to match when replaying with this solver.
+    // Verify each known older runtime against this project's assets. Replays
+    // across versions must reproduce every saved physical frame before succeeding.
+    auto matchesRuntime = [&](NSString *code, NSString *kernels, const char *adapter) {
+        return [d[@"solverCodeSHA256"] isEqual:code] && [d[@"shaderSHA256"] isEqual:kernels] &&
+               [d[@"rigAssetsSHA256"] isEqual:@(rigIdentity(root, project, adapter).c_str())];
+    };
     const bool previousRuntime = !sameRuntime &&
-        [d[@"solverCodeSHA256"] isEqual:@"e5fc31e89324ef08e012176799fbdc323f3812544f2bd5a78d8e8c41bc2a079f"] &&
-        [d[@"shaderSHA256"] isEqual:@"f94e65c1b07db065bc6fafcd0c820554de5e471d6e4a104a1f6858c3da7cb4f5"] &&
-        [d[@"rigAssetsSHA256"] isEqual:@(rigIdentity(root, project, "e8e16674722ff24e0074270a94ea3b74997bbd80f3446934c7c6c18646000ee4").c_str())];
+        (matchesRuntime(@"d108b670e8b6f72b871ce6d9c5309c3c3ac62db9f298f5ea7769c2e157cd7571",
+                        @"aa1c2435cfd3f042e5364255a3defc9d1e7bf25c0ae9342cef9f2ec71435cc53",
+                        "10132205c37b398ba2cf396a924119330c5e13a982e51a131b717dfbf5373e38") ||
+         matchesRuntime(@"e5fc31e89324ef08e012176799fbdc323f3812544f2bd5a78d8e8c41bc2a079f",
+                        @"f94e65c1b07db065bc6fafcd0c820554de5e471d6e4a104a1f6858c3da7cb4f5",
+                        "e8e16674722ff24e0074270a94ea3b74997bbd80f3446934c7c6c18646000ee4"));
     if ((!sameRuntime && !previousRuntime) || ![d[@"worldSHA256"] isEqual:@(world.c_str())] ||
         ![d[@"optimizerWeightsSHA256"]
             isEqual:@"80f49305b15da996d877e91044f1c01e92ffbd6b28ee97b0fa3d757a4d63e582"])
