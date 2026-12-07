@@ -24,7 +24,7 @@ def run(app, ticks, recording=os.devnull):
     if (data["completedTicks"] != ticks or data["clothSteps"] != 4*ticks
             or data["worldStatus"] or data["clothStatus"]):
         raise RuntimeError("Incomplete fold")
-    fields = ("device", "coldTickMs", "coldRecordedTickMs", "startupThroughFirstTickMs",
+    fields = ("device", "coldTickMs", "coldRecordedTickMs", "startupThroughFirstTickMs", "startupThroughFirstRecordedTickMs",
               "p95RecordedTickMs", "coldGpuMs", "coldSubmissionMs", "peakPadForceN",
               "gpuAllocatedMiB", "peakProcessMiB")
     row = {k:data[k] for k in fields if k in data}

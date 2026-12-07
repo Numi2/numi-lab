@@ -308,7 +308,6 @@ static int simulate(int argc, char **argv) {
             Buffer initialX=gpu.allocate(cloth.positions.length,mesh.rest.data());
             Buffer initialReceipt=gpu.allocate(cloth.receipt.length),initialReactions=gpu.allocate(cloth.reactions.length);
             for (Device *owner : {&gpu, &adapter}) owner->requestResidency();
-            [prepared commit];
             auto graphPreparation=std::async(std::launch::async,[&] {
                 @autoreleasepool {
                     auto ready=scenePreparation.get();
@@ -352,12 +351,15 @@ static int simulate(int argc, char **argv) {
                             cloth.newtonEnabled, cloth.learnedIterations, hashes[2]);
             auto firstGraph = graphPreparation.get();
             if (!firstGraph.succeeded()) throw std::runtime_error(firstGraph.message);
+            // Submit fixed scene preparation next to its first consumer, after the CPU has
+            // encoded that graph. No control input is evaluated by this setup command.
+            [prepared commit];
             [prepared waitUntilCompleted];
             if (prepared.status != MTLCommandBufferStatusCompleted)
                 throw std::runtime_error("Initial cloth contact graph failed");
             std::vector<double> times, gpuMs, subMs, recordedMs;
             unsigned repairs = 0;
-            double coldRecorded = 0, coldGpu = 0, coldSubmit = 0, cold = 0, firstTick = 0, maxLoad = 0, peakLift = 0;
+            double firstRecorded = 0, coldRecorded = 0, coldGpu = 0, coldSubmit = 0, cold = 0, firstTick = 0, maxLoad = 0, peakLift = 0;
             unsigned failed = 0, worldStatus = 0, completed = 0;
             for (unsigned i = 0; i < ticks; ++i) {
                 @autoreleasepool {
@@ -405,7 +407,11 @@ static int simulate(int argc, char **argv) {
                         for (size_t j = 0; j < mesh.rest.size(); ++j)
                             peakLift = std::max(peakLift, double(pos[j].z - mesh.rest[j].z));
                     }
-                    if (!i) coldRecorded = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-recordStart).count();
+                    if (!i) {
+                        auto recorded = std::chrono::steady_clock::now();
+                        coldRecorded = std::chrono::duration<double,std::milli>(recorded-recordStart).count();
+                        firstRecorded = std::chrono::duration<double,std::milli>(recorded-launch).count();
+                    }
                     if (i) recordedMs.push_back(std::chrono::duration<double,std::milli>(
                         std::chrono::steady_clock::now()-recordStart).count());
                 }
@@ -432,6 +438,7 @@ static int simulate(int argc, char **argv) {
             std::cout << "{\"rolledBackCloth\":" << (t.forceReject && clothRestored ? "true" : "false")
                       << ",\"rolledBackPanda\":" << (t.forceReject && rigidRestored ? "true" : "false")
                       << ",\"peakProcessMiB\":" << double(usage.ru_maxrss) / (1024 * 1024)
+                      << ",\"startupThroughFirstRecordedTickMs\":" << firstRecorded
                       << ",\"startupThroughFirstTickMs\":" << firstTick << ",\"device\":\""
                       << native.name.UTF8String << "\",\"experiment\":\"" << scene
                       << "\",\"completedTicks\":" << completed << ",\"physicsSubsteps\":" << substeps
