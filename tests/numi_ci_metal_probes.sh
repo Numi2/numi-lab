@@ -46,6 +46,28 @@ for target in "${targets[@]}"; do
   fi
   cat "$previous"
   if ! grep -Fq "reason=\"$diagnostic\"" "$previous"; then
+    if [[ "$target" == metalrobo_metal_discrete_elastic_rod_probe &&
+          "$diagnostic" == "Metal thread/tool contact graph failed: failed to create rod pipeline: "* ]] &&
+       grep -Fxq 'metal_discrete_elastic_rod=failed reason="Metal thread/tool contact graph failed: "' "$previous"; then
+      # Both executions failed, but a missing contact alone cannot identify the compiler failure.
+      # Compare the named rod pipelines from both actual libraries on the same device.
+      for version in current released; do
+        library="$build/shaders/MetalRobo.metallib"
+        if [[ "$version" == released ]]; then library="$baseline_build/shaders/MetalRobo.metallib"; fi
+        named="$RUNNER_TEMP/$target-$version-pipelines.log"
+        if swift tests/numi_ci_rod_pipelines.swift "$library" >"$named"; then
+          echo "All $version rod pipelines compiled. The observed runtime failures differ."
+          exit 1
+        else
+          status=$?
+        fi
+        cat "$named"
+        [[ "$status" == 1 ]] && grep -q '^unsupported mr_' "$named" || exit 1
+      done
+      cmp "$RUNNER_TEMP/$target-current-pipelines.log" "$RUNNER_TEMP/$target-released-pipelines.log" || exit 1
+      echo "::notice::$target failed on $device. Both libraries failed compiling the same named rod pipelines."
+      continue
+    fi
     # Old world loaders reported a group error. Run the current diagnostic
     # against the released metallib and require the same named kernel failure.
     case "$target:$diagnostic" in

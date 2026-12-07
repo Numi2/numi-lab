@@ -2,7 +2,7 @@ if(NUMI_MAC_EXPERIMENTAL_CLOTH)
     include(FetchContent)
     FetchContent_Declare(numi_solver_cloth
         GIT_REPOSITORY https://github.com/Numi2/numi-solver.git
-        GIT_TAG 77d85eccdc0b99ff2d7081b2fbb70c121697619c
+        GIT_TAG 49116884eed876fae8a805cd1812c284e8566f27
         SOURCE_SUBDIR neural_cloth)
     FetchContent_MakeAvailable(numi_solver_cloth)
     set(cloth_source "${numi_solver_cloth_SOURCE_DIR}/neural_cloth")
