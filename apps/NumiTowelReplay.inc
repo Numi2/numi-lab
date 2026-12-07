@@ -76,13 +76,17 @@ static int replayPanda(char **argv) {
     unsigned n = unsigned([frames[0][@"positions"] count]), side = unsigned(std::sqrt(n));
     if (side * side != n || side < 3 || side > 48 || !vectors(frames[0][@"positions"], 3, n))
         throw std::runtime_error("Invalid recorded mesh");
-    fs::path tmp = fs::path(NSTemporaryDirectory().fileSystemRepresentation) / NSUUID.UUID.UUIDString.UTF8String;
-    fs::create_directory(tmp);
+    // Simulate alongside the destination so a validated file can replace it atomically.
+    fs::path tmp = output.parent_path() / (std::string(".numi-replay-") + NSUUID.UUID.UUIDString.UTF8String);
+    if (!fs::create_directory(tmp))
+        throw std::runtime_error("Could not create a private replay folder");
+    const fs::path candidateRecording = tmp / "recording.json";
     struct Remove {
         fs::path p;
         ~Remove() {
             std::error_code e;
             fs::remove(p / "actions.f32", e);
+            fs::remove(p / "recording.json", e);
             fs::remove(p, e);
         }
     } cleanup{tmp};
@@ -125,7 +129,7 @@ static int replayPanda(char **argv) {
                                      project.string(),
                                      [key substringFromIndex:6].UTF8String,
                                      std::to_string((frames.count - 1) / sub),
-                                     output.string(),
+                                     candidateRecording.string(),
                                      std::to_string(side),
                                      [d[@"iterations"] stringValue].UTF8String,
                                      std::to_string([d[@"shear"] doubleValue] / 35.),
@@ -137,7 +141,7 @@ static int replayPanda(char **argv) {
         av.push_back(s.data());
     if (simulate(int(av.size()), av.data()))
         throw std::runtime_error("Replay failed to complete the recorded controls");
-    NSArray *other = readRecording(output)[@"frames"];
+    NSArray *other = readRecording(candidateRecording)[@"frames"];
     if (other.count != frames.count)
         throw std::runtime_error("Replay duration changed");
     double worst = 0, total = 0, aImpulse[2] = {}, bImpulse[2] = {}, dt = [d[@"dt"] doubleValue];
@@ -178,8 +182,10 @@ static int replayPanda(char **argv) {
         if (load > 1.e-7)
             force = std::max(force, std::abs(aImpulse[j] - bImpulse[j]) / load);
     }
-    std::cout << "{\"replay\":true,\"substeps\":" << frames.count - 1
+    const bool accepted = worst <= .0005 && force <= .02;
+    if (accepted) fs::rename(candidateRecording, output);
+    std::cout << "{\"replay\":" << (accepted ? "true" : "false") << ",\"substeps\":" << frames.count - 1
               << ",\"positionRmsM\":" << std::sqrt(total / (n * frames.count)) << ",\"worstFrameRmsM\":" << worst
               << ",\"impulseRelativeDifference\":" << force << "}\n";
-    return worst <= .0005 && force <= .02 ? 0 : 1;
+    return accepted ? 0 : 1;
 }
