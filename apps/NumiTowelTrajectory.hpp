@@ -97,4 +97,13 @@ inline std::vector<float> foldClip(const metalrobo::EngineModel &model, unsigned
     }
     return clip;
 }
-} // namespace towelmotion
+inline std::vector<float> defaultFoldClip(const metalrobo::EngineModel &model) {
+    auto finger = [&](std::string_view name) {
+        auto found = std::find(model.bodyNames.begin(), model.bodyNames.end(), name);
+        if (found == model.bodyNames.end()) throw std::runtime_error("Panda fold requires both named fingers");
+        return static_cast<unsigned>(found - model.bodyNames.begin());
+    };
+    return foldClip(model, finger("panda_leftfinger"), finger("panda_rightfinger"),
+                    {0,.4664f,0,-2.3697f,0,2.8233f,.7853982f,.0195f,.0195f}, .08,.304,.518,.0193);
+}
+}

@@ -18368,6 +18368,25 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                     selectedState->stateArenaGeneration;
             }
             if (deferControl) {
+                // The first live command references small buffers throughout the world arenas.
+                // Request their actual backing allocations when the graph is bound.
+                if (@available(macOS 15.0,iOS 18.0,*)) {
+                    if ([selectedState->device supportsFamily:MTLGPUFamilyApple6]) {
+                        auto info=[MTLResidencySetDescriptor new];
+                        info.label=@"Prepared live control working set";
+                        auto working=[selectedState->device newResidencySetWithDescriptor:info error:nil];
+                        if (working) {
+                            for (id<MTLBuffer> buffer : selectedState->buffers) {
+                                if (!buffer) continue;
+                                if (buffer.heap) [working addAllocation:buffer.heap];
+                                else [working addAllocation:buffer];
+                            }
+                            [working commit];
+                            [working requestResidency];
+                            [commandBuffer useResidencySet:working];
+                        }
+                    }
+                }
                 pending->deferred = true;
                 pending->actionCount = batch.actions.size();
                 pending->maskCount = batch.resetMasks.size();

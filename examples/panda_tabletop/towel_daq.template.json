@@ -1,0 +1,84 @@
+{
+  "device": "PXI1Slot2",
+  "rate_Hz": 2000,
+  "start_trigger": "/PXI1Slot2/PFI0",
+  "ack_channel": "PXI1Slot2/ai12",
+  "left": {
+    "serial": null,
+    "calibration_id": null,
+    "channels": [
+      "PXI1Slot2/ai0",
+      "PXI1Slot2/ai1",
+      "PXI1Slot2/ai2",
+      "PXI1Slot2/ai3",
+      "PXI1Slot2/ai4",
+      "PXI1Slot2/ai5"
+    ],
+    "force_N_per_V": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "force_sign": null
+  },
+  "right": {
+    "serial": null,
+    "calibration_id": null,
+    "channels": [
+      "PXI1Slot2/ai6",
+      "PXI1Slot2/ai7",
+      "PXI1Slot2/ai8",
+      "PXI1Slot2/ai9",
+      "PXI1Slot2/ai10",
+      "PXI1Slot2/ai11"
+    ],
+    "force_N_per_V": [
+      [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    ],
+    "force_sign": null
+  }
+}

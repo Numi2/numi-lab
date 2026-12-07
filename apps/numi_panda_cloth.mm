@@ -315,6 +315,8 @@ static int simulate(int argc, char **argv) {
             auto queue = [native newCommandQueue];
             auto prepared = [queue commandBuffer];
             t.initialContacts = cloth.prepareContacts(prepared);
+            Buffer initialX=gpu.allocate(cloth.positions.length,mesh.rest.data());
+            Buffer initialReceipt=gpu.allocate(cloth.receipt.length),initialReactions=gpu.allocate(cloth.reactions.length);
             if (@available(macOS 15.0,iOS 18.0,*)) {
                 for (Device *owner : {&gpu, &adapter}) {
                     [owner->residency commit];
@@ -322,9 +324,28 @@ static int simulate(int argc, char **argv) {
                 }
             }
             [prepared commit];
+            auto graphPreparation=std::async(std::launch::async,[&] {
+                @autoreleasepool {
+                    auto ready=scenePreparation.get();
+                    return ready.succeeded()?prepareFirstTaskControl(h,1):ready;
+                }
+            });
+            // The authored control clip contains commands only. Edited and older projects can regenerate it.
+            auto hashes = identities.get();
+            fs::path controlPath;
+            if (argc>10) {
+                controlPath=argv[10];
+            } else {
+                std::ifstream receipt(proj/"towel-fold.sha256");
+                std::string worldHash, inputHash;
+                auto baked=proj/"towel-fold.actions.f32";
+                if (receipt>>worldHash>>inputHash && worldHash==hashes[0] &&
+                    fs::is_regular_file(baked) && fs::file_size(baked)==350u*9u*sizeof(float) &&
+                    digestFile(baked)==inputHash) controlPath=baked;
+            }
             std::vector<float> clip;
-            if (argc > 10) {
-                fs::path path = argv[10];
+            if (!controlPath.empty()) {
+                const auto &path=controlPath;
                 auto bytes = fs::file_size(path);
                 if (!bytes || bytes % 36 || bytes > 20 * 1024 * 1024)
                     throw std::runtime_error("Invalid action clip");
@@ -338,21 +359,13 @@ static int simulate(int argc, char **argv) {
                 auto loaded = readWorldPack(world, pack);
                 if (!loaded.succeeded())
                     throw std::runtime_error(loaded.message);
-                auto initialPlan = initial;
-                initialPlan[7] = initialPlan[8] = .0195f;
-                clip = towelmotion::foldClip(pack.family.worldTemplate.engineModel, left, right, initialPlan, .08,
-                                             .304, .518, .0193);
+                clip=towelmotion::defaultFoldClip(pack.family.worldTemplate.engineModel);
             }
-            auto hashes = identities.get();
             Capture capture(argv[5], mesh, "panda-" + scene, dt, material,
                             mode, friction, iters,
                             substeps, cloth.repairSweeps, hashes[0], hashes[1],
                             cloth.newtonEnabled, cloth.learnedIterations, hashes[2]);
-            Buffer initialX=gpu.allocate(cloth.positions.length,mesh.rest.data());
-            Buffer initialReceipt=gpu.allocate(cloth.receipt.length),initialReactions=gpu.allocate(cloth.reactions.length);
-            auto ready = scenePreparation.get();
-            if (!ready.succeeded()) throw std::runtime_error(ready.message);
-            auto firstGraph = prepareFirstTaskControl(h, 1);
+            auto firstGraph = graphPreparation.get();
             if (!firstGraph.succeeded()) throw std::runtime_error(firstGraph.message);
             [prepared waitUntilCompleted];
             if (prepared.status != MTLCommandBufferStatusCompleted)

@@ -13,7 +13,10 @@ option(NUMI_MAC_EXPERIMENTAL_CLOTH "Include the experimental cloth workbench in 
 set(numi_panda_outputs "${numi_panda_project}/project.json")
 set(numi_panda_workcell_args)
 if(NUMI_MAC_EXPERIMENTAL_CLOTH)
-    list(APPEND numi_panda_outputs "${numi_panda_project}/towel.worldpack")
+    list(APPEND numi_panda_outputs "${numi_panda_project}/towel.worldpack"
+        "${numi_panda_project}/towel-fold.actions.f32" "${numi_panda_project}/towel-fold.sha256")
+    set(numi_cloth_input_manifest COMMAND "${CMAKE_COMMAND}" "-DPROJECT_DIR=${numi_panda_project}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/NumiTowelInputs.cmake")
     list(APPEND numi_panda_workcell_args --towel-workcell)
 endif()
 set(numi_panda_source_args)
@@ -27,7 +30,8 @@ add_custom_command(
     COMMAND $<TARGET_FILE:metalrobo_numi_window_catalog_compile>
             ${numi_panda_workcell_args} --mjcf "${numi_panda_cache}/scene.xml" --output "${numi_panda_project}"
             --project-id "starter-panda-tabletop-${NUMI_MAC_BUILD_NUMBER}" --metallib "${METALROBO_METALLIB}"
-    DEPENDS metalrobo_numi_window_catalog_compile "${METALROBO_METALLIB}"
+    ${numi_cloth_input_manifest}
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/NumiTowelInputs.cmake" metalrobo_numi_window_catalog_compile "${METALROBO_METALLIB}"
             "${numi_mac_examples}/fetch_panda.py" "${numi_mac_examples}/panda.sha256"
     VERBATIM
 )

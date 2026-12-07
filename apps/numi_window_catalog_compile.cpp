@@ -1,4 +1,5 @@
 #include "metalrobo/FrankaWorld.hpp"
+#include "NumiTowelTrajectory.hpp"
 #include "metalrobo/G1.hpp"
 #include "metalrobo/LocomotionWorld.hpp"
 #include "metalrobo/LearningPacks.hpp"
@@ -1894,6 +1895,11 @@ void writePandaTabletop(const Arguments& options) {
         metalrobo::MRWorldPack stagedPack;
         requirePandaPack(metalrobo::compileWorldPack(stagedFamily, stagedPack));
         requirePandaPack(metalrobo::writeWorldPack(stagedPack, output/"towel.worldpack"));
+        const auto controls=towelmotion::defaultFoldClip(stagedPack.family.worldTemplate.engineModel);
+        std::ofstream clip(output/"towel-fold.actions.f32",std::ios::binary);
+        clip.write(reinterpret_cast<const char*>(controls.data()),controls.size()*sizeof(float));
+        clip.close();
+        if(!clip) throw std::runtime_error("Could not write the Panda fold controls");
     }
     metalrobo::TaskObservationProgram observations;
     metalrobo::TaskResetProgram reset;
