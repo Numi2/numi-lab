@@ -9,11 +9,11 @@ import time
 from pathlib import Path
 
 
-def run(app, ticks):
+def run(app, ticks, recording=os.devnull):
     root = app.resolve() / "Contents"
     resources = root / "Resources"
     arguments = [root / "Helpers/numi-panda-cloth", resources,
-                 resources / "Examples/Panda Tabletop.numiproject", "fold", str(ticks), os.devnull]
+                 resources / "Examples/Panda Tabletop.numiproject", "fold", str(ticks), recording]
     env = {k:v for k,v in os.environ.items() if not k.startswith("NUMI_TOWEL_")}
     start = time.monotonic_ns()
     proc = subprocess.run(arguments, capture_output=True, check=True, text=True, env=env)

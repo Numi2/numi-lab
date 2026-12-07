@@ -31,9 +31,9 @@ jobs:
           python3 tests/numi_solver_work_guard.py
           swiftc -O apps/NumiChildProcess.swift tests/numi_process_completion_test.swift -o "$RUNNER_TEMP/check-children"
           "$RUNNER_TEMP/check-children"
-      - name: Check synchronized fingertip acquisition and mounted loads
+      - name: Check fingertip acquisition, mounted loads and idle-run evidence
         working-directory: examples/panda_tabletop
-        run: python3 -m unittest -v test_towel_daq test_towel_force_report test_towel_mount
+        run: python3 -m unittest -v test_towel_daq test_towel_force_report test_towel_mount test_towel_idle
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
