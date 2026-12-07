@@ -151,6 +151,22 @@ final class ClothSession: ObservableObject {
                         let left=summary?["leftPeakVectorErrorN"] as? Double, right=summary?["rightPeakVectorErrorN"] as? Double
                         var text=String(format:"%@ · worst frame %.4f mm RMS · finger impulse error %.3f%%",status,worst*1000,impulse*100)
                         if let left,let right { text += String(format:" · peak vector error L %.5f N, R %.5f N",left,right) }
+                        if let angle=summary?["peakArmJointErrorRad"] as? Double,
+                           let travel=summary?["peakFingerTravelErrorM"] as? Double,
+                           let pad=summary?["peakPadCenterErrorM"] as? Double {
+                            text += String(format:" · arm %.3f° · finger travel %.3f mm · pad %.3f mm",
+                                           angle*180/Double.pi,travel*1000,pad*1000)
+                            if let radius=summary?["peakPadRadiusErrorM"] as? Double, radius > 0 {
+                                text += String(format:" · pad radius %.4f mm",radius*1000)
+                            }
+                            if summary?["trackingWithinLimits"] as? Bool == false,
+                               let index=summary?["worstTrackingFrame"] as? Int,
+                               let channel=summary?["worstTrackingChannel"] as? String,
+                               self.recording?.frames.indices.contains(index) == true {
+                                self.pause(); self.frame=index
+                                text += " · " + channel + ", frame " + String(index)
+                            }
+                        }
                         self.message=text
                     }else{self.message=last.isEmpty ? "Replay stopped before verification.":String(last.prefix(350))}
                 }

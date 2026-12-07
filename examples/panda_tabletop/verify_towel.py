@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from verify_towel_tracking import verify_tracking
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -58,6 +60,7 @@ def main():
     for name, recording in (("repeat", out / "fold.json"), ("exchange", args.peer)):
         if recording:
             report[name] = run(tool, resources, project, "--replay", recording.resolve(), out / (name + ".json"))
+    report["trackingChecks"] = verify_tracking(args.app, out / "fold.json")
     report["viewer"] = run(root / "MacOS/metalrobo_task_rollout", "--check-towel-view", out / "fold.json", out / "lift.png")
     if report["viewer"].get("measuredPlatenLoads") != 5 or report["viewer"]["worstPlatenRelativeError"] >= .10:
         raise RuntimeError("Measured terry compression check failed in the installed viewer")

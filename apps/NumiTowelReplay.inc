@@ -37,7 +37,10 @@ static int replayPanda(char **argv) {
                [d[@"rigAssetsSHA256"] isEqual:@(rigIdentity(root, project, adapter).c_str())];
     };
     const bool previousRuntime = !sameRuntime &&
-        (matchesRuntime(@"d108b670e8b6f72b871ce6d9c5309c3c3ac62db9f298f5ea7769c2e157cd7571",
+        (matchesRuntime(@"9192baa0dcad06393655ffbff6cd3f1c3633fd8dc99d28e8d22240858bee3e5f",
+                        @"acdd30dddf12f8e1bcf18a6225f5ab0716cf56d538db1c43b856b9385ad99859",
+                        "70ee124e86b55a82a30e992c5eac514771db0738fd8cbe80e9e673441bedf845") ||
+         matchesRuntime(@"d108b670e8b6f72b871ce6d9c5309c3c3ac62db9f298f5ea7769c2e157cd7571",
                         @"aa1c2435cfd3f042e5364255a3defc9d1e7bf25c0ae9342cef9f2ec71435cc53",
                         "10132205c37b398ba2cf396a924119330c5e13a982e51a131b717dfbf5373e38") ||
          matchesRuntime(@"e5fc31e89324ef08e012176799fbdc323f3812544f2bd5a78d8e8c41bc2a079f",
@@ -64,16 +67,16 @@ static int replayPanda(char **argv) {
     scalar(@"dt", .0001, .020001);
     if (std::abs([d[@"dt"] doubleValue] - .02 / sub) > 1.e-8)
         throw std::runtime_error("Unexpected recorded time step");
-    auto vectors = [](id obj, unsigned width, unsigned count) {
-        if (![obj isKindOfClass:NSArray.class] || [obj count] != count)
-            return false;
-        for (id row in obj) {
-            if (![row isKindOfClass:NSArray.class] || [row count] != width)
+    auto finiteRow = [](id row, unsigned width) {
+        if (![row isKindOfClass:NSArray.class] || [row count] != width) return false;
+        for (id number in row)
+            if (![number isKindOfClass:NSNumber.class] || !std::isfinite([number doubleValue]))
                 return false;
-            for (id v in row)
-                if (![v isKindOfClass:NSNumber.class] || !std::isfinite([v doubleValue]))
-                    return false;
-        }
+        return true;
+    };
+    auto vectors = [&](id rows, unsigned width, unsigned count) {
+        if (![rows isKindOfClass:NSArray.class] || [rows count] != count) return false;
+        for (id row in rows) if (!finiteRow(row, width)) return false;
         return true;
     };
     if (![frames[0] isKindOfClass:NSDictionary.class] || ![frames[0][@"positions"] isKindOfClass:NSArray.class])
@@ -97,13 +100,16 @@ static int replayPanda(char **argv) {
     } cleanup{tmp};
     auto actions = tmp / "actions.f32";
     std::ofstream stream(actions, std::ios::binary);
-    for (NSUInteger k = 1; k < frames.count; ++k) {
+    for (NSUInteger k = 0; k < frames.count; ++k) {
         if (![frames[k] isKindOfClass:NSDictionary.class])
             throw std::runtime_error("Invalid recording frame");
         NSDictionary *f = frames[k];
+        if (!finiteRow(f[@"q"], 9) || !vectors(f[@"pads"], 7, 2) || !vectors(f[@"padStart"], 4, 2))
+            throw std::runtime_error("Incomplete recorded Panda joints or fingertip poses");
+        if (!k) continue;
         NSArray *u = f[@"action"];
         if (![u isKindOfClass:NSArray.class] || u.count != 9 || [f[@"steps"] unsignedIntegerValue] != k ||
-            !vectors(f[@"positions"], 3, n) || !vectors(f[@"pads"], 7, 2) || [f[@"status"] unsignedIntValue] != 0)
+            !vectors(f[@"positions"], 3, n) || [f[@"status"] unsignedIntValue] != 0)
             throw std::runtime_error("Incomplete accepted substep");
         if ((k - 1) % sub) {
             if (![u isEqual:frames[k - 1][@"action"]])
@@ -151,7 +157,40 @@ static int replayPanda(char **argv) {
         throw std::runtime_error("Replay duration changed");
     double worst = 0, total = 0, aImpulse[2] = {}, bImpulse[2] = {}, dt = [d[@"dt"] doubleValue];
     std::array<double, 2> referencePeak{}, maximumForceError{};
+    // The seven arm coordinates are radians and the last two coordinates are metres.
+    constexpr double armLimitRad = .001, travelLimitM = .0005, padLimitM = .0005;
+    double armError = 0, travelError = 0, padError = 0, radiusError = 0, worstTrackingRatio = 0;
+    NSUInteger worstTrackingFrame = 0;
+    NSString *worstTrackingChannel = @"";
+    auto track = [&](double error, double limit, double &peak, NSUInteger frame, NSString *channel) {
+        peak = std::max(peak, error);
+        if (error / limit > worstTrackingRatio) {
+            worstTrackingRatio = error / limit;
+            worstTrackingFrame = frame;
+            worstTrackingChannel = channel;
+        }
+    };
+    NSArray *armNames = @[@"Joint 1", @"Joint 2", @"Joint 3", @"Joint 4", @"Joint 5", @"Joint 6", @"Joint 7"];
+    NSArray *fingerNames = @[@"Left finger travel", @"Right finger travel"];
+    NSArray *padNames = @[@"Left pad", @"Right pad"];
     for (NSUInteger k = 0; k < frames.count; ++k) {
+        NSArray *expectedQ = frames[k][@"q"], *actualQ = other[k][@"q"];
+        for (unsigned j = 0; j < 9; ++j) {
+            double error = std::abs([expectedQ[j] doubleValue] - [actualQ[j] doubleValue]);
+            if (j < 7) track(error, armLimitRad, armError, k, armNames[j]);
+            else track(error, travelLimitM, travelError, k, fingerNames[j - 7]);
+        }
+        for (NSString *key in @[@"pads", @"padStart"]) {
+            for (unsigned j = 0; j < 2; ++j) {
+                NSArray *u = frames[k][key][j], *v = other[k][key][j];
+                double displacement = std::hypot([u[0] doubleValue] - [v[0] doubleValue],
+                                                 [u[1] doubleValue] - [v[1] doubleValue],
+                                                 [u[2] doubleValue] - [v[2] doubleValue]);
+                track(displacement, padLimitM, padError, k, padNames[j]);
+                // The radius is an authored dimension, constant through the fold.
+                track(std::abs([u[3] doubleValue] - [v[3] doubleValue]), 1.e-7, radiusError, k, padNames[j]);
+            }
+        }
         NSArray *a = frames[k][@"positions"], *b = other[k][@"positions"];
         if (a.count != n || b.count != n)
             throw std::runtime_error("Replay mesh changed");
@@ -167,8 +206,6 @@ static int replayPanda(char **argv) {
         }
         worst = std::max(worst, std::sqrt(sq / n));
         total += sq;
-        if (!k)
-            continue;
         for (unsigned j = 0; j < 2; ++j) {
             NSArray *u = frames[k][@"pads"][j], *v = other[k][@"pads"][j];
             if (u.count != 7 || v.count != 7)
@@ -182,8 +219,10 @@ static int replayPanda(char **argv) {
                                                   [u[5] doubleValue] - [v[5] doubleValue],
                                                   [u[6] doubleValue] - [v[6] doubleValue]);
             maximumForceError[j] = std::max(maximumForceError[j], vectorError);
-            aImpulse[j] += dt * expected;
-            bImpulse[j] += dt * mag(v);
+            if (k) {
+                aImpulse[j] += dt * expected;
+                bImpulse[j] += dt * mag(v);
+            }
         }
     }
     if (previousRuntime && ![frames isEqualToArray:other])
@@ -198,11 +237,16 @@ static int replayPanda(char **argv) {
     // A numerical floor in newtons accommodates effectively unloaded pads.
     const bool vectorsMatch = maximumForceError[0] <= std::max(1.e-7, .02 * referencePeak[0]) &&
                               maximumForceError[1] <= std::max(1.e-7, .02 * referencePeak[1]);
-    const bool accepted = worst <= .0005 && force <= .02 && vectorsMatch;
+    const bool accepted = worst <= .0005 && force <= .02 && vectorsMatch && worstTrackingRatio <= 1;
     if (accepted) fs::rename(candidateRecording, output);
     std::cout << "{\"replay\":" << (accepted ? "true" : "false") << ",\"substeps\":" << frames.count - 1
               << ",\"positionRmsM\":" << std::sqrt(total / (n * frames.count)) << ",\"worstFrameRmsM\":" << worst
               << ",\"impulseRelativeDifference\":" << force
+              << ",\"peakArmJointErrorRad\":" << armError << ",\"peakFingerTravelErrorM\":" << travelError
+              << ",\"peakPadCenterErrorM\":" << padError << ",\"peakPadRadiusErrorM\":" << radiusError
+              << ",\"trackingWithinLimits\":" << (worstTrackingRatio <= 1 ? "true" : "false")
+              << ",\"worstTrackingFrame\":" << worstTrackingFrame
+              << ",\"worstTrackingChannel\":\"" << [worstTrackingChannel UTF8String] << "\""
               << ",\"leftPeakVectorErrorN\":" << maximumForceError[0]
               << ",\"rightPeakVectorErrorN\":" << maximumForceError[1] << "}\n";
     return accepted ? 0 : 1;
