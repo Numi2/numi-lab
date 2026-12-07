@@ -3824,6 +3824,10 @@ private enum TaskRolloutMain {
         let bundleDefault = resources != nil && (rawArguments.count == 1 || bundleCheck)
         do {
             let args = Array(rawArguments.dropFirst())
+            if args.first=="--check-towel-live", args.count==2, let resources {
+                try MainActor.assumeIsolated { try checkLiveTowel(resources, URL(fileURLWithPath:args[1])) }
+                return
+            }
             if args.first=="--check-towel-forces",args.count==4 {
                 try MainActor.assumeIsolated { try checkTowelForces(URL(fileURLWithPath:args[1]),URL(fileURLWithPath:args[2]),URL(fileURLWithPath:args[3])) }
                 return

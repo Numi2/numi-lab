@@ -10,13 +10,16 @@ extension UTType {
 }
 
 struct ClothRecording: Decodable {
-    struct Frame: Decodable {
+    struct Frame: Decodable, Equatable {
         let steps: Int, status: Int, rms: Double, worstNode: Int, worstForceResidualN: Double
         let positions: [[Float]], q: [Float], action: [Float]
         let pads: [[Double]]
         let arm: [[Float]]?, armQuaternions: [[Float]]?
     }
     let format: String, scene: String, dt: Double, triangles: [[Int]], frames: [Frame]
+    func frameDescription(_ frame: Frame) -> String {
+        String(format:"Step %d, %.3f seconds",frame.steps,Double(frame.steps)*dt)
+    }
     func validated() throws -> Self {
         guard format == "numi.cloth.v1", dt.isFinite, dt > 0, !triangles.isEmpty,
               let n = frames.first?.positions.count, n > 0, n <= 16384, frames.count <= 10000,
@@ -34,6 +37,7 @@ struct ClothRecording: Decodable {
 
 @MainActor
 final class ClothSession: ObservableObject {
+    @Published private(set) var liveFrame: ClothRecording?
     @Published var recording: ClothRecording?
     @Published var frame=0
     @Published var running=false
@@ -51,6 +55,7 @@ final class ClothSession: ObservableObject {
     private var data: Data?
     let resources: URL
     private var process: Process?
+    private var previewTask: Task<Void, Never>?
     private var playback: Timer?
     private var operation = UUID()
     init(_ resources: URL){ self.resources=resources }
@@ -180,6 +185,7 @@ final class ClothSession: ObservableObject {
         openRecording(url)
     }
     func openRecording(_ url: URL, didOpen: (() -> Void)? = nil){
+        if running { stop() }
         let token=UUID();operation=token
         pause();running=true;message="Opening recording…"
         Task {
@@ -200,6 +206,33 @@ final class ClothSession: ObservableObject {
         if panel.runModal() == .OK,let url=panel.url{do{try data.write(to:url,options:.atomic);message="Saved "+url.lastPathComponent}
             catch{message=error.localizedDescription}}
     }
+    private func followRecording(_ url: URL, token: UUID) {
+        previewTask = Task.detached(priority: .utility) { [weak self] in
+            var reader = ClothPreviewReader()
+            var file: FileHandle?
+            defer { try? file?.close() }
+            while !Task.isCancelled {
+                if file == nil { file = try? FileHandle(forReadingFrom: url) }
+                do {
+                    if let bytes = try file?.read(upToCount: 512 * 1024), !bytes.isEmpty,
+                       let snapshot = try reader.consume(bytes) {
+                        guard !Task.isCancelled else { return }
+                        await self?.showPreview(snapshot, token: token)
+                    }
+                    try await Task.sleep(nanoseconds: 60_000_000)
+                } catch { return }
+            }
+        }
+    }
+    private func showPreview(_ snapshot: ClothRecording, token: UUID) {
+        guard operation == token, running, process != nil else { return }
+        liveFrame = snapshot
+    }
+    private func finishPreview() {
+        previewTask?.cancel()
+        previewTask = nil
+        liveFrame = nil
+    }
     func run(){
         guard !running else{return};pause();running=true;message="Simulating…"
         let token=UUID();operation=token
@@ -219,7 +252,7 @@ final class ClothSession: ObservableObject {
                 let contents=try? Data(contentsOf:output),detail=(try? String(contentsOf:log,encoding:.utf8)) ?? ""
                 try? file.close();try? FileManager.default.removeItem(at:work)
                 Task { @MainActor in guard let self,self.operation == token else{return};self.process=nil
-                    defer { if self.operation == token { self.running=false } }
+                    defer { if self.operation == token { self.finishPreview(); self.running=false } }
                     do {guard let contents else{throw CocoaError(.fileReadNoSuchFile)}
                         let loaded = try await Task.detached { try Loaded(contents) }.value
                         guard self.operation == token else { return }
@@ -232,10 +265,11 @@ final class ClothSession: ObservableObject {
                 }
             }
             process=p;try p.run()
+            followRecording(output, token:token)
         } catch {running=false;process=nil;message=error.localizedDescription;try? FileManager.default.removeItem(at:work)}
     }
     func stop(){
-        pause(); operation=UUID()
+        pause(); operation=UUID(); finishPreview()
         if let process,process.isRunning { process.terminate() }
         process=nil
         if running { running=false;message="Stopped." }
@@ -271,6 +305,7 @@ private struct TowelView: NSViewRepresentable {
             img.unlockFocus();return img
         }
         init(){
+            towel.name="cloth-mesh"
             material.isDoubleSided=true;material.diffuse.contents=Self.cotton();material.lightingModel = .lambert
             scene.background.contents=NSColor(srgbRed:0.13,green:0.16,blue:0.19,alpha:1)
             let light=SCNLight();light.type = .ambient;light.intensity=260;light.color=NSColor(white:0.85,alpha:1)
@@ -289,13 +324,21 @@ private struct TowelView: NSViewRepresentable {
     func makeNSView(context: Context)->SCNView {
         let v=SCNView();v.scene=context.coordinator.scene;v.backgroundColor=NSColor(calibratedWhite:0.12,alpha:1)
         v.autoenablesDefaultLighting=true;v.allowsCameraControl=true;v.pointOfView=context.coordinator.camera
+        v.setAccessibilityElement(true); v.setAccessibilityRole(.image)
+        v.setAccessibilityLabel("Cloth simulation")
         v.antialiasingMode = .multisampling2X;return v
     }
     func updateNSView(_ v:SCNView,context:Context){
         draw(v,model:context.coordinator)
     }
     func draw(_ v:SCNView,model m:Model){
-        guard let r=recording,r.frames.indices.contains(index) else{return}
+        guard let r=recording,r.frames.indices.contains(index) else {
+            v.setAccessibilityValue(nil)
+            m.towel.geometry=nil; m.marker.geometry=nil; m.robot.isHidden=true
+            m.pads.childNodes.forEach { $0.removeFromParentNode() }
+            m.arm.childNodes.forEach { $0.removeFromParentNode() }
+            return
+        }
         let f=r.frames[index],panda=r.scene.hasPrefix("panda")
         func point<T:BinaryFloatingPoint>(_ p:[T])->SCNVector3{SCNVector3(CGFloat(p[0]),CGFloat(p[2]),CGFloat(-p[1]))}
         if m.lastScene != r.scene || m.lastCount != r.frames.count {
@@ -397,6 +440,7 @@ private struct TowelView: NSViewRepresentable {
         }else{m.arm.childNodes.forEach{$0.removeFromParentNode()}}
         m.marker.geometry=highlight ? sphere(point(f.positions[f.worstNode]),0.006,.systemPink).geometry:nil
         m.marker.position=point(f.positions[f.worstNode])
+        v.setAccessibilityValue(r.frameDescription(f))
     }
 }
 private struct TerryCompressionView: View {
@@ -480,20 +524,25 @@ private struct ClothPanel:View{
     var body:some View { VStack(alignment:.leading,spacing:12) {
         HStack { Picker("Scene",selection:$s.mode){ForEach(s.modes,id:\.self){Text($0)}};Spacer()
             Button("Fabric compression…"){showCompression=true}.disabled(s.running)
-            Button("Open recording…"){s.open()}.disabled(s.running);Button("Save…"){s.save()}.disabled(s.recording==nil) }
+            Button("Open recording…"){s.open()}.disabled(s.running);Button("Save…"){s.save()}.disabled(s.recording==nil || s.running) }
         HStack { Text("Towel stiffness");Slider(value:$s.stiffness,in:0.25...3,step:0.05);Text(String(format:"%.2f×",s.stiffness)).monospacedDigit()
             if s.mode != "Pinned towel" && s.mode != "Two-layer drape"{ Text("Finger friction");Slider(value:$s.friction,in:0...1.2,step:0.05);Text(String(format:"%.2f",s.friction)).monospacedDigit() }
             Button(s.running ? "Stop":"Run"){s.running ? s.stop():s.run()}.keyboardShortcut(.return) }
         ZStack {
-            TowelView(recording:s.recording,index:s.frame,highlight:s.highlight,resources:s.resources,
-                      focusedPad:s.focusFinger ? s.finger.rawValue : nil)
-            if s.recording == nil {
+            TowelView(recording:s.liveFrame ?? s.recording,index:s.liveFrame == nil ? s.frame : 0,
+                      highlight:s.liveFrame == nil && s.highlight,resources:s.resources,
+                      focusedPad:s.liveFrame == nil && s.focusFinger ? s.finger.rawValue : nil)
+            if let live=s.liveFrame, let frame=live.frames.first {
+                VStack { Spacer(); HStack { Text(String(format:"Live · %.3f s",Double(frame.steps)*live.dt))
+                    .monospacedDigit().padding(6).background(.regularMaterial,in:RoundedRectangle(cornerRadius:6));Spacer() } }
+                    .padding(8).allowsHitTesting(false)
+            } else if s.recording == nil {
                 if s.running { ProgressView("Preparing recording…").padding().background(.regularMaterial,in:RoundedRectangle(cornerRadius:8)) }
                 else { Text("Run a scene or open a recording to inspect the towel.")
                         .padding().background(.regularMaterial,in:RoundedRectangle(cornerRadius:8)) }
             }
         }.frame(minWidth:560,minHeight:260)
-        if let r=s.recording {
+        if s.liveFrame == nil, let r=s.recording {
             HStack { Button(s.playing ? "Pause":"Play"){s.play()}.disabled(r.frames.count<2);Button("Step"){s.pause();s.step()}
                 Slider(value:Binding(get:{Double(s.frame)},set:{s.pause();s.frame=Int($0)}),in:0...Double(max(1,r.frames.count-1)),step:1).disabled(r.frames.count<2)
                 Text(String(format:"%.3f s",Double(r.frames[s.frame].steps)*r.dt)).monospacedDigit() }

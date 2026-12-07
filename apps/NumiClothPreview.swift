@@ -1,0 +1,136 @@
+import AppKit
+import SceneKit
+
+// The native recorder appends frame objects to one JSON array. Decode only the
+// newest complete frame in each read. The final document always uses the normal importer.
+struct ClothPreviewReader {
+    private let arrayMarker = Data(#""frames":["#.utf8)
+    private var header: ClothRecording?
+    private var pending = Data()
+    private var cursor = 0
+    private var frameStart = 0
+    private var depth = 0
+    private var quoted = false
+    private var escaped = false
+
+    mutating func consume(_ input: Data) throws -> ClothRecording? {
+        pending.append(input)
+        guard pending.count <= 4 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+        if header == nil {
+            guard let marker = pending.range(of: arrayMarker) else { return nil }
+            var bytes = pending.subdata(in: 0..<marker.upperBound)
+            bytes.append(contentsOf: "]}".utf8)
+            header = try JSONDecoder().decode(ClothRecording.self, from: bytes)
+            pending = pending.subdata(in: marker.upperBound..<pending.count)
+        }
+
+        var newest: Range<Int>?
+        pending.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            while cursor < bytes.count {
+                let byte = bytes[cursor]
+                if quoted {
+                    if escaped { escaped = false }
+                    else if byte == 92 { escaped = true }
+                    else if byte == 34 { quoted = false }
+                } else if byte == 34 {
+                    quoted = true
+                } else if byte == 123 {
+                    if depth == 0 { frameStart = cursor }
+                    depth += 1
+                } else if byte == 125 && depth > 0 {
+                    depth -= 1
+                    if depth == 0 { newest = frameStart..<(cursor + 1) }
+                }
+                cursor += 1
+            }
+        }
+        guard let newest, let header else { return nil }
+        let frame = try JSONDecoder().decode(ClothRecording.Frame.self, from: pending.subdata(in: newest))
+        let consumed = newest.upperBound
+        pending = pending.subdata(in: consumed..<pending.count)
+        cursor -= consumed
+        frameStart = depth > 0 ? frameStart - consumed : 0
+        guard frame.status == 0 else { return nil }
+        return try ClothRecording(format: header.format, scene: header.scene, dt: header.dt,
+                                  triangles: header.triangles, frames: [frame]).validated()
+    }
+}
+
+@MainActor
+func checkLiveTowel(_ resources: URL, _ reference: URL) throws {
+    let expected = try ClothSession.Loaded(Data(contentsOf: reference))
+    let window = NumiClothWindow(resources: resources)
+    let session = window.session
+    window.present()
+    defer { session.stop(); window.window.close() }
+    func require(_ value: Bool, _ why: String) throws {
+        if !value { throw NSError(domain: "NumiLiveTowel", code: 1, userInfo: [NSLocalizedDescriptionKey:why]) }
+    }
+    try require(expected.recording.scene == "panda-fold" && expected.recording.frames.count == 1401,
+                "Choose the complete reference Panda fold.")
+    func sceneView(_ node: NSView) -> SCNView? {
+        if let scene = node as? SCNView { return scene }
+        return node.subviews.lazy.compactMap(sceneView).first
+    }
+    func matchesDisplay(_ snapshot: ClothRecording, _ frame: ClothRecording.Frame) -> Bool {
+        guard let root = window.window.contentView, let view = sceneView(root),
+              view.accessibilityValue() as? String == snapshot.frameDescription(frame),
+              let mesh = view.scene?.rootNode.childNode(withName:"cloth-mesh",recursively:true)?.geometry,
+              let vertices = mesh.sources(for:.vertex).first, vertices.vectorCount == frame.positions.count,
+              vertices.usesFloatComponents, [4,8].contains(vertices.bytesPerComponent) else { return false }
+        return vertices.data.withUnsafeBytes { bytes in
+            for (i,p) in frame.positions.enumerated() {
+                let axes = [p[0],p[2],-p[1]]
+                for j in 0..<3 {
+                    let offset = vertices.dataOffset + i*vertices.dataStride + j*vertices.bytesPerComponent
+                    guard offset >= 0 && offset+vertices.bytesPerComponent <= bytes.count else { return false }
+                    let v = vertices.bytesPerComponent == 4 ? bytes.loadUnaligned(fromByteOffset:offset,as:Float.self) :
+                        Float(bytes.loadUnaligned(fromByteOffset:offset,as:Double.self))
+                    if v != axes[j] { return false }
+                }
+            }
+            return true
+        }
+    }
+    var runs = [[String:Any]]()
+    for cancel in [true, false] {
+        if cancel { session.install(expected) }
+        var steps = [Int]()
+        var first: Double?
+        var firstDisplay: Double?
+        var displayed = Set<Int>()
+        let start = ProcessInfo.processInfo.systemUptime
+        session.run()
+        while session.running && ProcessInfo.processInfo.systemUptime - start < 90 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            guard let snapshot = session.liveFrame, let frame = snapshot.frames.first else { continue }
+            if !displayed.contains(frame.steps), matchesDisplay(snapshot,frame) {
+                displayed.insert(frame.steps)
+                if firstDisplay == nil { firstDisplay = (ProcessInfo.processInfo.systemUptime - start) * 1000 }
+            }
+            if cancel && first != nil && firstDisplay != nil { session.stop(); continue }
+            guard steps.last != frame.steps else { continue }
+            try require(expected.recording.frames.indices.contains(frame.steps) &&
+                        frame == expected.recording.frames[frame.steps] &&
+                        snapshot.triangles == expected.recording.triangles,
+                        "A live frame differs from the corresponding reference state.")
+            try require(steps.last.map { frame.steps > $0 } ?? true, "Live frames moved backwards.")
+            if first == nil { first = (ProcessInfo.processInfo.systemUptime - start) * 1000 }
+            steps.append(frame.steps)
+            if cancel && firstDisplay != nil { session.stop() }
+        }
+        let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
+        try require(!session.running && session.liveFrame == nil && first != nil && firstDisplay != nil, "Live preview or completion missing. " + session.message)
+        try require(session.recording?.frames == expected.recording.frames, "Completed or preserved recording differs from the reference.")
+        if !cancel {
+            try require(steps.count >= 3 && displayed.count >= 3 && session.message.contains("1400 accepted substeps") &&
+                        session.history?.recordingHash == expected.history.recordingHash,
+                        "The full fold did not finish with its original recording identity. " + session.message)
+        }
+        runs.append(["cancelled":cancel,"firstPreviewMs":first!, "firstSceneUpdateMs":firstDisplay!, "elapsedMs":elapsed,
+                     "previewSteps":steps, "verifiedSceneSteps":displayed.sorted()])
+    }
+    let result: [String:Any] = ["runs":runs,"frames":expected.recording.frames.count,
+                               "recordingSHA256":expected.history.recordingHash]
+    print(String(decoding:try JSONSerialization.data(withJSONObject:result,options:[.sortedKeys]),as:UTF8.self))
+}

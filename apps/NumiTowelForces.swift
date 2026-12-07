@@ -133,6 +133,15 @@ struct TowelTrialComparison {
     let limits: TowelTrialMetrics
     let fingers: [Finger]
 
+    var bilateralStatus: String {
+        let outside = TowelFinger.allCases.filter { finger in
+            zip(fingers[finger.rawValue].scores.values, limits.values).contains { $0.0 > $0.1 }
+        }
+        if outside.isEmpty { return "Both fingertips within limits" }
+        if outside.count == 1 { return outside[0].name + " fingertip outside limits" }
+        return "Both fingertips outside limits"
+    }
+
     init(data: Data, recording: ClothRecording, history: TowelForceHistory) throws {
         func reportError(_ text: String) -> NSError { NSError(domain: "NumiTowelTrial", code: 1,
                                                         userInfo: [NSLocalizedDescriptionKey: text]) }
@@ -225,17 +234,21 @@ struct TowelFingerInspector: View {
             if let report = session.comparison, let trial {
                 HStack {
                     Text(report.source + " · " + report.name).lineLimit(1).truncationMode(.middle)
-                    let outside=zip(trial.scores.values,report.limits.values).filter { $0.0 > $0.1 }.count
-                    Button(outside==0 ? "Within limits" : "\(outside) of 4 outside limits") { limitsVisible=true }
+                    Button(report.bilateralStatus) { limitsVisible=true }
                         .popover(isPresented:$limitsVisible) {
                             Grid(alignment:.leading,horizontalSpacing:18,verticalSpacing:7) {
-                                GridRow { Text(session.finger.name+" fingertip");Text("Error");Text("Limit") }.bold()
+                                GridRow { Text("Error");Text("Left");Text("Right");Text("Limit") }.bold()
                                 ForEach(0..<4) { i in
                                     let factor=i==0 ? 1000.0:1.0
                                     let unit=["mm","N","N","N·s"][i]
                                     GridRow {
                                         Text(["Pad position","Force vector RMS","Peak force","Net impulse"][i])
-                                        Text(String(format:"%.4g %@",trial.scores.values[i]*factor,unit))
+                                        ForEach(TowelFinger.allCases) { finger in
+                                            let value=report.fingers[finger.rawValue].scores.values[i]
+                                            let exceeds=value > report.limits.values[i]
+                                            Text(String(format:"%.4g %@",value*factor,unit) + (exceeds ? " ↑" : ""))
+                                                .accessibilityLabel(finger.name + String(format:" %.4g %@",value*factor,unit) + (exceeds ? ", outside limit" : ", within limit"))
+                                        }
                                         Text(String(format:"%.4g %@",report.limits.values[i]*factor,unit))
                                     }
                                 }
@@ -347,7 +360,7 @@ struct TowelFingerInspector: View {
     try csv.write(to:image.deletingPathExtension().appendingPathExtension("csv"), atomically:true, encoding:.utf8)
     session.install(loaded)
     guard session.comparison == nil && !session.focusFinger && session.frame==0 else { throw CocoaError(.fileReadCorruptFile) }
-    let output:[String:Any]=["trial":report.name,"source":report.source,"frames":loaded.recording.frames.count,
+    let output:[String:Any]=["trial":report.name,"source":report.source,"bilateralStatus":report.bilateralStatus,"frames":loaded.recording.frames.count,
                               "fingers":rows,"clearedOnNewRecording":true]
     print(String(decoding:try JSONSerialization.data(withJSONObject:output),as:UTF8.self))
 }
