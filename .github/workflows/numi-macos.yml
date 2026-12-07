@@ -37,6 +37,8 @@ jobs:
         run: |
           xcrun swiftc -O apps/NumiClothRecording.swift tests/numi_cloth_recording_reader.swift -o "$RUNNER_TEMP/check-cloth-reader"
           "$RUNNER_TEMP/check-cloth-reader"
+          xcrun swiftc -O apps/NumiClothRecording.swift apps/NumiTowelStepComparison.swift tests/numi_towel_step_comparison.swift -o "$RUNNER_TEMP/check-step-comparison"
+          "$RUNNER_TEMP/check-step-comparison"
       - name: Check fingertip acquisition, mounted loads and idle-run evidence
         working-directory: examples/panda_tabletop
         run: python3 -m unittest -v test_towel_daq test_towel_force_report test_towel_mount test_towel_idle

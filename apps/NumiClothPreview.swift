@@ -21,6 +21,7 @@ struct ClothPreviewReader {
             var bytes = pending.subdata(in: 0..<marker.upperBound)
             bytes.append(contentsOf: "]}".utf8)
             header = try JSONDecoder().decode(ClothRecording.self, from: bytes)
+            header?.parameters = try? JSONDecoder().decode(ClothRecording.Parameters.self, from: bytes)
             pending = pending.subdata(in: marker.upperBound..<pending.count)
         }
 
@@ -52,7 +53,7 @@ struct ClothPreviewReader {
         frameStart = depth > 0 ? frameStart - consumed : 0
         guard frame.status == 0 else { return nil }
         return try ClothRecording(format: header.format, scene: header.scene, dt: header.dt,
-                                  triangles: header.triangles, frames: [frame]).validated()
+                                  triangles: header.triangles, frames: [frame], parameters: header.parameters).validated()
     }
 }
 
@@ -205,7 +206,8 @@ func checkSavedTowel(_ resources: URL, _ reference: URL) throws {
     session.run()
     try waitForSession()
     try require(session.message.contains("accepted substeps") && session.recording?.frames == expected.recording.frames &&
-                session.recording?.parameters == expected.recording.parameters, "Rerun changed the physics. " + session.message)
+                session.recording?.parameters?.samePhysics(as: recipe.parameters) == true &&
+                session.recording?.parameters?.controlSubsteps == recipe.parameters.controlSubsteps, "Rerun changed the physics. " + session.message)
     let exactHash = session.history?.recordingHash == expected.history.recordingHash
     session.stiffness = recipe.stiffness < 2 ? 2.25 : 0.75
     session.friction = recipe.parameters.friction < 0.5 ? 0.85 : 0.15
@@ -226,4 +228,51 @@ func checkSavedTowel(_ resources: URL, _ reference: URL) throws {
         "editedStiffness":edited.stiffness,"editedFriction":edited.parameters.friction,
         "retainedCommandBytes":recipe.commands?.count ?? 0]
     print(String(decoding:try JSONSerialization.data(withJSONObject:result,options:[.sortedKeys]),as:UTF8.self))
+}
+
+@MainActor
+func checkTowelRefinement(_ resources: URL, _ original: URL, _ expected: URL) throws {
+    let window = NumiClothWindow(resources: resources)
+    let session = window.session
+    window.present()
+    defer { session.stop(); window.window.close() }
+    func require(_ condition: Bool, _ message: String) throws {
+        if !condition { throw NSError(domain:"NumiTowelRefinement", code:1, userInfo:[NSLocalizedDescriptionKey:message]) }
+    }
+    func wait() throws {
+        let deadline = Date().addingTimeInterval(240)
+        while session.running && Date() < deadline { RunLoop.current.run(until:Date().addingTimeInterval(0.01)) }
+        try require(!session.running, "The desktop refinement did not finish.")
+    }
+    session.openRecording(original) {}
+    try wait()
+    let coarse = try TowelStepComparison.read(original)
+    try require(session.substeps == coarse.parameters?.controlSubsteps &&
+                session.frictionLaw == (coarse.parameters?.frictionLaw ?? .fixedDistance), "Lost the recorded friction or step setting.")
+    session.refineSteps()
+    try wait()
+    let fine = try TowelStepComparison.read(expected)
+    guard let comparison = session.stepComparison else {
+        throw NSError(domain:"NumiTowelRefinement", code:1, userInfo:[NSLocalizedDescriptionKey:session.message])
+    }
+    try require(session.recording?.frames == fine.frames && session.recording?.parameters == fine.parameters,
+                "Desktop refinement differs from the independent finer recording.")
+    for (peak, side) in [(comparison.leftForceN, TowelFinger.left), (comparison.rightForceN, .right)] {
+        session.inspectDifference(peak, finger:side)
+        try require(session.frame == peak.control * comparison.firstSubsteps && session.finger == side && session.focusFinger,
+                    "Selecting a force difference lost its control or fingertip.")
+    }
+    session.inspectDifference(comparison.clothRmsMm)
+    try require(!session.focusFinger && session.frame == comparison.clothRmsMm.control * comparison.firstSubsteps,
+                "Selecting the cloth difference lost its control.")
+    session.compareSteps(with: original)
+    try wait()
+    if coarse.parameters?.runtimeIdentity == fine.parameters?.runtimeIdentity {
+        try require(session.stepComparison?.clothRmsMm.value == comparison.clothRmsMm.value,
+                    "Reopening the coarse recording changed the comparison.")
+    } else {
+        try require(session.stepComparison == nil && session.message.contains("runtimes"),
+                    "Direct comparison accepted two different runtimes without replay.")
+    }
+    print(String(decoding:try JSONEncoder().encode(comparison), as:UTF8.self))
 }

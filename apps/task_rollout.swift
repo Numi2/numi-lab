@@ -3848,6 +3848,19 @@ private enum TaskRolloutMain {
                 try MainActor.assumeIsolated { try checkLiveTowel(resources, URL(fileURLWithPath:args[1])) }
                 return
             }
+            if args.first == "--check-towel-refinement", args.count == 3, let resources {
+                try MainActor.assumeIsolated {
+                    try checkTowelRefinement(resources, URL(fileURLWithPath: args[1]), URL(fileURLWithPath: args[2]))
+                }
+                return
+            }
+            if args.first == "--compare-towel-steps", args.count == 3 {
+                let first = try TowelStepComparison.read(URL(fileURLWithPath: args[1]))
+                let second = try TowelStepComparison.read(URL(fileURLWithPath: args[2]))
+                let result = try TowelStepComparison.compare(first, second)
+                print(String(decoding: try JSONEncoder().encode(result), as: UTF8.self))
+                return
+            }
             if args.first == "--export-towel-measurement", args.count == 3, let resources {
                 let url = URL(fileURLWithPath: args[1])
                 guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 256*1024*1024

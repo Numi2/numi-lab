@@ -268,12 +268,18 @@ static int simulate(int argc, char **argv) {
                 x.z = .0015f - x.w * 9.81f / 180.f + std::max(0.f, .08f - s);
             }
             const float dt = .02f / float(substeps);
+            FrictionLaw law = FrictionLaw::fixedDistance;
+            if (const char *value = std::getenv("NUMI_TOWEL_FRICTION_LAW")) {
+                const std::string choice(value);
+                if (choice == "fixed-speed") law = FrictionLaw::fixedSpeed;
+                else if (choice != "fixed-distance") throw std::runtime_error("Unknown towel friction law");
+            }
             const char *modeEnv = std::getenv("NUMI_TOWEL_MODE");
             std::string mode = argc > 11 ? argv[11] : (modeEnv ? modeEnv : "tangent");
             if (mode != "neural" && mode != "lbfgs" && mode != "vbd" && mode != "tangent")
                 throw std::runtime_error("Unknown cloth optimizer");
             ClothSolver cloth(gpu, mesh, (root / "NeuralCloth/nedo-fp32.bin").string(), iters, dt, 96,
-                              mode == "tangent" ? ProposalMode::fixedTangent : ProposalMode::configurable);
+                              mode == "tangent" ? ProposalMode::fixedTangent : ProposalMode::configurable, law);
             cloth.usePooledPairBudget();
             if (const char *v = std::getenv("NUMI_TOWEL_NEWTON"))
                 cloth.newtonEnabled = std::string(v) != "0";
@@ -353,7 +359,7 @@ static int simulate(int argc, char **argv) {
             Capture capture(argv[5], mesh, "panda-" + scene, dt, material,
                             mode, friction, iters,
                             substeps, cloth.repairSweeps, hashes[0], hashes[1],
-                            cloth.newtonEnabled, cloth.learnedIterations, hashes[2]);
+                            cloth.newtonEnabled, cloth.learnedIterations, hashes[2], law);
             auto firstGraph = graphPreparation.get();
             if (!firstGraph.succeeded()) throw std::runtime_error(firstGraph.message);
             // Submit fixed scene preparation next to its first consumer, after the CPU has

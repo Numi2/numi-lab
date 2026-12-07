@@ -27,22 +27,31 @@ final class ClothSession: ObservableObject {
         didSet {
             if mode != oldValue, recipe != nil {
                 recipe = nil
+                substeps = 4; frictionLaw = .fixedDistance
                 pandaMeshSide = 11
                 stiffness = 1
                 friction = 0.7
             }
         }
     }
+    private var completedRecipe: ClothRunRecipe?
     @Published private(set) var recipe: ClothRunRecipe?
     static let inspectionMode = "Saved recording"
     func usePreset() {
         recipe = nil
+        substeps = 4; frictionLaw = .fixedDistance
         pandaMeshSide = 11
         stiffness = 1
         friction = 0.7
         if mode == Self.inspectionMode { mode = "Panda fold trial" }
         message = "Ready to run the " + mode + " preset."
     }
+    @Published var substeps = 4
+    @Published var frictionLaw = TowelFrictionLaw.fixedDistance
+    @Published private(set) var stepComparison: TowelStepComparison?
+    private var stepWork: Task<TowelStepComparison, Error>?
+    var stepChoices: [Int] { Array(Set([1, 2, 4, 8, 12, 16, 24, 32, substeps])).sorted() }
+
     @Published var pandaMeshSide=11
     static let pandaMeshSides = [11, 21, 31, 48]
     var meshMenuSizes: [Int] {
@@ -87,15 +96,51 @@ final class ClothSession: ObservableObject {
         let recording: ClothRecording
         let history: TowelForceHistory
         let data: Data
+        let recipe: ClothRunRecipe?
         init(_ bytes: Data) throws {
             recording = try ClothRecording.read(bytes)
             history = TowelForceHistory(recording, bytes: bytes)
+            recipe = ClothRunRecipe(recording)
             data = bytes
+        }
+        static func refined(_ bytes: Data, baseline: ClothRecording?, source: Data?, resources: URL,
+                            work: URL, status: Int32) throws -> (Loaded, TowelStepComparison?) {
+            let loaded = try Loaded(bytes)
+            guard let baseline else { return (loaded, nil) }
+            guard status == 0 else {
+                let count = loaded.recording.frames.last?.steps ?? 0
+                throw NSError(domain: "NumiTowelComparison", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "Refinement stopped after \(count) accepted steps. The previous recording is still open."
+                ])
+            }
+            var reference = baseline
+            if baseline.parameters?.runtimeIdentity != loaded.recording.parameters?.runtimeIdentity {
+                // A cross-build comparison needs a fresh baseline verified against every saved state.
+                guard let source else { throw CocoaError(.fileReadUnknown) }
+                let input = work.appendingPathComponent("prior.numicloth")
+                let output = work.appendingPathComponent("verified.numicloth")
+                try source.write(to: input)
+                let replay = Process()
+                replay.executableURL = resources.deletingLastPathComponent().appendingPathComponent("Helpers/numi-panda-cloth")
+                replay.arguments = [resources.path, resources.appendingPathComponent("Examples/Panda Tabletop.numiproject").path,
+                                    "--replay", input.path, output.path]
+                replay.standardOutput = FileHandle.nullDevice
+                try NumiChildProcess.run(replay)
+                guard replay.terminationStatus == 0 else {
+                    throw NSError(domain: "NumiTowelComparison", code: 2, userInfo: [
+                        NSLocalizedDescriptionKey: "This build could not reproduce the saved baseline. Its recording is still open."
+                    ])
+                }
+                reference = try TowelStepComparison.read(output)
+                guard reference.frames == baseline.frames else { throw CocoaError(.fileReadCorruptFile) }
+            }
+            return (loaded, try TowelStepComparison.compare(loaded.recording, reference))
         }
     }
     func install(_ loaded: Loaded) {
         pause()
         frame = 0; highlight = false; focusFinger = false; comparison = nil; finger = .left
+        stepComparison = nil; completedRecipe = loaded.recipe
         history = loaded.history; data = loaded.data; recording = loaded.recording; rawTrialFolder = nil
     }
     func importComparison(_ bytes: Data) throws {
@@ -218,6 +263,39 @@ final class ClothSession: ObservableObject {
             }
         }
     }
+    func selectStepComparison() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.numiCloth, .json]
+        panel.prompt = "Compare"
+        panel.message = "Choose the same Panda motion saved with a different number of physics steps."
+        if panel.runModal() == .OK, let url = panel.url { compareSteps(with: url) }
+    }
+
+    func compareSteps(with url: URL) {
+        guard !running, let recording else { return }
+        pause(); running = true; stepComparison = nil
+        message = "Comparing positions and both fingertip forces…"
+        let token = UUID(); operation = token
+        let work = Task.detached { try TowelStepComparison.compare(recording, TowelStepComparison.read(url)) }
+        stepWork = work
+        Task {
+            defer { if operation == token { running = false; stepWork = nil } }
+            do {
+                let result = try await work.value
+                guard operation == token else { return }
+                stepComparison = result
+                message = "Compared all " + String(result.controls) + " control intervals."
+            } catch { if operation == token { message = error.localizedDescription } }
+        }
+    }
+
+    func inspectDifference(_ peak: TowelStepComparison.Maximum, finger side: TowelFinger? = nil) {
+        guard let result = stepComparison else { return }
+        pause(); highlight = false; focusFinger = side != nil
+        if let side { finger = side }
+        frame = peak.control * result.firstSubsteps
+    }
+
     func inspectWorst(){
         guard let frames=recording?.frames,let worst=frames.indices.max(by:{frames[$0].worstForceResidualN<frames[$1].worstForceResidualN}) else{return}
         pause();frame=worst;highlight=true;focusFinger=false
@@ -296,12 +374,8 @@ final class ClothSession: ObservableObject {
                 guard operation == token else { return }
                 documentDirectory = url.deletingLastPathComponent()
                 install(decoded)
-                if let saved = ClothRunRecipe(decoded.recording) {
-                    mode = saved.name
-                    recipe = saved
-                    pandaMeshSide = saved.commands == nil ? 11 : saved.side
-                    stiffness = saved.stiffness
-                    friction = saved.parameters.friction
+                if let saved = decoded.recipe {
+                    restore(saved)
                     message = "Opened " + url.lastPathComponent + " · restored the recorded run settings."
                 } else {
                     mode = Self.inspectionMode
@@ -360,13 +434,44 @@ final class ClothSession: ObservableObject {
         previewTask = nil
         liveFrame = nil
     }
-    func run(){
+    private func restore(_ saved: ClothRunRecipe) {
+        mode = saved.name
+        recipe = saved
+        pandaMeshSide = saved.commands == nil ? 11 : saved.side
+        substeps = saved.parameters.controlSubsteps
+        frictionLaw = saved.parameters.frictionLaw ?? .fixedDistance
+        stiffness = saved.stiffness
+        friction = saved.parameters.friction
+    }
+
+    var finerStepCount: Int? {
+        guard let saved = completedRecipe, saved.commands != nil else { return nil }
+        let current = saved.parameters.controlSubsteps
+        guard current > 0, current < 32 else { return nil }
+        return min(2 * current, 32)
+    }
+
+    func refineSteps() {
+        guard !running, let baseline = recording, let steps = finerStepCount,
+              let saved = completedRecipe else { return }
+        if let data, Double(data.count) * Double(steps) / Double(saved.parameters.controlSubsteps) > 256 * 1024 * 1024 {
+            message = "The finer recording is estimated to exceed 256 MB. Choose a smaller mesh or a smaller step-count increase."
+            return
+        }
+        restore(saved)
+        substeps = steps
+        run(comparingWith: baseline)
+    }
+
+    func run(comparingWith baseline: ClothRecording? = nil){
         guard !running, mode != Self.inspectionMode else{return};pause();running=true;message="Simulating…"
         let token=UUID();operation=token
         let work: URL
         do { work = try makeWorkingDirectory() }
         catch { running = false; message = error.localizedDescription; return }
         let panda=mode.hasPrefix("Panda"),name=mode
+        let source = baseline == nil ? nil : data
+        let runResources = resources
         let output=work.appendingPathComponent("recording.json"),log=work.appendingPathComponent("run.log")
         let p=Process();let helpers=resources.deletingLastPathComponent().appendingPathComponent("Helpers")
         do {
@@ -381,22 +486,45 @@ final class ClothSession: ObservableObject {
                 else {p.arguments=[physics.appendingPathComponent("NumiNeuralCloth.metallib").path,physics.appendingPathComponent("nedo-fp32.bin").path,
                     mode=="Pinned towel" ? "drape":(mode=="Two-layer drape" ? "layers":"press"),"neural","11","150","12",output.path,String(stiffness),String(friction)]}
             }
+            if panda {
+                var environment = p.environment ?? ProcessInfo.processInfo.environment
+                environment["NUMI_TOWEL_SUBSTEPS"] = String(substeps)
+                environment["NUMI_TOWEL_FRICTION_LAW"] = frictionLaw.rawValue
+                p.environment = environment
+            }
             FileManager.default.createFile(atPath:log.path,contents:nil)
             let file=try FileHandle(forWritingTo:log);p.standardOutput=file;p.standardError=file
             p.terminationHandler={ [weak self] task in
                 let contents=try? Data(contentsOf:output),detail=(try? String(contentsOf:log,encoding:.utf8)) ?? ""
-                try? file.close();try? FileManager.default.removeItem(at:work)
-                Task { @MainActor in guard let self,self.operation == token else{return};self.process=nil
+                try? file.close()
+                Task { @MainActor in
+                    defer { try? FileManager.default.removeItem(at: work) }
+                    guard let self,self.operation == token else{return};self.process=nil
                     defer { if self.operation == token { self.finishPreview(); self.running=false } }
                     do {guard let contents else{throw CocoaError(.fileReadNoSuchFile)}
-                        let loaded = try await Task.detached { try Loaded(contents) }.value
+                        let status = task.terminationStatus
+                        let (loaded, result) = try await Task.detached {
+                            try Loaded.refined(contents, baseline: baseline, source: source, resources: runResources, work: work, status: status)
+                        }.value
                         guard self.operation == token else { return }
                         self.install(loaded)
                         let count=self.recording?.frames.last?.steps ?? 0
                         self.message=task.terminationStatus==0 ? "\(name) · \(count) accepted substeps" :
                             "Solver stopped after \(count) accepted substeps. The recording ends at the last accepted state."
-                        self.play()
-                    } catch {if self.operation == token { self.message=String(detail.prefix(350)).isEmpty ? error.localizedDescription:String(detail.prefix(350)) }}
+                        if let result {
+                            self.stepComparison = result
+                            self.message = "Compared all \(result.controls) control intervals."
+                        } else { self.play() }
+                    } catch {
+                        if self.operation == token {
+                            if baseline != nil {
+                                if let saved = self.recipe { self.restore(saved) }
+                                self.message = error.localizedDescription
+                            } else {
+                                self.message = detail.isEmpty ? error.localizedDescription : String(detail.prefix(350))
+                            }
+                        }
+                    }
                 }
             }
             guard FileManager.default.createFile(atPath: output.path, contents: nil) else {
@@ -409,6 +537,7 @@ final class ClothSession: ObservableObject {
     }
     func stop(){
         pause(); operation=UUID(); finishPreview()
+        stepWork?.cancel(); stepWork = nil
         if let process,process.isRunning { process.terminate() }
         process=nil
         if running { running=false;message="Stopped." }
@@ -672,6 +801,26 @@ private struct ClothPanel:View{
             Spacer()
             Button("Fabric compression…"){showCompression=true}.disabled(s.running)
             Button("Open recording…"){s.open()}.disabled(s.running);Button("Save…"){s.save()}.disabled(s.recording==nil || s.running) }
+        if s.mode.hasPrefix("Panda") {
+            HStack {
+                Picker("Steps per control", selection: $s.substeps) {
+                    ForEach(s.stepChoices, id: \.self) { Text(String($0)).tag($0) }
+                }.fixedSize()
+                Picker("Friction smoothing", selection: $s.frictionLaw) {
+                    ForEach(TowelFrictionLaw.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.fixedSize()
+                .help("Fixed slip speed keeps the friction transition at 0.02 m/s as the step size changes.")
+                Spacer()
+                if s.recording?.scene.hasPrefix("panda-") == true {
+                    Menu("Compare step sizes") {
+                        if let finer = s.finerStepCount {
+                            Button("Refine recording to \(finer) steps") { s.refineSteps() }
+                        }
+                        Button("Open another recording…") { s.selectStepComparison() }
+                    }
+                }
+            }.disabled(s.running)
+        }
         HStack {
             if s.mode.hasPrefix("Panda") {
                 Picker("Mesh", selection: $s.pandaMeshSide) {
@@ -705,6 +854,14 @@ private struct ClothPanel:View{
             HStack { Button(s.playing ? "Pause":"Play"){s.play()}.disabled(r.frames.count<2);Button("Step"){s.pause();s.step()}
                 Slider(value:Binding(get:{Double(s.frame)},set:{s.pause();s.frame=Int($0)}),in:0...Double(max(1,r.frames.count-1)),step:1).disabled(r.frames.count<2)
                 Text(String(format:"%.3f s",Double(r.frames[s.frame].steps)*r.dt)).monospacedDigit() }
+            if let result = s.stepComparison {
+                HStack {
+                    Text("\(result.firstSubsteps) vs \(result.secondSubsteps) steps")
+                    Button(String(format: "Cloth RMS %.2f mm", result.clothRmsMm.value)) { s.inspectDifference(result.clothRmsMm) }
+                    Button(String(format: "Left Δ %.3f N", result.leftForceN.value)) { s.inspectDifference(result.leftForceN, finger: .left) }
+                    Button(String(format: "Right Δ %.3f N", result.rightForceN.value)) { s.inspectDifference(result.rightForceN, finger: .right) }
+                }.help("Select a maximum difference to inspect that control. Each force is averaged over the full control interval.")
+            }
             let f=r.frames[s.frame]
             HStack{Button("Worst residual"){s.inspectWorst()}
                 if r.scene.hasPrefix("panda-"){Button("Verify replay"){s.verifyReplay()}.disabled(s.running)}

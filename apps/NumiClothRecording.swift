@@ -1,6 +1,13 @@
 import Foundation
 
+enum TowelFrictionLaw: String, Decodable, CaseIterable {
+    case fixedDistance = "fixed-distance"
+    case fixedSpeed = "fixed-speed"
+    var title: String { self == .fixedSpeed ? "Fixed slip speed" : "Fixed slip distance" }
+}
+
 struct ClothRecording: Decodable {
+    static let maximumFrames = 57_601
     struct Frame: Decodable, Equatable {
         let steps: Int, status: Int, rms: Double, worstNode: Int, worstForceResidualN: Double
         let positions: [SIMD3<Float>], q: [Float], action: [Float]
@@ -11,8 +18,22 @@ struct ClothRecording: Decodable {
     struct Parameters: Decodable, Equatable {
         let shear, bulk, bend, density, friction: Double
         let solver: String
+        let frictionLaw: TowelFrictionLaw?
+        let schemaRevision: Int?
+        let pins: [UInt32]?
+        let shaderSHA256, solverCodeSHA256, worldSHA256, rigAssetsSHA256, optimizerWeightsSHA256: String?
         let iterations, controlSubsteps, repairSweeps, learnedIterations: Int
         let newton: Bool
+
+        var runtimeIdentity: [String?] {
+            [worldSHA256, shaderSHA256, solverCodeSHA256, rigAssetsSHA256, optimizerWeightsSHA256]
+        }
+        func samePhysics(as other: Self) -> Bool {
+            frictionLaw == other.frictionLaw && solver == other.solver && shear == other.shear &&
+            bulk == other.bulk && bend == other.bend && density == other.density && friction == other.friction &&
+            iterations == other.iterations && newton == other.newton && repairSweeps == other.repairSweeps &&
+            learnedIterations == other.learnedIterations
+        }
     }
     var parameters: Parameters?
     private enum CodingKeys: String, CodingKey { case format, scene, dt, triangles, frames }
@@ -22,6 +43,7 @@ struct ClothRecording: Decodable {
     }
     /// Frame batches keep Foundation's temporary JSON index bounded for large native captures.
     static func read(_ bytes: Data) throws -> Self {
+        guard bytes.count <= 256 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
         let decoder = JSONDecoder()
         if bytes.count > 4 * 1024 * 1024,
            let recording = try? readBatches(bytes, decoder: decoder) {
@@ -65,7 +87,7 @@ struct ClothRecording: Decodable {
             batch.append(bytes[cursor..<stop])
             batch.append(93)
             let decoded = try decoder.decode([Frame].self, from: batch)
-            guard decoded.count <= 10000 - frames.count else { throw corrupt }
+            guard decoded.count <= Self.maximumFrames - frames.count else { throw corrupt }
             frames.append(contentsOf: decoded)
             cursor = stop == arrayEnd ? arrayEnd : stop + 1
         }
@@ -75,8 +97,10 @@ struct ClothRecording: Decodable {
     }
 
     func validated() throws -> Self {
-        guard format == "numi.cloth.v1", dt.isFinite, dt > 0, !triangles.isEmpty,
-              let n = frames.first?.positions.count, n > 0, n <= 16384, frames.count <= 10000,
+        let recognized = (format == "numi.cloth.v1" && parameters?.frictionLaw == nil) ||
+            (format == "numi.cloth.v2" && parameters?.schemaRevision == 4 && parameters?.frictionLaw == .fixedSpeed)
+        guard recognized, dt.isFinite, dt > 0, !triangles.isEmpty,
+              let n = frames.first?.positions.count, n > 0, n <= 16384, frames.count <= Self.maximumFrames,
               triangles.allSatisfy({ $0.count == 3 && $0.allSatisfy { (0..<n).contains($0) } }),
               frames.first!.steps >= 0, zip(frames, frames.dropFirst()).allSatisfy({ $0.steps <= $1.steps }),
               frames.allSatisfy({ f in (Double(f.steps)*dt).isFinite && f.positions.count == n && f.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }
@@ -157,6 +181,7 @@ struct ClothRunRecipe {
                                  String(parameters.iterations)] + material + [file.path, parameters.solver]
             var environment = ProcessInfo.processInfo.environment
             environment["NUMI_TOWEL_SUBSTEPS"] = String(parameters.controlSubsteps)
+            environment["NUMI_TOWEL_FRICTION_LAW"] = (parameters.frictionLaw ?? .fixedDistance).rawValue
             environment["NUMI_TOWEL_REPAIR_SWEEPS"] = String(parameters.repairSweeps)
             environment["NUMI_TOWEL_LEARNED_ITERATIONS"] = String(parameters.learnedIterations)
             environment["NUMI_TOWEL_NEWTON"] = parameters.newton ? "1" : "0"

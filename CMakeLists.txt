@@ -1128,6 +1128,7 @@ if(METALROBO_HAS_SWIFT)
         apps/NumiClothPreview.swift
         apps/NumiClothRecording.swift
         apps/NumiClothWindow.swift
+        apps/NumiTowelStepComparison.swift
         apps/NumiSPICE.swift
         apps/NumiNetworkWindow.swift
         apps/NumiReplay.swift
@@ -1169,6 +1170,7 @@ if(METALROBO_HAS_SWIFT)
         apps/NumiClothPreview.swift
         apps/NumiClothRecording.swift
         apps/NumiClothWindow.swift
+        apps/NumiTowelStepComparison.swift
         apps/NumiSPICE.swift
         apps/NumiNetworkWindow.swift
         apps/NumiReplay.swift
@@ -1249,6 +1251,7 @@ if(METALROBO_HAS_SWIFT)
         apps/NumiClothPreview.swift
         apps/NumiClothRecording.swift
         apps/NumiClothWindow.swift
+        apps/NumiTowelStepComparison.swift
         apps/NumiSPICE.swift
         apps/NumiNetworkWindow.swift
         apps/NumiReplay.swift

@@ -4,7 +4,8 @@ static NSDictionary *readRecording(const fs::path &p) {
     auto data = [NSData dataWithContentsOfFile:@(p.c_str())];
     NSError *error = nil;
     id object = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&error] : nil;
-    if (![object isKindOfClass:NSDictionary.class] || ![object[@"format"] isEqual:@"numi.cloth.v1"])
+    if (![object isKindOfClass:NSDictionary.class] ||
+        (![object[@"format"] isEqual:@"numi.cloth.v1"] && ![object[@"format"] isEqual:@"numi.cloth.v2"]))
         throw std::runtime_error("Invalid cloth recording");
     return object;
 }
@@ -21,8 +22,12 @@ static int replayPanda(char **argv) {
     NSArray *frames = d[@"frames"];
     unsigned sub = [d[@"controlSubsteps"] unsignedIntValue];
     NSString *key = d[@"scene"];
+    const bool speedBased = [d[@"format"] isEqual:@"numi.cloth.v2"];
+    if (speedBased ? (![d[@"frictionLaw"] isEqual:@"fixed-speed"] || [d[@"schemaRevision"] intValue] != 4)
+                   : (d[@"frictionLaw"] != nil || [d[@"schemaRevision"] intValue] != 3))
+        throw std::runtime_error("Unsupported recorded friction model");
     if (![key isKindOfClass:NSString.class] || ![key hasPrefix:@"panda-"] ||
-        [d[@"schemaRevision"] intValue] != 3 || ![frames isKindOfClass:NSArray.class] || frames.count < 2 ||
+        ![frames isKindOfClass:NSArray.class] || frames.count < 2 ||
         sub < 1 || sub > 32 || (frames.count - 1) % sub || frames.count > 57601)
         throw std::runtime_error("Recording has incomplete Panda control ticks");
     auto world = digestFile(project / "towel.worldpack"),
@@ -36,8 +41,11 @@ static int replayPanda(char **argv) {
         return [d[@"solverCodeSHA256"] isEqual:code] && [d[@"shaderSHA256"] isEqual:kernels] &&
                [d[@"rigAssetsSHA256"] isEqual:@(rigIdentity(root, project, adapter).c_str())];
     };
-    const bool previousRuntime = !sameRuntime &&
-        (matchesRuntime(@"981be8ff790abfd5d522134800a2ed3bd30a736a326611c836b16b1b53d7bf6c",
+    const bool previousRuntime = !speedBased && !sameRuntime &&
+        (matchesRuntime(@"8057586cc9a308e242979c36902b6b7d3ec6704a86c9f9efa99594d47c7cb173",
+                        @"d997140a7a7e859e23370fd5a16950882cbb3ef83bfc23cee1d6bfc8197f3f8b",
+                        "1169c9468de4a1b2bffed9761849d14bbf45d7108caa6e37cf374b3126872739") ||
+         matchesRuntime(@"981be8ff790abfd5d522134800a2ed3bd30a736a326611c836b16b1b53d7bf6c",
                         @"35a0a1a75ae4947a61af0723d0eb8c8a013da8d979ffbe143d1cf718b3d879ec",
                         "f3349cd3afbce374362f5d3f0d93a5fc7d06a7d62c15d368f8a0ddd244aaa9e6") ||
          matchesRuntime(@"9a24aa74ca814ccf1999ac586d55ddf26c389f0724d865fdcdbb1f88bc410b60",
@@ -175,6 +183,7 @@ static int replayPanda(char **argv) {
     stream.close();
     if (!stream)
         throw std::runtime_error("Could not stage recorded commands");
+    setenv("NUMI_TOWEL_FRICTION_LAW", speedBased ? "fixed-speed" : "fixed-distance", 1);
     setenv("NUMI_TOWEL_SUBSTEPS", std::to_string(sub).c_str(), 1);
     setenv("NUMI_TOWEL_REPAIR_SWEEPS", [d[@"repairSweeps"] stringValue].UTF8String, 1);
     setenv("NUMI_TOWEL_NEWTON", [d[@"newton"] boolValue] ? "1" : "0", 1);

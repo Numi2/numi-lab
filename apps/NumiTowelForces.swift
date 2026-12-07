@@ -465,7 +465,7 @@ enum PandaMeasurementKit {
     static func write(recording: Data, resources: URL, to destination: URL) throws -> String {
         let files = FileManager.default
         let reference = try JSONDecoder().decode(Reference.self, from: recording)
-        guard reference.format == "numi.cloth.v1", reference.scene == "panda-fold",
+        guard ["numi.cloth.v1", "numi.cloth.v2"].contains(reference.format), reference.scene == "panda-fold",
               reference.controlSubsteps == 4, abs(reference.dt - 0.005) < 1e-8,
               reference.frames.count == 1401 else { throw CocoaError(.fileReadCorruptFile) }
         var controls = Data()
