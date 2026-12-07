@@ -49,6 +49,7 @@ struct SynchronizedPlots: View {
     var observations:[String:StudyCurve]=[:]
     var policy: (String) -> StudySamplingPolicy = { _ in .linear }
     var summaries: [String: StudyErrorSummary] = [:]
+    var inspectionRequest = 0
     private var index:Int { min(max(0,sample),time.count-1) }
 
     var body:some View {
@@ -80,7 +81,7 @@ struct SynchronizedPlots: View {
                             }
                         }
                     }
-                }
+                }.id(inspectionRequest)
             }
         }
     }
@@ -96,22 +97,29 @@ struct NetworkSignalsView: View {
     @State private var selection:Set<String>?
     var body:some View {
         let nodes=trace.project.nodes
-        let ids=selection ?? Set(([nodes[primary].id]+nodes.filter { $0.capacity != nil }.map(\.id)).prefix(3))
+        let remaining = nodes.indices.filter { $0 != primary }
+        let measured = remaining.filter { observations[nodes[$0].id] != nil }
+        let order = [primary] + measured + remaining.filter { observations[nodes[$0].id] == nil }
+        let defaults = observations.isEmpty ? order.filter { $0 == primary || nodes[$0].capacity != nil }
+                                             : [primary] + measured
+        let ids = selection ?? Set(defaults.prefix(3).map { nodes[$0].id })
         Menu("Inspect signals (\(ids.count))") {
             ForEach(nodes) { n in Toggle(n.name,isOn:Binding(get:{ ids.contains(n.id) },set:{ enabled in
                 var copy=ids;if enabled { copy.insert(n.id) } else { copy.remove(n.id) };selection=copy
             })) }
         }
-        let data=nodes.enumerated().compactMap { i,n -> RecordedSignal? in
+        let data = order.compactMap { i -> RecordedSignal? in
+            let n = nodes[i]
             guard ids.contains(n.id) else { return nil }
             return RecordedSignal(signal:.init(id:n.id,label:n.name,unit:(n.domain ?? trace.project.domain).unit),values:trace.rows.map { $0[i] })
         }
         SynchronizedPlots(time:trace.rows.indices.map(trace.time),signals:data,sample:$sample,
-                          observations:observations, policy:trace.project.samplingPolicy(for:), summaries:summaries)
+                          observations:observations, policy:trace.project.samplingPolicy(for:), summaries:summaries, inspectionRequest:inspectionRequest)
             .onChange(of: inspectionRequest) { _,_ in
-                var shown = ids
-                shown.insert(nodes[primary].id)
-                selection = shown
+                if var shown = selection {
+                    shown.insert(nodes[primary].id)
+                    selection = shown
+                }
             }
     }
 }

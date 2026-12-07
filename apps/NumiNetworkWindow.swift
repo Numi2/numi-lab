@@ -590,11 +590,12 @@ private struct NetworkWorkbench: View {
                         }
                         if let report = session.measurement?.report,
                            let reading = report.channels.first(where: { $0.nodeID == trace.project.nodes[channel].id }) {
-                            Text("\(report.file) · \(reading.sourceColumn) → \(reading.name)").font(.callout)
+                            let label = reading.sourceColumn == reading.name ? reading.name : reading.sourceColumn + " → " + reading.name
+                            Text(report.file + " · " + label).font(.callout)
                             Text("Logger reading \(reading.loggerReading) · \(reading.loggerTime.formatted(.number.precision(.significantDigits(1...15)))) \(report.mapping.timeUnit)")
                                 .font(.caption).textSelection(.enabled)
                             if !report.ignoredColumns.isEmpty {
-                                Text("Unmatched columns · " + report.ignoredColumns.joined(separator:", "))
+                                Text("Unused columns · " + report.ignoredColumns.joined(separator:", "))
                                     .font(.caption).lineLimit(1).help(report.ignoredColumns.joined(separator:", "))
                             }
                             Text("Largest error at \(reading.time.formatted(.number.precision(.significantDigits(1...8)))) s · simulated \(reading.prediction.formatted(.number.precision(.significantDigits(1...5)))) \(reading.unit) · measured \(reading.measurement.formatted()) \(reading.unit)")
