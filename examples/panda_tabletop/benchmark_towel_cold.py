@@ -57,13 +57,20 @@ def main():
         stats[kind]={k:{"min":min(values),"median":statistics.median(values),"max":max(values)}
                      for k in ("coldTickMs","coldRecordedTickMs","startupThroughFirstTickMs","p95RecordedTickMs")
                      if (values:=[r[k] for r in group if k in r])}
-    passed=(stats["candidate"]["coldTickMs"]["max"] < args.target_ms
-            and stats["candidate"]["startupThroughFirstTickMs"]["median"] <
-                stats["baseline"]["startupThroughFirstTickMs"]["median"])
-    result=dict(targetMs=args.target_ms, idleSeconds=args.idle_seconds,
-                allColdTicksAndLaunchImproved=passed, stats=stats, runs=rows)
-    args.output.write_text(json.dumps(result,indent=2)+"\n")
-    print(json.dumps(dict(passed=passed, stats=stats)))
+    full_runs = [row for row in rows if row["build"] == "candidate" and row["ticks"] == 350]
+    ticks_under = sum(row["coldTickMs"] < args.target_ms for row in full_runs)
+    recorded_under = sum(row["coldRecordedTickMs"] < args.target_ms for row in full_runs)
+    startup_improved = (stats["candidate"]["startupThroughFirstTickMs"]["median"] <
+                        stats["baseline"]["startupThroughFirstTickMs"]["median"])
+    passed = ticks_under == recorded_under == len(full_runs) and startup_improved
+    result = dict(targetMs=args.target_ms, idleSeconds=args.idle_seconds,
+                  allColdTicksAndLaunchImproved=ticks_under == len(full_runs) and startup_improved,
+                  firstTicksUnderTarget=ticks_under, recordedFirstTicksUnderTarget=recorded_under,
+                  candidateLaunches=len(full_runs), startupMedianImproved=startup_improved,
+                  passed=passed, stats=stats, runs=rows)
+    args.output.write_text(json.dumps(result, indent=2)+"\n")
+    print(json.dumps(dict(passed=passed, firstTicksUnderTarget=ticks_under,
+                          recordedFirstTicksUnderTarget=recorded_under, stats=stats)))
     return 0 if passed else 1
 
 

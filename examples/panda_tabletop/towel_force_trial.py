@@ -64,9 +64,10 @@ def linear(times, rows, t, column):
     return rows[i][column] + weight*(rows[i+1][column]-rows[i][column])
 
 
-def score(recording, manifest_path):
+def score(recording, manifest_path, *, include_trace=False):
     frames, dt, actions, source = reference(recording)
-    manifest = json.loads(manifest_path.read_text())
+    manifest_bytes = manifest_path.read_bytes()
+    manifest = json.loads(manifest_bytes)
     require(manifest["reference_recording_sha256"] == source, "Reference recording differs")
     for field in ("trial_id", "robot_serial", "specimen_id", "sync_trigger_id"):
         require(isinstance(manifest.get(field), str) and manifest[field].strip(), "Missing " + field)
@@ -111,13 +112,22 @@ def score(recording, manifest_path):
     metrics = ("max_pad_position_error_m", "force_vector_rms_error_N", "peak_magnitude_error_N",
                "impulse_vector_error_Ns")
     require(all(math.isfinite(limits[k]) and limits[k] > 0 for k in metrics), "Invalid declared limits")
+    if include_trace:
+        kind = manifest.get("trial_kind", "unspecified")
+        require(kind in ("hardware", "synthetic_fixture", "unspecified"), "Unknown trial kind")
+        result.update(format="numi.fingertip-trial.v1", trial_kind=kind, trial_manifest_sha256=digest(manifest_bytes), limits={k: limits[k] for k in metrics}, traces={})
     for j, side in enumerate(SIDES):
+        if include_trace:
+            trace = {"pad_positions_m": [], "interval_forces_N": []}
+            result["traces"][side] = trace
         max_pos = square = sim_peak = hw_peak = 0.0
         impulse = [0.0]*3
         for i, frame in enumerate(frames):
             t = i*dt
             pad = frame["pads"][j]
             pos = [linear(times, rows, t, f"{side}_{a}_m") for a in AXES]
+            if include_trace:
+                trace["pad_positions_m"].append(pos)
             max_pos = max(max_pos, math.dist(pos, pad[:3]))
             if i == 0:
                 continue
@@ -129,6 +139,8 @@ def score(recording, manifest_path):
                 column = f"{side}_{a}_N"
                 f = [linear(times, rows, u, column) for u in knots]
                 mean.append(sum((b-a)*(x+y)*0.5 for a,b,x,y in zip(knots,knots[1:],f,f[1:]))/dt)
+            if include_trace:
+                trace["interval_forces_N"].append(mean)
             delta = [p-q for p,q in zip(pad[4:7],mean)]
             square += sum(x*x for x in delta)
             sim_peak = max(sim_peak, math.dist(pad[4:7], (0,0,0)))
@@ -151,11 +163,20 @@ def main():
         cmd = commands.add_parser(verb)
         cmd.add_argument("recording", type=Path)
         cmd.add_argument(second, type=Path)
+        if verb == "compare":
+            cmd.add_argument("--report", type=Path, help="Write the per-finger comparison for the Mac workbench")
     args = parser.parse_args()
     if args.command == "export":
         export(args.recording, args.directory)
     else:
-        result = score(args.recording, args.manifest)
+        if args.report and args.report.exists():
+            parser.error("Choose a new comparison report filename")
+        result = score(args.recording, args.manifest, include_trace=args.report is not None)
+        if args.report:
+            encoded = json.dumps(result, allow_nan=False, separators=(",", ":"))
+            with args.report.open("x", encoding="utf-8") as output:
+                output.write(encoded + "\n")
+            result = {k: v for k, v in result.items() if k != "traces"}
         print(json.dumps(result, indent=2, allow_nan=False))
         return 0 if result["within_limits"] else 1
 

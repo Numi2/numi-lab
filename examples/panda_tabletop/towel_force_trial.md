@@ -79,3 +79,15 @@ python3 align_towel_daq.py loaded-decoded unloaded-decoded loaded-poses.csv unlo
 Set those two limits from the mounted fixture's repeatability before exposing the contact trial. The alignment subtracts the unloaded fixture trace in each sensor's local axes, then rotates the difference to the world frame. It checks measured path agreement and stops on missing or clipped samples, duplicate channels, unexpected command timing or changed inputs. Match repeat speed and acceleration as well as positions, verify the unloaded subtraction on a second empty run, and include residual fixture inertia and drift in the uncertainty budget. A baseline run with the towel already pinched would remove part of the contact force.
 
 Use the resulting `aligned/bilateral.csv` and `aligned/control-events.csv` in the trial manifest above, with `trigger_s` set to zero. Use the loaded run's independent executed control log for `applied_controls`; encoder tracking and the measured jaw path still have to pass. Preserve the raw captures, mounted calibration check and blank-run residual with the score. Completion requires a physical trial.
+
+## Inspecting each finger in the Mac workbench
+
+Save the exact recording used for the comparison. Run the comparator with a new output filename.
+
+```sh
+python3 towel_force_trial.py compare fold.json trial.json --report fingertip-report.json
+```
+
+Open the .numicloth recording from Finder or File → Open Model or Project. For an existing JSON recording, choose File → Towel Physics and open it there. Choose **Import comparison…**. Select a finger to scrub its force trace, jump to its simulated peak, or inspect its largest force or pad-position error. The scene and inspector use the same recording time. Trial forces are signed world-frame averages over each simulation interval. The initial frame has no force interval. Open the limits badge for the four declared thresholds and scores. Choose **Export CSV…** to save both fingers’ signed components, magnitudes and synchronized errors for the full recording. Missing force intervals are empty cells.
+
+Set `trial_kind` in the acquisition manifest to `hardware` for a physical acquisition or `synthetic_fixture` for generated inputs. Older manifests are displayed as unspecified. A report contains both synchronized traces and the SHA-256 of its reference recording. Comparisons outside the declared limits can still be inspected.

@@ -1,0 +1,58 @@
+"""Check signed interval averages, time alignment and summary compatibility without a robot."""
+import csv
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from towel_force_trial import score
+
+
+class TowelReportTest(unittest.TestCase):
+    def test_time_aligned_signed_vectors(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            dt = 0.005
+            pad = [0, 0, 0, .0065, 0, 0, 0]
+            frames = [dict(steps=i, status=0, pads=[pad, pad], action=[0]*9) for i in range(1401)]
+            reference = root / "fold.json"
+            reference.write_text(json.dumps(dict(scene="panda-fold", controlSubsteps=4, dt=dt, frames=frames)))
+            def artifact(name):
+                return dict(path=name, sha256=hashlib.sha256((root/name).read_bytes()).hexdigest())
+            (root/"setup").write_text("Generated signal fixture")
+            (root/"input").write_bytes(bytes(350*9*4))
+            with (root/"events.csv").open("w", newline="") as f:
+                writer=csv.writer(f)
+                writer.writerow(["index", "t_s"])
+                writer.writerows((i,i*4*dt) for i in range(350))
+            with (root/"signals.csv").open("w", newline="") as f:
+                writer=csv.writer(f)
+                writer.writerow(["t_s",*(f"{s}_{axis}_{u}" for s in ("left","right") for u in ("m","N") for axis in "xyz")])
+                for k in range(2801):
+                    writer.writerow([k*dt/2, 0,0,0, 2 if k==3 else 0,0,0, 0,0,0, 0,-6 if k==9 else 0,0])
+            limits = dict.fromkeys(("max_pad_position_error_m","force_vector_rms_error_N","peak_magnitude_error_N","impulse_vector_error_Ns"),1e-4)
+            manifest=dict(trial_id="fixture",robot_serial="robot",specimen_id="cloth",sync_trigger_id="trigger",
+                          robot_model="Franka Panda",force_convention="world_N_on_jaw",trigger_s=0,
+                          reference_recording_sha256=artifact("fold.json")["sha256"],setup_record=artifact("setup"),
+                          applied_controls=artifact("input"),control_events=artifact("events.csv"),samples=artifact("signals.csv"),
+                          sensors={s:dict(serial=s,calibration_id="fixture") for s in ("left","right")},limits=limits)
+            path=root/"trial.json"
+            path.write_text(json.dumps(manifest))
+            summary=score(reference,path)
+            report=score(reference,path,include_trace=True)
+            self.assertNotIn("traces",summary)
+            self.assertEqual(summary["fingers"],report["fingers"])
+            self.assertFalse(report["within_limits"])
+            self.assertEqual(report["trial_kind"],"unspecified")
+            self.assertEqual(report["trial_manifest_sha256"],artifact("trial.json")["sha256"])
+            self.assertEqual(report["limits"],limits)
+            for side in ("left","right"):
+                self.assertEqual(len(report["traces"][side]["interval_forces_N"]),1400)
+                self.assertEqual(len(report["traces"][side]["pad_positions_m"]),1401)
+            self.assertAlmostEqual(report["traces"]["left"]["interval_forces_N"][1][0],1)
+            self.assertAlmostEqual(report["traces"]["right"]["interval_forces_N"][4][1],-3)
+
+
+if __name__ == "__main__":
+    unittest.main()

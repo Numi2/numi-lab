@@ -1130,6 +1130,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     private var activeNetwork:NumiNetworkWindow? { networks.first(where:{ $0.isKey }) }
     private var activeStudy:NumiStudyWindow? { studies.values.first(where:{ $0.isKey }) }
     private var clothWindow: NumiClothWindow?
+    private var clothDocuments: [UUID:NumiClothWindow] = [:]
     private var startWindow: NumiStartWindow?
     private var checkedWelcome = false
     private var openedDocument = false
@@ -1475,6 +1476,9 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         ] {
             fileMenu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
         }
+        if clothAction() != nil {
+            fileMenu.addItem(withTitle:"Towel Physics…", action:#selector(showTowel), keyEquivalent:"").target = self
+        }
         fileMenu.addItem(.separator())
         let library = fileMenu.addItem(
             withTitle: "Show Scene Library", action: #selector(showSceneLibrary), keyEquivalent: ""
@@ -1616,7 +1620,15 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         }
     }
 
+    private var frontDocumentWindow: NSWindow? {
+        NSApp.keyWindow ?? NSApp.orderedWindows.first(where: { $0.isVisible && $0.canBecomeKey })
+    }
     @objc private func closeFromMenu() {
+        if let key = frontDocumentWindow,
+           key === clothWindow?.window || clothDocuments.values.contains(where: { $0.window === key }) {
+            key.performClose(nil)
+            return
+        }
         if let bench=benchWindows.values.first(where:{$0.window.isKeyWindow}) {bench.window.performClose(nil)}
         else if let effort=effortWindows.values.first(where:{ $0.window.isKeyWindow }) { effort.window.performClose(nil) }
         else if startWindow?.isKey == true { startWindow?.close() }
@@ -1788,6 +1800,8 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         startWindow?.present()
     }
 
+    @objc private func showTowel() { clothAction()?() }
+
     private func clothAction() -> (() -> Void)? {
         guard let root = numiWindowAppResources(), FileManager.default.isExecutableFile(
             atPath: root.deletingLastPathComponent().appendingPathComponent("Helpers/numi-panda-cloth").path) else {return nil}
@@ -1851,7 +1865,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        let supported: Set<String> = Set(["numibench","numieffort","numistudy","numinet","numiproject","urdf","xml"] + NumiSPICE.extensions)
+        let supported: Set<String> = Set(["numicloth","numibench","numieffort","numistudy","numinet","numiproject","urdf","xml"] + NumiSPICE.extensions)
         pendingDocuments.append(contentsOf: urls.filter { supported.contains($0.pathExtension.lowercased()) })
         openPendingDocuments()
     }
@@ -1881,6 +1895,37 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             let doc=try await Task.detached { var d=BenchProject(mechanism:try MechanismRecord.load(url));try d.run();return d }.value
             presentBench(doc,name:url.lastPathComponent)
         }catch {showFailure(error.localizedDescription)}}
+    }
+    func checkClothDocument(_ url: URL, completion: @escaping (Bool) -> Void) {
+        application(NSApp, open: [url])
+        Task {
+            for _ in 0..<150 {
+                if let document = clothDocuments.values.first(where: { $0.session.recording != nil }) {
+                    document.present()
+                    await Task.yield()
+                    guard window.isVisible && document.window.isVisible else {
+                        FileHandle.standardError.write(Data("Cloth document or workspace is hidden.\n".utf8))
+                        completion(false); return
+                    }
+                    if frontDocumentWindow === document.window {
+                        closeFromMenu()
+                    } else {
+                        // A locked desktop can display a window but denies it keyboard focus.
+                        FileHandle.standardError.write(Data("Desktop focus unavailable; exercised the document close button.\n".utf8))
+                        document.window.performClose(nil)
+                    }
+                    let closedDocument = window.isVisible && !document.window.isVisible && clothDocuments.isEmpty
+                    if !closedDocument {
+                        FileHandle.standardError.write(Data("Close did not dismiss the cloth document independently.\n".utf8))
+                    }
+                    completion(closedDocument)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            FileHandle.standardError.write(Data("Cloth recording did not finish opening.\n".utf8))
+            completion(false)
+        }
     }
     func checkBench(_ url:URL, completion:@escaping (Bool)->Void) {
         do {
@@ -1925,8 +1970,8 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         guard hasPresentedFrame, !importingModel, !reconfiguring, !trainingActive else { return }
         let panel = NSOpenPanel()
         panel.title = "Open Model or Project"
-        panel.message = "Choose a workbench recording, joint effort comparison, design study, network experiment, SPICE RC netlist, robot project, URDF, or supported MJCF model."
-        panel.allowedContentTypes = [.numiBench,.numiEffort,.numiStudy, Self.networkType, Self.urdfType, .xml, Self.projectType] + NumiSPICE.extensions.compactMap { UTType(filenameExtension:$0) }
+        panel.message = "Choose a cloth recording, workbench recording, joint effort comparison, design study, network experiment, SPICE RC netlist, robot project, URDF, or supported MJCF model."
+        panel.allowedContentTypes = [.numiCloth,.numiBench,.numiEffort,.numiStudy, Self.networkType, Self.urdfType, .xml, Self.projectType] + NumiSPICE.extensions.compactMap { UTType(filenameExtension:$0) }
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
             self.importRobotOrProject(at: url)
@@ -1937,7 +1982,15 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         do {
             openedDocument = true
             startWindow?.close()
-            if url.pathExtension.lowercased()=="numibench" {
+            if url.pathExtension.lowercased() == "numicloth" {
+                guard let resources = numiWindowAppResources() else { throw CocoaError(.fileNoSuchFile) }
+                let id = UUID(), document = NumiClothWindow(resources: resources)
+                document.onClose = { [weak self] in self?.clothDocuments.removeValue(forKey: id) }
+                clothDocuments[id] = document
+                document.window.title = url.deletingPathExtension().lastPathComponent
+                document.present()
+                document.session.openRecording(url) { [weak self] in self?.rememberDocument(url) }
+            } else if url.pathExtension.lowercased()=="numibench" {
                 Task {
                     do {
                         let doc=try await Task.detached(priority:.userInitiated){
@@ -3936,6 +3989,15 @@ public final class NumiWindowBridge: @unchecked Sendable {
 
     func requestProjectForRuntimeCheck(_ url: URL) {
         DispatchQueue.main.async { [self] in
+            if url.pathExtension.lowercased() == "numicloth" {
+                self.window.checkClothDocument(url) { passed in
+                    if passed {
+                        FileHandle.standardError.write(Data("Opened the cloth recording and closed its window with the workspace visible.\n".utf8))
+                        self.closeAfterRuntimeCheck()
+                    } else { self.window.closeWindow() }
+                }
+                return
+            }
             if url.pathExtension.lowercased()=="numibench" {
                 self.window.checkBench(url){ passed in
                     if passed {FileHandle.standardError.write(Data("Lift starter and workbench document opened and replayed\n".utf8));self.closeAfterRuntimeCheck()}else{self.window.closeWindow()}
