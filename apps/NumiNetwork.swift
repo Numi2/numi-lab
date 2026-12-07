@@ -294,8 +294,8 @@ struct NetworkTrace {
     }
 
     static func command(_ args: [String]) throws -> Bool {
-        guard let kind = args.first, ["--new-network","--run-network","--verify-network"].contains(kind) else { return false }
-        guard args.count == 3 else { throw NetworkError("Use --new-network thermal|electrical|electrothermal PROJECT or --run-network/--verify-network PROJECT CSV.") }
+        guard let kind = args.first, ["--new-network","--run-network","--verify-network","--compare-network"].contains(kind) else { return false }
+        guard args.count == 3 else { throw NetworkError("Use --new-network thermal|electrical|electrothermal PROJECT or --run-network/--verify-network/--compare-network PROJECT CSV.") }
         let output = URL(fileURLWithPath: args[2])
         if kind == "--new-network" {
             guard let domain = NetworkDomain(rawValue: args[1]) else { throw NetworkError("Choose thermal, electrical, or electrothermal.") }
@@ -306,6 +306,11 @@ struct NetworkTrace {
                 throw NetworkError("Choose separate project and trace paths.")
             }
             let trace = try NetworkProject.read(input).simulate()
+            if kind == "--compare-network" {
+                let result = try NetworkMeasurement(trace: trace, url: output)
+                print(String(decoding: try result.report.json(), as: UTF8.self))
+                return true
+            }
             if kind == "--run-network" { try trace.csv.write(to: output, atomically: true, encoding: .utf8) }
             else { try trace.verify(output) }
             print("\(kind == "--run-network" ? "Simulated" : "Verified") \(trace.rows.count) samples, \(trace.project.nodes.count) nodes.")

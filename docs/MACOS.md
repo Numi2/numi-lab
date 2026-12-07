@@ -337,6 +337,11 @@ In build 18, choose **Start Here → Fit a heater step from CSV**. Select the el
 
 The portable study includes the observations, cutoff, power, both native models and predictions. **Reproduce from model** refits the earlier readings and checks the resulting temperatures. An upper design limit is optional for these experiments. To fit the published TCLab step directly from its original logger file, run:
 
+From a running electrical, thermal, or electrothermal network, choose **Compare measurements…** to overlay a sensor CSV on the simulated nodes. Give each measured column the node's name or ID and unit, such as `Supply (mV)` or `Heater [K]`. Use `time (s)` or `time (ms)` on the simulation clock. The app matches columns in any order and converts readings to volts or degrees Celsius. Use **Inspect errors** to jump to a channel's largest absolute error or save the report with the measured file hash and the full network settings used. The report gives the signed difference (simulation minus measurement), RMS error, bracketing simulation frames, and the number of readings included and excluded. Fixed boundaries with scheduled inputs use matching output times. Other nodes use linear interpolation within the simulation interval.
+
+For the same comparison from the command line, run `--compare-network PROJECT.numinet measurements.csv`. **Verify CSV** still checks exact replay of an exported simulation.
+
+
 ```sh
 "$app/Contents/MacOS/metalrobo_task_rollout" --fit-thermal-step tclab-data.csv Time T1 1.6 400 heater.numistudy
 ```

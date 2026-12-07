@@ -122,12 +122,18 @@ struct StudyComparison: Identifiable {
     }
 }
 
+extension NetworkProject {
+    func samplingPolicy(for id: String) -> StudySamplingPolicy {
+        nodes.contains { $0.id == id && $0.capacity == nil && $0.input != nil } ? .exact : .linear
+    }
+}
+
 extension DesignStudy {
     var primarySignalID: String { network == nil ? "q:" + channel : channel }
 
     func samplingPolicy(for id: String) -> StudySamplingPolicy {
         if let network {
-            if network.nodes.contains(where: { $0.id == id && $0.capacity == nil && $0.input != nil }) { return .exact }
+            return network.samplingPolicy(for: id)
         } else {
             if id.hasPrefix("u:") { return .control }
             if id == "contact:peak" { return .exact }

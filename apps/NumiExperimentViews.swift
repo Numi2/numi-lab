@@ -48,6 +48,7 @@ struct SynchronizedPlots: View {
     @Binding var sample:Int
     var observations:[String:StudyCurve]=[:]
     var policy: (String) -> StudySamplingPolicy = { _ in .linear }
+    var summaries: [String: StudyErrorSummary] = [:]
     private var index:Int { min(max(0,sample),time.count-1) }
 
     var body:some View {
@@ -73,7 +74,7 @@ struct SynchronizedPlots: View {
                                     }
                                     RuleMark(x:.value("Cursor",time[index])).lineStyle(StrokeStyle(dash:[3])).foregroundStyle(.secondary)
                                 }.chartXScale(domain:time[0]...time[time.count-1]).chartXAxisLabel("Time (s)").frame(height:112)
-                                if let observed,let error=try? StudyCurve(time:time,value:y).aligned(to:observed, using:policy(series.signal.id), visit:{ _ in }) {
+                                if let observed,let error=summaries[series.signal.id] ?? (try? StudyCurve(time:time,value:y).aligned(to:observed, using:policy(series.signal.id), visit:{ _ in })) {
                                     Text("Orange points · \(error.count) observations · RMS \(error.rms.formatted()) \(series.signal.unit) · maximum \(error.maximum.formatted()) \(series.signal.unit)").font(.caption)
                                 }
                             }
@@ -89,6 +90,9 @@ struct NetworkSignalsView: View {
     let trace:NetworkTrace
     let primary:Int
     @Binding var sample:Int
+    var observations: [String:StudyCurve] = [:]
+    var summaries: [String: StudyErrorSummary] = [:]
+    var inspectionRequest = 0
     @State private var selection:Set<String>?
     var body:some View {
         let nodes=trace.project.nodes
@@ -102,7 +106,13 @@ struct NetworkSignalsView: View {
             guard ids.contains(n.id) else { return nil }
             return RecordedSignal(signal:.init(id:n.id,label:n.name,unit:(n.domain ?? trace.project.domain).unit),values:trace.rows.map { $0[i] })
         }
-        SynchronizedPlots(time:trace.rows.indices.map(trace.time),signals:data,sample:$sample)
+        SynchronizedPlots(time:trace.rows.indices.map(trace.time),signals:data,sample:$sample,
+                          observations:observations, policy:trace.project.samplingPolicy(for:), summaries:summaries)
+            .onChange(of: inspectionRequest) { _,_ in
+                var shown = ids
+                shown.insert(nodes[primary].id)
+                selection = shown
+            }
     }
 }
 

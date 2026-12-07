@@ -62,7 +62,7 @@ private final class NetworkSession: ObservableObject {
     @Published var draft: NetworkDraft {
         didSet {
             guard draft != oldValue else { return }
-            trace=nil;status="";revision+=1
+            trace=nil;measurement=nil;status="";revision+=1
             guard !restoring else { return }
             history.record(oldValue);checkpoint()
         }
@@ -95,6 +95,50 @@ private final class NetworkSession: ObservableObject {
             let node=draft.nodes[i],unit=node.fixed ? node.domain.unit:node.domain.sourceUnit
             if let input=try InputPanel.pick(unit:unit,target:node.name) { draft.nodes[i].input=input }
         } catch { status=error.localizedDescription }
+    }
+    @Published private(set) var measurement: NetworkMeasurement?
+    @Published private(set) var inspectionRequest = 0
+    func inspect(_ reading: NetworkMeasurement.Channel) {
+        guard let trace, let index = trace.project.nodes.firstIndex(where: { $0.id == reading.nodeID }) else { return }
+        channel = index
+        sample = reading.nearestFrame
+        inspectionRequest += 1
+    }
+    func loadMeasurement(_ url: URL) async throws {
+        guard let trace else { throw NetworkError("Run the network before comparing measurements.") }
+        let started = revision
+        let result = try await Task.detached(priority: .userInitiated) {
+            try NetworkMeasurement(trace: trace, url: url)
+        }.value
+        guard revision == started else { return }
+        self.measurement = result
+        let selected = result.report.channels.first { $0.nodeID == trace.project.nodes[channel].id }
+        if let initial = selected ?? result.report.channels.first { inspect(initial) }
+        status = "Compared " + result.report.file
+    }
+    func saveMeasurementReport() {
+        guard let measurement else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "Network measurement comparison.json"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try measurement.report.json().write(to:url, options:.atomic)
+            status = "Saved " + url.lastPathComponent
+        } catch { status = error.localizedDescription }
+    }
+    func chooseMeasurement() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.message = "Choose a time column in s or ms and node readings labelled in V, mV, °C or K."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        busy = true
+        let started = revision
+        Task {
+            defer { busy = false }
+            do { try await loadMeasurement(url) }
+            catch { if revision == started { status = error.localizedDescription } }
+        }
     }
     @Published var trace: NetworkTrace?
     @Published var status = ""
@@ -153,7 +197,7 @@ private final class NetworkSession: ObservableObject {
     }
     func replace(_ model: NetworkProject) {
         let next = NetworkDraft(model)
-        restoring=true;draft=next;saved=next;restoring=false;history.reset();finish()
+        measurement=nil;revision+=1;restoring=true;draft=next;saved=next;restoring=false;history.reset();finish()
         channel = next.nodes.firstIndex { !$0.fixed } ?? 0
         runInitialSettings()
     }
@@ -339,7 +383,37 @@ private struct NetworkWorkbench: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let trace = session.trace {
                         let channel = min(session.channel,trace.project.nodes.count-1)
-                        NetworkSignalsView(trace:trace,primary:channel,sample:$session.sample)
+                        HStack {
+                            Button(session.measurement == nil ? "Compare measurements…" : "Replace CSV…") {
+                                session.chooseMeasurement()
+                            }.disabled(session.busy)
+                            if let measurement = session.measurement {
+                                Menu("Inspect errors") {
+                                    ForEach(measurement.report.channels) { reading in
+                                        Button("Largest error · \(reading.name) · \(abs(reading.signedError).formatted()) \(reading.unit)") { session.inspect(reading) }
+                                    }
+                                    Divider()
+                                    Button("Save comparison report…") { session.saveMeasurementReport() }
+
+                                }
+                            }
+                        }
+                        if let report = session.measurement?.report,
+                           let reading = report.channels.first(where: { $0.nodeID == trace.project.nodes[channel].id }) {
+                            Text("\(report.file) · \(reading.name)").font(.callout)
+                            if !report.ignoredColumns.isEmpty {
+                                Text("Unmatched columns · " + report.ignoredColumns.joined(separator:", "))
+                                    .font(.caption).lineLimit(1).help(report.ignoredColumns.joined(separator:", "))
+                            }
+                            Text("Largest error at \(reading.time.formatted(.number.precision(.significantDigits(1...8)))) s · simulated \(reading.prediction.formatted(.number.precision(.significantDigits(1...5)))) \(reading.unit) · measured \(reading.measurement.formatted()) \(reading.unit)")
+                                .font(.caption).textSelection(.enabled)
+                            Text("Signed error \(reading.signedError.formatted(.number.precision(.significantDigits(1...5)))) \(reading.unit) · RMS \(reading.rms.formatted(.number.precision(.significantDigits(1...5)))) \(reading.unit) · \(reading.readings) readings · \(reading.excluded) excluded")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        NetworkSignalsView(trace:trace,primary:channel,sample:$session.sample,
+                                           observations:session.measurement?.observations ?? [:], summaries:session.measurement?.summaries ?? [:],
+                                           inspectionRequest:session.inspectionRequest)
+                            .id(trace.project.nodes.map(\.id))
                         Text(trace.diagnostics.summary).font(.caption).textSelection(.enabled)
                     } else {
                         ContentUnavailableView("Run the experiment", systemImage: "chart.xyaxis.line",
@@ -353,7 +427,7 @@ private struct NetworkWorkbench: View {
                 Text(session.busy ? "Computing…" : session.status).textSelection(.enabled)
                 Spacer()
             }.padding(10)
-        }.frame(minWidth: 730, minHeight: 480)
+        }.frame(minWidth: 730, minHeight: 480).background(Color(nsColor: .windowBackgroundColor))
     }
 
     private func field(_ title: String, _ value: Binding<String>) -> some View {
@@ -384,6 +458,7 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
         super.init()
         window.title = "Network Experiment"
         window.contentView = NSHostingView(rootView: NetworkWorkbench(session: session))
+        window.setContentSize(NSSize(width:980,height:680))
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
@@ -391,6 +466,42 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
     var onStudy: ((DesignStudy) -> Void)? {
         get { session.onStudy }
         set { session.onStudy = newValue }
+    }
+    static func checkMeasurement(_ project: NetworkProject, csv: URL, snapshot: URL) throws {
+        let editor = NumiNetworkWindow(project)
+        editor.present()
+        defer { editor.window.close() }
+        var result: Result<[String:Any], Error>?
+        Task {
+            do {
+                await editor.session.finishInitialRun()
+                try await editor.session.loadMeasurement(csv)
+                guard let measurement = editor.session.measurement else { throw NetworkError("Measurement failed to open.") }
+                var jumps = [[String:Any]]()
+                for reading in measurement.report.channels {
+                    editor.session.inspect(reading)
+                    let node = project.nodes[editor.session.channel].id
+                    guard node == reading.nodeID, editor.session.sample == reading.nearestFrame else {
+                        throw NetworkError("Wrong inspected node or time.")
+                    }
+                    jumps.append(["nodeID":node, "frame":editor.session.sample, "time":reading.time])
+                }
+                guard let view = editor.window.contentView else { throw NetworkError("No network window.") }
+                view.layoutSubtreeIfNeeded()
+                view.displayIfNeeded()
+                guard let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+                    throw NetworkError("Could not capture the network window.")
+                }
+                view.cacheDisplay(in: view.bounds, to: image)
+                try image.representation(using: .png, properties: [:])?.write(to: snapshot)
+                guard FileManager.default.fileExists(atPath:snapshot.path) else { throw NetworkError("Missing network window capture.") }
+                result = .success(["jumps":jumps,"source":measurement.report.sha256])
+            } catch { result = .failure(error) }
+        }
+        let deadline = Date().addingTimeInterval(30)
+        while result == nil && Date() < deadline { RunLoop.current.run(until:Date().addingTimeInterval(0.01)) }
+        guard let result else { throw NetworkError("Measurement window timed out.") }
+        print(String(decoding:try JSONSerialization.data(withJSONObject:result.get(),options:.sortedKeys),as:UTF8.self))
     }
     func prepareJournalCheck(undo:()->Void,redo:()->Void) throws {
         let before=session.draft

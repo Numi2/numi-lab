@@ -3824,6 +3824,13 @@ private enum TaskRolloutMain {
         let bundleDefault = resources != nil && (rawArguments.count == 1 || bundleCheck)
         do {
             let args = Array(rawArguments.dropFirst())
+            if args.first == "--check-network-measurements", args.count == 4 {
+                let model = try NetworkProject.read(URL(fileURLWithPath:args[1]))
+                try MainActor.assumeIsolated {
+                    try NumiNetworkWindow.checkMeasurement(model, csv:URL(fileURLWithPath:args[2]), snapshot:URL(fileURLWithPath:args[3]))
+                }
+                return
+            }
             if args.first == "--check-experiment-library", args.count == 2 {
                 try MainActor.assumeIsolated { try NumiStartWindow.checkLibrary(image: URL(fileURLWithPath: args[1])) }
                 return
