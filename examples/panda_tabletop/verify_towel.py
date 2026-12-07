@@ -2,11 +2,33 @@
 import argparse
 import importlib.util
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
 
 from verify_towel_tracking import verify_tracking
+
+
+def mesh_budget(value):
+    try:
+        side, limit = value.split("=")
+        side, limit = int(side), float(limit)
+        if side < 2 or not math.isfinite(limit) or limit <= 0:
+            raise ValueError
+    except ValueError:
+        raise argparse.ArgumentTypeError("Use SIDE=MS with a positive finite time limit") from None
+    return side, limit
+
+
+def check_mesh_budgets(report, limits):
+    checks = {}
+    for side, limit in limits.items():
+        case = report["fold"] if side == 11 else report["meshFolds"][str(side)]
+        measured = case["runtime"]["p95RecordedTickMs"]
+        checks[str(side)] = {"limitMs": limit, "recordedP95Ms": measured,
+                             "passed": math.isfinite(measured) and 0 < measured <= limit}
+    return checks
 
 
 def main():
@@ -16,7 +38,12 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--peer", type=Path, help="saved fold from the other Mac")
     parser.add_argument("--max-tick-ms", type=float, help="enforce a host-specific complete-tick p95")
+    parser.add_argument("--mesh-budget", action="append", type=mesh_budget, default=[], metavar="SIDE=MS",
+                        help="maximum p95 time to simulate and record one control at this mesh size (repeatable)")
     args = parser.parse_args()
+    limits = dict(args.mesh_budget)
+    if len(limits) != len(args.mesh_budget):
+        parser.error("Specify each mesh budget once")
     args.output.mkdir(exist_ok=False, parents=True)
     root = args.app.resolve() / "Contents"
     resources = root / "Resources"
@@ -70,6 +97,9 @@ def main():
     meshes = report["viewer"]["pandaMeshSides"]
     if 11 not in meshes:
         raise RuntimeError("The Panda mesh menu is missing its standard resolution")
+    unknown = limits.keys() - set(meshes)
+    if unknown:
+        raise ValueError(f"Mesh budgets reference sizes absent from the viewer: {sorted(unknown)}")
     report["meshFolds"] = {}
     for side in meshes:
         if side == 11:
@@ -82,7 +112,14 @@ def main():
         if not replay["replay"] or replay["substeps"] != 1400:
             raise RuntimeError(f"Could not replay the {side} by {side} fold")
         report["meshFolds"][str(side)] = {"runtime": summary, "replay": replay}
+    checks = check_mesh_budgets(report, limits)
+    if checks:
+        report["meshPerformance"] = checks
     (out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
+    misses = [f"{side} × {side} took {row['recordedP95Ms']:.2f} ms (limit {row['limitMs']:g} ms)"
+              for side, row in checks.items() if not row["passed"]]
+    if misses:
+        raise RuntimeError("Recorded control budget exceeded. " + ". ".join(misses))
     print(json.dumps(report))
 
 
