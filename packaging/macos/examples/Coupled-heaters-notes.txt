@@ -1,0 +1,11 @@
+Coupled heaters
+
+The two temperature probes are T1 and T2. Each probe exchanges heat with its heater body. Heat flows between the two heater bodies and from each body to a common ambient boundary. Heater 1 receives a constant 1.6 W. Heater 2 receives zero. The effective power and thermal parameters describe this experiment.
+
+The source is the TCLab recording from Jeffrey Kantor's CBE30338 book.
+https://github.com/jckantor/CBE30338-book/blob/bec88ef9f6d9f8dcf1b24d87c52b5875fc1ffeb0/tclab/data/tclab-data.csv
+SHA-256 fcbca9d3ce49f22f7f9edb2ef8c8d4afa7cf71fbc10c00630a624ba3dc7cd20a
+
+Open the example in the experiment library. Choose Compare measurements and open the original CSV. Select Time in seconds, T1 and T2 in degrees Celsius, and the recorded time origin. Leave the fixed boundary and the two unmeasured heater bodies unassigned. The recorded Q1 and Q2 columns are heater commands.
+
+The model uses the first 401 readings through 400 seconds to fit shared thermal capacities and resistances for the two assemblies. The next 399 readings give RMS errors of 0.3202 °C on T1 and 0.2987 °C on T2. The data comes from one constant-input run. An independent drive and specimen would be needed to assess transfer to new conditions.

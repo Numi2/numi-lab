@@ -522,14 +522,17 @@ extension DesignStudy {
             return true
         }
         if args.first == "--make-recording-study" {
+            var args = args
+            let setupFile = args.contains("--mapping") ? args.last.map { URL(fileURLWithPath: $0) } : nil
+            let mapping = try NetworkMeasurement.Mapping.takingOption(from: &args)
             guard (5...6).contains(args.count) else { throw NetworkError("--make-recording-study PROJECT RECORDING.csv NODE OUTPUT.numistudy [FIT_END_SECONDS]") }
             let model = URL(fileURLWithPath: args[1]), csv = URL(fileURLWithPath: args[2]), dest = URL(fileURLWithPath: args[4])
             guard dest.pathExtension.lowercased() == "numistudy",
-                  ![model,csv].contains(where: { $0.resolvingSymlinksInPath().standardizedFileURL == dest.resolvingSymlinksInPath().standardizedFileURL }) else {
+                  ![model,csv,setupFile].compactMap({ $0 }).contains(where: { $0.resolvingSymlinksInPath().standardizedFileURL == dest.resolvingSymlinksInPath().standardizedFileURL }) else {
                 throw NetworkError("Choose a separate study output.")
             }
             let trace = try NetworkProject.read(model).simulate()
-            let measurement = try NetworkMeasurement(trace: trace, url: csv)
+            let measurement = try NetworkMeasurement(trace: trace, url: csv, mapping: mapping)
             var study = try measurement.makeStudy(primary: args[3])
             if args.count == 6 {
                 guard let end = Double(args[5]) else { throw NetworkError("Enter a numeric fit end time in seconds.") }

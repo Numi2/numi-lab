@@ -14,6 +14,9 @@ struct StudyTraceSource: Codable, Equatable {
     var skippedReadings: Int
     /// Present for a recording explicitly selected as the target for every candidate setting.
     var sweepRecordingReadings: Int?
+    var timeUnit: String?
+    var signalUnit: String?
+    var timeZero: StudyTimeZero?
 
     func validate(for curve: StudyCurve) throws {
         guard !file.isEmpty, sha256.count == 64, sha256.allSatisfy({ "0123456789abcdef".contains($0) }),
@@ -21,6 +24,12 @@ struct StudyTraceSource: Codable, Equatable {
               timeOffset.isFinite, (0...10001).contains(skippedReadings),
               skippedReadings + curve.time.count <= 10001, curve.time.allSatisfy({ ($0 + timeOffset).isFinite }) else {
             throw NetworkError("Invalid source information for the recorded trace.")
+        }
+        if timeUnit != nil || signalUnit != nil || timeZero != nil {
+            guard ["s", "ms"].contains(timeUnit), ["V", "mV", "°C", "K"].contains(signalUnit),
+                  let timeZero, timeZero == .firstReading || timeOffset == 0 else {
+                throw NetworkError("Invalid logger units or time origin.")
+            }
         }
         if let count = sweepRecordingReadings, !(skippedReadings + curve.time.count...10001).contains(count) {
             throw NetworkError("The recording row count does not cover its stored samples.")

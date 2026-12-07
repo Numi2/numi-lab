@@ -1847,6 +1847,13 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             .circuit: { [weak self] in self?.newCircuit() },
             .cooling: { [weak self] in self?.newHeat() },
             .heaterNetwork: { [weak self] in self?.newHeater() },
+            .coupledHeaters: { [weak self] in
+                guard let self, let resources = numiWindowAppResources() else { return }
+                do {
+                    let model = try NetworkProject.read(resources.appending(path: "Examples/Coupled heaters.numinet"))
+                    self.presentNetwork(model)
+                } catch { self.showFailure(error.localizedDescription) }
+            },
             .heater: { [weak self] in
                 do { self?.presentStudy(try DesignStudy.make(.example(.electrothermal))) }
                 catch { self?.showFailure(error.localizedDescription) }

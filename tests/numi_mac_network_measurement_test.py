@@ -80,6 +80,47 @@ def run(exe, work, windows):
         write(headers,body)
         command("--compare-network",project,source,success=False)
     source.write_bytes(good)
+    # Compare the untouched two-instrument log against an independently labelled elapsed-time file.
+    raw = work/"Device channels.csv"
+    labelled = work/"Elapsed reference.csv"
+    mapping = dict(timeColumn="ticks", timeUnit="ms", zero="firstReading", signals={
+        "heater":{"column":"Skip","unit":"K"}, "supply":{"column":"ADC","unit":"mV"}})
+    setup = work/"Column setup.json"
+    setup.write_text(json.dumps(mapping))
+    epoch = 1700000000000
+    with raw.open("w",newline="") as rf, labelled.open("w",newline="") as lf:
+        raw_writer, reference_writer = csv.writer(rf), csv.writer(lf)
+        raw_writer.writerow(["Skip","ticks","ADC","batch"])
+        reference_writer.writerow(cols)
+        for values in data:
+            heat,t,power,note = values
+            elapsed = round(t - data[0][1])
+            raw_writer.writerow([heat,epoch+elapsed,power,note])
+            reference_writer.writerow([heat,elapsed,power,note])
+    native = json.loads(command("--compare-network",project,raw,"--mapping",setup))
+    control = json.loads(command("--compare-network",project,labelled))
+    assert native["mapping"] == mapping and native["timeOffsetSeconds"] == epoch/1000
+    assert native["ignoredColumns"] == ["batch"] and native["sha256"] == hashlib.sha256(raw.read_bytes()).hexdigest()
+    for a,b in zip(native["channels"],control["channels"],strict=True):
+        for key in ("nodeID","time","rms","signedError","loggerReading","prediction","measurement","readings","excluded"):
+            assert a[key] == b[key], (key,a,b)
+        original = list(csv.DictReader(raw.open()))[a["loggerReading"]-1]
+        assert float(original["ticks"]) == a["loggerTime"] and float(original[a["sourceColumn"]]) == a["loggerValue"]
+    saved_report = work/"Saved column setup and results.json"
+    saved_report.write_text(json.dumps(native))
+    assert json.loads(command("--compare-network",project,raw,"--mapping",saved_report)) == native
+    if windows:
+        ui = json.loads(command("--check-network-measurements",project,raw,work/"Mapped columns.png","--mapping",saved_report))
+        assert ui["source"] == native["sha256"] and len(ui["jumps"]) == 2
+    for key, bad in (("missing", {"column":"absent","unit":"K"}),("reused",{"column":"ADC","unit":"K"}),
+                     ("bad unit",{"column":"Skip","unit":"mV"}),("clock",{"column":"ticks","unit":"K"})):
+        changed = {**mapping,"signals":{**mapping["signals"],"heater":bad}}
+        setup.write_text(json.dumps(changed))
+        command("--compare-network",project,raw,"--mapping",setup,success=False)
+    setup.write_text(json.dumps({**mapping, "signals":{"deleted":{"column":"Skip","unit":"K"}}}))
+    command("--compare-network",project,raw,"--mapping",setup,success=False)
+    setup.write_text(json.dumps(mapping))
+    command("--compare-network",project,raw,success=False)
     # Fixed, scheduled boundaries are discontinuous, so only exact output times qualify.
     opted=work/"Scheduled.numinet"
     model["version"]=2

@@ -1,6 +1,6 @@
 set(numi_mac_resources "${CMAKE_CURRENT_BINARY_DIR}/generated/numi-mac")
 set(numi_mac_contents "Numi Lab.app/Contents")
-set(NUMI_MAC_BUILD_NUMBER "63" CACHE STRING "Numi Lab Mac app build number")
+set(NUMI_MAC_BUILD_NUMBER "64" CACHE STRING "Numi Lab Mac app build number")
 configure_file(packaging/macos/Info.plist.in "${numi_mac_resources}/Info.plist" @ONLY)
 
 option(NUMI_MAC_AOT_PIPELINES "Include precompiled Metal pipelines in Numi Lab.app" ON)
@@ -38,6 +38,7 @@ add_custom_command(
 install(DIRECTORY "${numi_panda_project}" DESTINATION "${numi_mac_contents}/Resources/Examples"
         COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
 install(FILES "${numi_mac_examples}/Measured lift.numibench" "${numi_mac_examples}/Lift-data-notice.txt"
+              "${numi_mac_examples}/Coupled heaters.numinet" "${numi_mac_examples}/Coupled-heaters-notes.txt"
               "${numi_mac_examples}/Mounted Panda.numieffort" "${numi_mac_examples}/Panda-data-notice.txt"
         DESTINATION "${numi_mac_contents}/Resources/Examples" COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
 

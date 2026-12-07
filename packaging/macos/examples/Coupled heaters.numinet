@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "domain": "thermal",
+  "duration": 800,
+  "steps": 3200,
+  "nodes": [
+    {
+      "id": "sensor1",
+      "name": "T1",
+      "initial": 23.81,
+      "source": 0,
+      "capacity": 1.381385106706545
+    },
+    {
+      "id": "body1",
+      "name": "Heater 1",
+      "initial": 23.81,
+      "source": 1.6,
+      "capacity": 5.634514010304636
+    },
+    {
+      "id": "sensor2",
+      "name": "T2",
+      "initial": 23.48,
+      "source": 0,
+      "capacity": 1.381385106706545
+    },
+    {
+      "id": "body2",
+      "name": "Heater 2",
+      "initial": 23.48,
+      "source": 0,
+      "capacity": 5.634514010304636
+    },
+    {
+      "id": "ambient",
+      "name": "Ambient",
+      "initial": 23.645,
+      "source": 0
+    }
+  ],
+  "links": [
+    {
+      "from": "body1",
+      "to": "sensor1",
+      "resistance": 26.880028094620503
+    },
+    {
+      "from": "body1",
+      "to": "ambient",
+      "resistance": 27.18980537082514
+    },
+    {
+      "from": "body2",
+      "to": "sensor2",
+      "resistance": 26.880028094620503
+    },
+    {
+      "from": "body2",
+      "to": "ambient",
+      "resistance": 27.18980537082514
+    },
+    {
+      "from": "body1",
+      "to": "body2",
+      "resistance": 47.04271364203121
+    }
+  ]
+}

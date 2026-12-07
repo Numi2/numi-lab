@@ -32,7 +32,7 @@ enum NumiRecentDocuments {
 @MainActor
 final class NumiStartWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     enum Example: CaseIterable {
-        case lift, measuredLift, pendulum, mechanism, viewer, panda, effort, cloth, circuit, cooling, heaterNetwork, heater, fit
+        case lift, measuredLift, pendulum, mechanism, viewer, panda, effort, cloth, circuit, cooling, heaterNetwork, coupledHeaters, heater, fit
 
         var description: (group: Category, title: String, keywords: String) {
             switch self {
@@ -46,6 +46,7 @@ final class NumiStartWindow: NSObject, NSTableViewDataSource, NSTableViewDelegat
             case .cloth: return (.robotics, "Fold a towel with Panda (experimental)", "deformable fabric fingertips force contact Franka")
             case .circuit: return (.electrical, "Explore an RC circuit", "electrical resistor capacitor voltage SPICE network")
             case .cooling: return (.thermal, "Simulate a cooling block", "heat temperature thermal network ambient")
+            case .coupledHeaters: return (.thermal, "Explore heat transfer between two heaters", "TCLab two sensors measured temperature logger thermal coupling")
             case .heaterNetwork: return (.thermal, "Simulate a resistive heater", "electrothermal Joule heating circuit network")
             case .heater: return (.thermal, "Study heater resistance and temperature limits", "35 °C design sweep electrothermal")
             case .fit: return (.thermal, "Fit a heater step from CSV…", "measurement data log thermal identification")

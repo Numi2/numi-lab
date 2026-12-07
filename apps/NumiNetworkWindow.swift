@@ -106,15 +106,16 @@ private final class NetworkSession: ObservableObject {
         sample = reading.nearestFrame
         inspectionRequest += 1
     }
-    func loadMeasurement(_ url: URL) async throws {
+    func loadMeasurement(_ input: NetworkMeasurement.Input) async throws {
         guard let trace else { throw NetworkError("Run the network before comparing measurements.") }
         let started = revision
-        let (input, result) = try await Task.detached(priority: .userInitiated) {
-            let input = try NetworkMeasurement.Input(url)
-            return (input, try NetworkMeasurement(trace: trace, input: input))
+        let result = try await Task.detached(priority: .userInitiated) {
+            try NetworkMeasurement(trace: trace, input: input)
         }.value
         guard revision == started else { return }
-        measurementInput = input
+        var attached = input
+        attached.mapping = result.report.mapping
+        measurementInput = attached
         showMeasurement(result, trace: trace)
     }
     func clearMeasurement() {
@@ -148,17 +149,36 @@ private final class NetworkSession: ObservableObject {
             status = "Saved " + url.lastPathComponent
         } catch { status = error.localizedDescription }
     }
-    func chooseMeasurement() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.commaSeparatedText]
-        panel.message = "Choose a time column in s or ms and node readings labelled in V, mV, °C or K."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+    func chooseMeasurement(editing: Bool = false) {
+        guard let trace, !busy else { return }
+        var url: URL?
+        if !editing {
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.commaSeparatedText]
+            panel.message = "Choose the original logger CSV to compare with this network."
+            guard panel.runModal() == .OK, let selected = panel.url else { return }
+            url = selected
+        }
+        let previous = measurementInput
         busy = true
         let started = revision
         Task {
             defer { busy = false }
-            do { try await loadMeasurement(url) }
-            catch { if revision == started { status = error.localizedDescription } }
+            do {
+                var input: NetworkMeasurement.Input
+                if let url { input = try await Task.detached { try NetworkMeasurement.Input(url) }.value }
+                else if let previous { input = previous }
+                else { return }
+                guard revision == started else { return }
+                let automatic = try? NetworkMeasurement.Mapping.automatic(input.csv, model: trace.project)
+                if editing || automatic == nil {
+                    let initial = input.mapping ?? automatic
+                    let panel = NetworkColumnPanel(input: input, model: trace.project, initial: initial)
+                    guard let selected = panel.choose() else { return }
+                    input.mapping = selected
+                }
+                try await loadMeasurement(input)
+            } catch { if revision == started { status = error.localizedDescription } }
         }
     }
     @Published var trace: NetworkTrace?
@@ -299,6 +319,133 @@ private final class NetworkSession: ObservableObject {
     }
 }
 
+@MainActor
+private final class NetworkColumnPanel: NSObject {
+    typealias Mapping = NetworkMeasurement.Mapping
+    let input: NetworkMeasurement.Input, model: NetworkProject
+    private let clock = NSPopUpButton(), clockUnit = NSPopUpButton(), zero = NSPopUpButton()
+    private var columns = [NSPopUpButton](), units = [NSPopUpButton]()
+    private let alert = NSAlert()
+
+    init(input: NetworkMeasurement.Input, model: NetworkProject, initial: Mapping?) {
+        self.input = input
+        self.model = model
+        super.init()
+        let headers = input.csv.headers
+        clock.addItems(withTitles: headers)
+        clockUnit.addItems(withTitles: ["Choose unit", "s", "ms"])
+        zero.addItems(withTitles: ["As recorded", "First reading is zero"])
+        var rows: [[NSView]] = [[NSTextField(labelWithString: "Time column"), clock, clockUnit],
+                                [NSTextField(labelWithString: "Time origin"), zero, NSView()]]
+        for node in model.nodes {
+            let column = NSPopUpButton(), unit = NSPopUpButton()
+            column.addItem(withTitle: "Skip")
+            for header in headers {
+                column.menu?.addItem(NSMenuItem(title: header, action: nil, keyEquivalent: ""))
+            }
+            unit.addItems(withTitles: ["Choose unit"] + Mapping.units(for: node, in: model))
+            column.tag = columns.count
+            column.target = self
+            column.action = #selector(columnChanged(_:))
+            columns.append(column)
+            units.append(unit)
+            let label = NSTextField(labelWithString: node.name)
+            label.toolTip = node.id
+            label.lineBreakMode = .byTruncatingTail
+            label.widthAnchor.constraint(lessThanOrEqualToConstant: 145).isActive = true
+            rows.append([label, column, unit])
+        }
+        clock.tag = -1
+        clock.target = self
+        clock.action = #selector(columnChanged(_:))
+        for picker in [clock] + columns {
+            picker.widthAnchor.constraint(equalToConstant: 195).isActive = true
+        }
+        let grid = NSGridView(views: rows)
+        grid.rowSpacing = 6
+        grid.frame.size = grid.fittingSize
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: grid.frame.width + 18,
+                                                height: min(grid.frame.height, 335)))
+        scroll.documentView = grid
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        grid.scrollToVisible(clock.frame)
+        alert.accessoryView = scroll
+        alert.messageText = "Match logger columns to the model"
+        alert.informativeText = input.file + " · Select the source units and the clock used for this run."
+        alert.addButton(withTitle: "Compare")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Load saved setup…")
+        if let initial { apply(initial) }
+        else {
+            if let t = headers.firstIndex(where: { ["time","t","timestamp","time_s"].contains(NetworkMeasurement.fields($0).name.lowercased()) }) {
+                clock.selectItem(at: t)
+            }
+            columnChanged(clock)
+            for (i,node) in model.nodes.enumerated() {
+                let matches = headers.indices.filter { index in
+                    let name = NetworkMeasurement.fields(headers[index]).name
+                    return index != clock.indexOfSelectedItem && (name == node.id || name == node.name)
+                }
+                if matches.count == 1 { columns[i].selectItem(at: matches[0] + 1) }
+                columnChanged(columns[i])
+            }
+        }
+    }
+
+    @objc private func columnChanged(_ picker: NSPopUpButton) {
+        let time = picker.tag == -1, unit = time ? clockUnit : units[picker.tag]
+        let selected = time || picker.indexOfSelectedItem > 0
+        unit.isEnabled = selected
+        unit.selectItem(at: 0)
+        if selected, let title = picker.titleOfSelectedItem, let label = NetworkMeasurement.fields(title).unit,
+           unit.indexOfItem(withTitle: label) > 0 { unit.selectItem(withTitle: label) }
+    }
+
+    private func apply(_ mapping: Mapping) {
+        clock.selectItem(withTitle: mapping.timeColumn)
+        clockUnit.selectItem(withTitle: mapping.timeUnit)
+        zero.selectItem(at: mapping.zero == .firstReading ? 1 : 0)
+        for (i,node) in model.nodes.enumerated() {
+            let signal = mapping.signals[node.id]
+            let index = signal.flatMap { input.csv.headers.firstIndex(of: $0.column) }
+            columns[i].selectItem(at: index.map { $0 + 1 } ?? 0)
+            columnChanged(columns[i])
+            if let signal { units[i].selectItem(withTitle: signal.unit) }
+        }
+    }
+
+    func selection() throws -> Mapping {
+        let headers = input.csv.headers
+        var signals = [String:Mapping.Signal]()
+        for (i,node) in model.nodes.enumerated() where columns[i].indexOfSelectedItem > 0 {
+            signals[node.id] = .init(column: headers[columns[i].indexOfSelectedItem - 1],
+                                     unit: units[i].titleOfSelectedItem ?? "")
+        }
+        let mapping = Mapping(timeColumn: headers[clock.indexOfSelectedItem], timeUnit: clockUnit.titleOfSelectedItem ?? "",
+                              zero: zero.indexOfSelectedItem == 1 ? .firstReading : .recorded, signals: signals)
+        try mapping.validate(headers: headers, model: model)
+        return mapping
+    }
+
+    func choose() -> Mapping? {
+        while true {
+            let action = alert.runModal()
+            do {
+                if action == .alertFirstButtonReturn { return try selection() }
+                guard action == .alertThirdButtonReturn else { return nil }
+                let picker = NSOpenPanel()
+                picker.allowedContentTypes = [.json]
+                picker.message = "Choose a previous network comparison report or column setup."
+                guard picker.runModal() == .OK, let url = picker.url else { continue }
+                let mapping = try Mapping.read(url)
+                try mapping.validate(headers: input.csv.headers, model: model)
+                apply(mapping)
+            } catch { alert.informativeText = error.localizedDescription }
+        }
+    }
+}
+
 private struct NetworkWorkbench: View {
     @ObservedObject var session: NetworkSession
     var domain: NetworkDomain { session.draft.domain }
@@ -431,16 +578,21 @@ private struct NetworkWorkbench: View {
                                         Button("Largest error · \(reading.name) · \(abs(reading.signedError).formatted()) \(reading.unit)") { session.inspect(reading) }
                                     }
                                     Divider()
+                                    Button("Edit column setup…") { session.chooseMeasurement(editing: true) }
+                                        .disabled(session.busy)
                                     Button("Save comparison report…") { session.saveMeasurementReport() }
                                     Button("Remove recording") { session.clearMeasurement() }
                                 }
                             } else if session.attachedRecordingName != nil {
+                                Button("Edit column setup…") { session.chooseMeasurement(editing: true) }.disabled(session.busy)
                                 Button("Remove recording") { session.clearMeasurement() }
                             }
                         }
                         if let report = session.measurement?.report,
                            let reading = report.channels.first(where: { $0.nodeID == trace.project.nodes[channel].id }) {
-                            Text("\(report.file) · \(reading.name)").font(.callout)
+                            Text("\(report.file) · \(reading.sourceColumn) → \(reading.name)").font(.callout)
+                            Text("Logger reading \(reading.loggerReading) · \(reading.loggerTime.formatted(.number.precision(.significantDigits(1...15)))) \(report.mapping.timeUnit)")
+                                .font(.caption).textSelection(.enabled)
                             if !report.ignoredColumns.isEmpty {
                                 Text("Unmatched columns · " + report.ignoredColumns.joined(separator:", "))
                                     .font(.caption).lineLimit(1).help(report.ignoredColumns.joined(separator:", "))
@@ -507,7 +659,7 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
         get { session.onStudy }
         set { session.onStudy = newValue }
     }
-    static func checkMeasurement(_ project: NetworkProject, csv: URL, snapshot: URL, settings: Bool = false, cutoff: Double? = nil) throws {
+    static func checkMeasurement(_ project: NetworkProject, csv: URL, snapshot: URL, settings: Bool = false, cutoff: Double? = nil, mapping: NetworkMeasurement.Mapping? = nil) throws {
         let application = NSApplication.shared
         application.setActivationPolicy(.accessory)
         application.finishLaunching()
@@ -526,7 +678,13 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
                     source = temp.appendingPathComponent(csv.lastPathComponent)
                     try FileManager.default.copyItem(at: csv, to: source)
                 }
-                try await editor.session.loadMeasurement(source)
+                var input = try NetworkMeasurement.Input(source)
+                if let mapping {
+                    let panel = NetworkColumnPanel(input: input, model: project, initial: mapping)
+                    input.mapping = try panel.selection()
+                    guard input.mapping == mapping else { throw NetworkError("The column picker changed the setup.") }
+                }
+                try await editor.session.loadMeasurement(input)
                 guard let measurement = editor.session.measurement else { throw NetworkError("Measurement failed to open.") }
                 if settings {
                     try FileManager.default.removeItem(at: source)

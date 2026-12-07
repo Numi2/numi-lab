@@ -3824,10 +3824,15 @@ private enum TaskRolloutMain {
         let bundleDefault = resources != nil && (rawArguments.count == 1 || bundleCheck)
         do {
             let args = Array(rawArguments.dropFirst())
-            if (args.first == "--check-network-measurements" && args.count == 4) || (args.first == "--check-recording-study-window" && (4...5).contains(args.count)) {
+            if args.first == "--check-network-measurements" || args.first == "--check-recording-study-window" {
+                var args = args
+                let mapping = try NetworkMeasurement.Mapping.takingOption(from: &args)
+                guard args.count == 4 || (args.first == "--check-recording-study-window" && args.count == 5) else {
+                    throw NetworkError("Supply a network, a recording CSV and a snapshot path.")
+                }
                 let model = try NetworkProject.read(URL(fileURLWithPath:args[1]))
                 try MainActor.assumeIsolated {
-                    try NumiNetworkWindow.checkMeasurement(model, csv:URL(fileURLWithPath:args[2]), snapshot:URL(fileURLWithPath:args[3]), settings:args.first == "--check-recording-study-window", cutoff:args.count == 5 ? Double(args[4]) : nil)
+                    try NumiNetworkWindow.checkMeasurement(model, csv:URL(fileURLWithPath:args[2]), snapshot:URL(fileURLWithPath:args[3]), settings:args.first == "--check-recording-study-window", cutoff:args.count == 5 ? Double(args[4]) : nil, mapping:mapping)
                 }
                 return
             }
