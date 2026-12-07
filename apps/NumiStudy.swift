@@ -222,6 +222,12 @@ struct DesignStudy: Codable {
         let fresh = try execute(replaying:true)
         let tolerance = robot == nil ? 1e-10 : 0.0001
         for (old, new) in zip(runs, fresh.runs) {
+            if let saved = old.diagnostics, saved.stepMatrixBuilds != nil || saved.cachedSplitStepSizes != nil {
+                guard let current = new.diagnostics, saved.stepMatrixBuilds == current.stepMatrixBuilds,
+                      saved.cachedSplitStepSizes == current.cachedSplitStepSizes else {
+                    throw NetworkError("Replay differs in solver diagnostics for "+parameter+".")
+                }
+            }
             if version>=3 {
                 guard let a=old.diagnostics,let b=new.diagnostics,a.solver==b.solver,a.steps==b.steps,
                       a.minimumStep==b.minimumStep,a.maximumStep==b.maximumStep,a.inputEvents==b.inputEvents,

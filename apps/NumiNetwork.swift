@@ -149,6 +149,23 @@ struct NetworkProject: Codable, Equatable {
             }
         }
         let advance = try blocks(dt)
+        // A fixed model's left-hand matrix depends only on the exact substep length.
+        // Keep the usual grid factor and a bounded set for splits at input events.
+        var splitFactors: [(interval: Double, blocks: [NetworkBlock])] = []
+        var nextSlot = 0, matrixBuilds = 1
+        func factors(for h: Double) throws -> [NetworkBlock] {
+            if h == dt { return advance }
+            if let hit = splitFactors.first(where: { $0.interval == h }) { return hit.blocks }
+            let result = try blocks(h)
+            matrixBuilds += 1
+            if splitFactors.count < 8 {
+                splitFactors.append((h, result))
+            } else {
+                splitFactors[nextSlot] = (h, result)
+                nextSlot = (nextSlot + 1) % splitFactors.count
+            }
+            return result
+        }
         let scheduled = nodes.indices.filter { nodes[$0].input != nil }
         let events = Set(scheduled.flatMap { nodes[$0].input!.events }.filter { $0 > 0 && $0 <= duration }).sorted()
         guard events.count <= 100000 else { throw NetworkError("Use up to 100,000 distinct input knots per experiment.") }
@@ -183,7 +200,7 @@ struct NetworkProject: Codable, Equatable {
                 let h=whole ? dt : to-from
                 guard h>0 else { return }
                 inputs(to,before:true)
-                try step(whole ? advance : blocks(h))
+                try step(factors(for: h))
                 diagnostics.steps += 1
                 diagnostics.minimumStep=min(diagnostics.minimumStep,h); diagnostics.maximumStep=max(diagnostics.maximumStep,h)
                 from=to
@@ -197,6 +214,8 @@ struct NetworkProject: Codable, Equatable {
             if from<end { try advanceTo(end,whole:from==start) }
             rows.append(state)
         }
+        diagnostics.stepMatrixBuilds = matrixBuilds
+        diagnostics.cachedSplitStepSizes = splitFactors.count
         diagnostics.maximumRelativeResidual=residual
         return NetworkTrace(project:self,rows:rows,diagnostics:diagnostics)
     }
@@ -350,6 +369,15 @@ struct NetworkTrace {
     }
 
     static func command(_ args: [String]) throws -> Bool {
+        if args.first == "--network-diagnostics" {
+            guard args.count == 2 else { throw NetworkError("--network-diagnostics PROJECT") }
+            let model = try NetworkProject.read(URL(fileURLWithPath: args[1]))
+            let diagnostics = try model.simulate().diagnostics
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            print(String(decoding: try encoder.encode(diagnostics), as: UTF8.self))
+            return true
+        }
         guard let kind = args.first, ["--new-network","--run-network","--verify-network","--compare-network"].contains(kind) else { return false }
         guard args.count == 3 else { throw NetworkError("Use --new-network thermal|electrical|electrothermal PROJECT or --run-network/--verify-network/--compare-network PROJECT CSV.") }
         let output = URL(fileURLWithPath: args[2])
