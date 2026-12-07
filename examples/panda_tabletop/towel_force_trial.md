@@ -91,3 +91,16 @@ python3 towel_force_trial.py compare fold.json trial.json --report fingertip-rep
 Open the .numicloth recording from Finder or File → Open Model or Project. For an existing JSON recording, choose File → Towel Physics and open it there. Choose **Import comparison…**. Select a finger to scrub its force trace, jump to its simulated peak, or inspect its largest force or pad-position error. The scene and inspector use the same recording time. Trial forces are signed world-frame averages over each simulation interval. The initial frame has no force interval. Open the limits badge for the four declared thresholds and scores. Choose **Export CSV…** to save both fingers’ signed components, magnitudes and synchronized errors for the full recording. Missing force intervals are empty cells.
 
 Set `trial_kind` in the acquisition manifest to `hardware` for a physical acquisition or `synthetic_fixture` for generated inputs. Older manifests are displayed as unspecified. A report contains both synchronized traces and the SHA-256 of its reference recording. Comparisons outside the declared limits can still be inspected.
+
+## Qualifying the mounted sensors with known loads
+
+Keep the robot stationary and the control outputs disabled. Test the load path with both pads, adapters, cables and conditioners in their operating configuration. Use an independently calibrated force reference. Challenge the positive and negative local x, y and z directions of each pad in turn, with the other pad free. Use loads spanning the intended working range and include the neighbourhood of 0.7 N. Include the magnitude and direction uncertainty of the reference force.
+
+Copy towel_mount.template.json to mount-plan.json. Enter the signed reference forces, their vector uncertainties in newtons, the reference instrument or mass and fixture identification, and the allowed vector error, cross-talk, return-to-zero drift and RMS noise. Declare the limits and time windows before looking at readings. Each eight-second capture starts with a hardware arm pulse. Keep the pad unloaded in the first window, apply a stable known load in the middle window and remove it before the final window. The default windows are 0.5–1.5 s, 4.5–5.5 s and 6.5–7.5 s after the arm pulse. No robot motion or command acknowledgements are required for static checks.
+
+For each trial, use the same rig.json as the fold and the capture folder specified in the plan. For example:
+
+    python3 capture_towel_daq.py record rig.json checks/left-x-negative
+    python3 check_towel_mount.py mount-plan.json mounted-results.json
+
+The report contains the six signed components for each applied load. The loaded-pad error includes the stated reference uncertainty. Cross-talk is the change at the opposite pad. Return-to-zero is the larger drift of the two pads. Noise is the largest three-axis RMS excursion within any stationary window. The checker verifies source hashes and continuity, expects one physical DAQ and one rig calibration, and requires all twelve signed directions. Use an additional unloaded motion repeat to quantify dynamic fixture subtraction. Preserve this static report, the blank-run residual, the raw fold and the acquisition metadata together.

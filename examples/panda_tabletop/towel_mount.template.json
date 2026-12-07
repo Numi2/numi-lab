@@ -1,0 +1,109 @@
+{
+  "load_reference": "",
+  "windows_s": [
+    [
+      0.5,
+      1.5
+    ],
+    [
+      4.5,
+      5.5
+    ],
+    [
+      6.5,
+      7.5
+    ]
+  ],
+  "limits": {
+    "loaded_error_N": null,
+    "opposite_pad_N": null,
+    "zero_return_N": null,
+    "noise_rms_N": null
+  },
+  "trials": [
+    {
+      "capture": "checks/left-x-negative",
+      "side": "left",
+      "axis": "x",
+      "force_N": null,
+      "reference_uncertainty_N": null
+    },
+    {
+      "capture": "checks/left-x-positive",
+      "side": "left",
+      "axis": "x",
+      "force_N": null,
+      "reference_uncertainty_N": null
+    },
+    {
+      "capture": "checks/left-y-negative",
+      "side": "left",
+      "axis": "y",
+      "force_N": null,
+      "reference_uncertainty_N": null
+    },
+    {
+      "capture": "checks/left-y-positive",
+      "side": "left",
+      "axis": "y",
+      "force_N": null,
+      "reference_uncertainty_N": null
+    },
+    {
+      "capture": "checks/left-z-negative",
+      "side": "left",
+      "axis": "z",
+      "force_N": null,
+      "reference_uncertainty_N": null
+    },
+    {
+      "capture": "checks/left-z-positive",
+      "side": "left",
+      "axis": "z",
+      "force_N": null,
+      "reference_uncertainty_N": null
+    },
+    {
+      "capture": "checks/right-x-negative",
+      "side": "right",
+      "axis": "x",
+      "force_N": null,
+      "reference_uncertainty_N": null
+    },
+    {
+      "capture": "checks/right-x-positive",
+      "side": "right",
+      "axis": "x",
+      "force_N": null,
+      "reference_uncertainty_N": null
+    },
+    {
+      "capture": "checks/right-y-negative",
+      "side": "right",
+      "axis": "y",
+      "force_N": null,
+      "reference_uncertainty_N": null
+    },
+    {
+      "capture": "checks/right-y-positive",
+      "side": "right",
+      "axis": "y",
+      "force_N": null,
+      "reference_uncertainty_N": null
+    },
+    {
+      "capture": "checks/right-z-negative",
+      "side": "right",
+      "axis": "z",
+      "force_N": null,
+      "reference_uncertainty_N": null
+    },
+    {
+      "capture": "checks/right-z-positive",
+      "side": "right",
+      "axis": "z",
+      "force_N": null,
+      "reference_uncertainty_N": null
+    }
+  ]
+}

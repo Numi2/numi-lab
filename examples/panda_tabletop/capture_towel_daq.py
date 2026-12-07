@@ -97,6 +97,24 @@ def record(config_path, output):
     (output / "capture.json").write_text(json.dumps(receipt, indent=2) + "\n")
 
 
+def bridge_samples(raw, config):
+    with raw.open(newline="") as f:
+        rows = csv.DictReader(f)
+        ensure(rows.fieldnames == FIELDS, "Unexpected DAQ channel order")
+        for i, row in enumerate(rows):
+            ensure(int(row["sample"]) == i, "Missing ADC sample")
+            values = [float(row[k]) for k in FIELDS[1:]]
+            ensure(all(math.isfinite(v) and abs(v) < 9.99 for v in values), "Clipped or invalid voltage")
+            forces = []
+            for j, side in enumerate(SIDES):
+                gauges = values[j*6:j*6+6]
+                limits = config[side].get("bridge_limit_V", [9.99] * 6)
+                ensure(all(abs(v) < rail for v, rail in zip(gauges, limits)), "Conditioner channel saturated")
+                forces.extend(config[side]["force_sign"] * sum(a*b for a, b in zip(row, gauges))
+                              for row in config[side]["force_N_per_V"])
+            yield i, values[-1], forces
+
+
 def decode(directory, destination):
     config, _ = read_config(directory / "rig.json")
     receipt = json.loads((directory / "capture.json").read_text())
@@ -107,29 +125,15 @@ def decode(directory, destination):
     ensure(math.isfinite(rate) and rate >= 2000, "Insufficient time resolution")
     edges, loads = [], []
     high = False
-    with raw.open(newline="") as f:
-        rows = csv.DictReader(f)
-        ensure(rows.fieldnames == FIELDS, "Unexpected DAQ channel order")
-        for i, row in enumerate(rows):
-            ensure(int(row["sample"]) == i, "Missing ADC sample")
-            values = [float(row[k]) for k in FIELDS[1:]]
-            ensure(all(math.isfinite(v) and abs(v) < 9.99 for v in values), "Clipped or invalid voltage")
-            ack = values[-1]
-            if i == 0:
-                ensure(ack <= 0.8, "Acknowledgement line must start low")
-            if not high and ack >= 2.0:
-                edges.append(i)
-                high = True
-            elif high and ack <= 0.8:
-                high = False
-            forces = []
-            for j, side in enumerate(SIDES):
-                gauges = values[j*6:j*6+6]
-                limits = config[side].get("bridge_limit_V", [9.99] * 6)
-                ensure(all(abs(v) < rail for v, rail in zip(gauges, limits)), "Conditioner channel saturated")
-                forces.extend(config[side]["force_sign"] * sum(a*b for a, b in zip(row, gauges))
-                              for row in config[side]["force_N_per_V"])
-            loads.append(forces)
+    for i, ack, forces in bridge_samples(raw, config):
+        if i == 0:
+            ensure(ack <= 0.8, "Acknowledgement line must start low")
+        if not high and ack >= 2.0:
+            edges.append(i)
+            high = True
+        elif high and ack <= 0.8:
+            high = False
+        loads.append(forces)
     ensure(len(loads) == receipt["samples"] and len(edges) == 350, "Expected a complete trial with 350 acknowledgements")
     ensure(edges[0]/rate >= 0.05 and (len(loads)-1-edges[0])/rate >= 7.0,
            "Capture needs a pre-trigger baseline and the complete fold")
