@@ -447,10 +447,10 @@ enum PandaMeasurementKit {
         let output = Pipe()
         process.standardOutput = output
         process.standardError = output
-        try process.run()
+        let completion = try NumiChildProcess(launching: process)
         let message = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        process.waitUntilExit()
+        completion.wait()
         guard process.terminationReason == .exit, [0, 2].contains(process.terminationStatus),
               let receipt = try? JSONDecoder().decode(TrialReceipt.self, from: Data(message.utf8)),
               receipt.within_limits == (process.terminationStatus == 0) else {
