@@ -225,7 +225,8 @@ and Ninja:
 ```
 
 The command checks the packaged app on Metal before writing a signed
-local-preview ZIP and a SHA-256 checksum.
+local-preview ZIP and a SHA-256 checksum. Its workbench checks use Python 3.10
+or newer. Set `NUMI_MAC_TEST_PYTHON` to select an installed interpreter.
 The default package includes precompiled Metal pipelines for the base M1
 through M5 GPUs and a shader library for runtime compilation. To build a
 smaller local preview that compiles pipelines on first use, configure CMake

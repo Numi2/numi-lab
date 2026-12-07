@@ -15,9 +15,25 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/numi-workbench.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 
+# The workbench Python API declares Python 3.10 or newer.
+python=${NUMI_MAC_TEST_PYTHON:-python3}
+if ! "$python" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+    if [ -n "${NUMI_MAC_TEST_PYTHON:-}" ]; then
+        echo 'NUMI_MAC_TEST_PYTHON must select Python 3.10 or newer.' >&2
+        exit 1
+    fi
+    cat > "$work/find-python.cmake" <<'CMAKE'
+cmake_minimum_required(VERSION 3.28)
+find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+file(WRITE "${CMAKE_CURRENT_LIST_DIR}/python-path" "${Python3_EXECUTABLE}")
+CMAKE
+    cmake -P "$work/find-python.cmake"
+    python=$(cat "$work/python-path")
+fi
+
 if [ -x "$app/Contents/Helpers/numi-panda-cloth" ]; then
-    python3 "$repo/tests/numi_mac_cloth_storage_test.py" "$app"
-    python3 "$repo/tests/numi_mac_towel_peaks_test.py" "$app"
+    "$python" "$repo/tests/numi_mac_cloth_storage_test.py" "$app"
+    "$python" "$repo/tests/numi_mac_towel_peaks_test.py" "$app"
 fi
 
 source="$repo/assets/window/bench-pendulum.urdf"
@@ -37,7 +53,7 @@ for trial in original repeat control zero-gravity; do
         > "$work/$trial.json"
 done
 cmp "$work/original.tsv" "$work/repeat.tsv"
-python3 - "$work" <<'PY'
+"$python" - "$work" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -68,7 +84,7 @@ sed '/<geom name="pedestal_sphere"/i\
 ' "$repo/tests/fixtures/workbench_mjcf_contact.xml" > "$work/moving-parent.xml"
 "$compiler" --mjcf "$work/moving-parent.xml" --effort 0 \
     --output "$work/moving-parent.numiproject" --metallib "$library"
-PYTHONPATH="$repo/python/metalrobo" python3 - "$work" "$rollout" "$library" <<'PY'
+PYTHONPATH="$repo/python/metalrobo" "$python" - "$work" "$rollout" "$library" <<'PY'
 import csv
 import hashlib
 from pathlib import Path
@@ -170,7 +186,7 @@ if "$compiler" --mjcf "$work/cartesian.xml" --output "$work/unsupported.numiproj
     exit 1
 fi
 grep -qi 'connect' "$work/cartesian.log"
-python3 - "$work" <<'PY_TEST'
+"$python" - "$work" <<'PY_TEST'
 import json
 import math
 from pathlib import Path
