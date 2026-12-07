@@ -3651,13 +3651,13 @@ static MRTaskRolloutHandle* createWorldPackRun(
     const char* reality_program_pack_path,
     const MRTaskRolloutConfigC* config,
     const MRTaskVisualObservationConfigC* visual_sensor,
-    const char* metallib_path
+    const char* metallib_path,
+    const metalrobo::TaskPack* configuredTask
 ) {
     if (config == nullptr ||
         world_pack_path == nullptr ||
         world_pack_path[0] == '\0' ||
-        task_pack_path == nullptr ||
-        task_pack_path[0] == '\0' ||
+        (configuredTask == nullptr && (task_pack_path == nullptr || task_pack_path[0] == '\0')) ||
         robot_actuator_pack_path == nullptr ||
         robot_actuator_pack_path[0] == '\0' ||
         sensor_program_pack_path == nullptr ||
@@ -3671,12 +3671,12 @@ static MRTaskRolloutHandle* createWorldPackRun(
 
     MRTaskRolloutHandle* result = nullptr;
     const int status = translateErrors([&] {
-        metalrobo::TaskPack task;
+        metalrobo::TaskPack task = configuredTask ? *configuredTask : metalrobo::TaskPack{};
         metalrobo::RobotActuatorPack actuators;
         metalrobo::SensorProgramPack sensors;
         metalrobo::RealityProgramPack reality;
-        const metalrobo::LearningPackResult taskLoaded =
-            metalrobo::readTaskPack(task_pack_path, task);
+        const auto taskLoaded = configuredTask ? metalrobo::validateTaskPack(task)
+                                               : metalrobo::readTaskPack(task_pack_path, task);
         const metalrobo::LearningPackResult actuatorLoaded =
             metalrobo::readRobotActuatorPack(
                 robot_actuator_pack_path, actuators);
@@ -3743,8 +3743,8 @@ static MRTaskRolloutHandle* createWorldPackRun(
     return status == 0 ? result : nullptr;
 }
 
-MRTaskRolloutHandle* mr_create_task_rollout(
-    const MRRunManifestC* manifest
+static MRTaskRolloutHandle* createTaskRolloutFromManifest(
+    const MRRunManifestC* manifest, const metalrobo::TaskPack* configuredTask
 ) {
     if (manifest == nullptr) {
         gLastError = "run manifest is null.";
@@ -3806,7 +3806,8 @@ MRTaskRolloutHandle* mr_create_task_rollout(
             manifest->reality_program_pack_path,
             &manifest->profile,
             manifest->visual_sensor_program,
-            manifest->metallib_path
+            manifest->metallib_path,
+            configuredTask
         );
         break;
     case MR_RUN_SOURCE_PX4_X500:
@@ -3872,6 +3873,10 @@ MRTaskRolloutHandle* mr_create_task_rollout(
         }
     }
     return result;
+}
+
+MRTaskRolloutHandle* mr_create_task_rollout(const MRRunManifestC* manifest) {
+    return createTaskRolloutFromManifest(manifest, nullptr);
 }
 
 void mr_task_rollout_destroy(MRTaskRolloutHandle* handle) {
@@ -6662,3 +6667,13 @@ int mr_visit_visual_mesh(const char* path,void* context,MRVisualMeshVisitorC vis
         return 0;
     }catch(const std::exception&){return -1;}
 }
+
+namespace metalrobo {
+MRTaskRolloutHandle* createWorldTaskRollout(const MRRunManifestC& manifest, const TaskPack& task) {
+    if (manifest.source != MR_RUN_SOURCE_WORLD_PACK) {
+        gLastError = "An in-memory task requires a world-pack manifest.";
+        return nullptr;
+    }
+    return createTaskRolloutFromManifest(&manifest, &task);
+}
+} // namespace metalrobo

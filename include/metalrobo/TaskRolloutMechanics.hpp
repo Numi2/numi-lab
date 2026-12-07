@@ -2,6 +2,9 @@
 #include "metalrobo/c_api.h"
 #include "metalrobo/MetalWorld.hpp"
 namespace metalrobo {
+struct TaskPack;
+// Use an authored task in memory while loading the other world assets from the manifest.
+MR_API MRTaskRolloutHandle* createWorldTaskRollout(const MRRunManifestC& manifest, const TaskPack& task);
 // Preparing programs and the authored initial state does not integrate the world.
 MR_API MetalWorldDiagnostics prepareTaskMechanicsState(MRTaskRolloutHandle *rollout);
 MR_API MetalWorldDiagnostics prepareFirstTaskControl(MRTaskRolloutHandle *rollout, std::uint64_t revision);

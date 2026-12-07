@@ -228,21 +228,6 @@ static int simulate(int argc, char **argv) {
             stagedTask.initialActionPositions.assign(initial.begin(), initial.end());
             stagedTask.maximumEpisodeSteps = std::max(2000u, stagedTask.maximumEpisodeSteps);
             stagedTask.id = "panda_towel_experimental";
-            NSString *temp = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
-            fs::path temporary = temp.fileSystemRepresentation;
-            fs::create_directory(temporary);
-            struct Cleanup {
-                fs::path file;
-                ~Cleanup() {
-                    std::error_code ec;
-                    fs::remove(file / "towel.taskpack", ec);
-                    fs::remove(file, ec);
-                }
-            } cleanup{temporary};
-            task = (temporary / "towel.taskpack").string();
-            auto staged = writeTaskPack(stagedTask, task);
-            if (!staged.succeeded())
-                throw std::runtime_error(staged.message);
             MRRunManifestC m{};
             m.profile.environment_count = 1;
             m.profile.physics_substeps = substeps;
@@ -260,7 +245,7 @@ static int simulate(int argc, char **argv) {
             m.reality_program_pack_path = reality.c_str();
             m.metallib_path = lib.c_str();
             std::unique_ptr<MRTaskRolloutHandle, decltype(&mr_task_rollout_destroy)> handle(
-                mr_create_task_rollout(&m), mr_task_rollout_destroy);
+                createWorldTaskRollout(m, stagedTask), mr_task_rollout_destroy);
             if (!handle)
                 throw std::runtime_error(mr_last_error());
             auto h = handle.get();

@@ -37,7 +37,10 @@ static int replayPanda(char **argv) {
                [d[@"rigAssetsSHA256"] isEqual:@(rigIdentity(root, project, adapter).c_str())];
     };
     const bool previousRuntime = !sameRuntime &&
-        (matchesRuntime(@"84449bc80d091a39675e8558eba39723bb1ebd6651251b037fbdaecc3f5d87ea",
+        (matchesRuntime(@"f128e801c641e1f45730f0f7d420e7e480d0c571192f2c0e29be5ac3672a7f5e",
+                        @"08dc89463c1f626b315171e3068fafa2d2b046fe382dafc38662e9b67c37e120",
+                        "cfa4418a3ec2537157b0d2b2efd014e85e518d9cbbf67c454ade0490bf1912ea") ||
+         matchesRuntime(@"84449bc80d091a39675e8558eba39723bb1ebd6651251b037fbdaecc3f5d87ea",
                         @"a97c956f5b0d1776484b2f5a69a132e26783eb331cad764a5820740f6cd43e69",
                         "6d08f7775b670d0fdc960343801fef2f55cc44fa14154f92b9a72e9f9f65aa12") ||
          matchesRuntime(@"9192baa0dcad06393655ffbff6cd3f1c3633fd8dc99d28e8d22240858bee3e5f",

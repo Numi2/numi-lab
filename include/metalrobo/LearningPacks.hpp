@@ -157,6 +157,8 @@ struct RealityProgramPack {
 // Learning packs are deterministic, little-endian native artifacts with an
 // explicit wire version, payload length, and content fingerprint. Reads and
 // writes publish transactionally.
+[[nodiscard]] LearningPackResult validateTaskPack(const TaskPack& pack);
+
 [[nodiscard]] LearningPackResult writeTaskPack(
     const TaskPack& pack,
     const std::filesystem::path& path

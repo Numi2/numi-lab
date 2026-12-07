@@ -4274,22 +4274,3 @@ private enum TaskRolloutMain {
         }
     }
 }
-
-@MainActor
-func numiStopWindowApplication() {
-    let application = NSApplication.shared
-    application.stop(nil)
-    if let wake = NSEvent.otherEvent(
-        with: .applicationDefined,
-        location: .zero,
-        modifierFlags: [],
-        timestamp: ProcessInfo.processInfo.systemUptime,
-        windowNumber: 0,
-        context: nil,
-        subtype: 0,
-        data1: 0,
-        data2: 0
-    ) {
-        application.postEvent(wake, atStart: false)
-    }
-}

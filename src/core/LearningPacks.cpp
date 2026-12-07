@@ -2309,6 +2309,10 @@ std::uint64_t learningPackContentHash(
     return contentHash(payload);
 }
 
+LearningPackResult validateTaskPack(const TaskPack& pack) {
+    return validateTaskArtifact(pack);
+}
+
 LearningPackResult writeTaskPack(
     const TaskPack& pack,
     const std::filesystem::path& path
