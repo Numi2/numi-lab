@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 struct StudyErrorView: View {
     let comparisons: [StudyComparison]
+    @Binding var errorLimits: [String:StudyTolerance]
     let designs: [StudyComparison]
     @State private var run: Int
     @State private var choice: String
@@ -16,9 +17,10 @@ struct StudyErrorView: View {
     @Environment(\.dismiss) private var dismiss
 
     private let initialPeak: String?
-    init(comparisons: [StudyComparison], peak: String? = nil) {
+    init(comparisons: [StudyComparison], errorLimits: Binding<[String:StudyTolerance]>, peak: String? = nil, selectedID: String? = nil) {
+        _errorLimits = errorLimits
         initialPeak = peak
-        let initial = comparisons.first(where: { $0.id == peak }) ?? comparisons.first
+        let initial = comparisons.first(where: { $0.id == (peak ?? selectedID) }) ?? comparisons.first
         self.comparisons = comparisons
         var seen = Set<Int>()
         self.designs = comparisons.filter { seen.insert($0.run).inserted }
@@ -43,9 +45,11 @@ struct StudyErrorView: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let selected = current {
-                Picker("Design", selection: $run) {
-                    ForEach(designs) { c in
-                        Text("\(c.designName) · \(c.setting.formatted())").tag(c.run)
+                if designs.count > 1 {
+                    Picker("Design", selection: $run) {
+                        ForEach(designs) { c in
+                            Text("\(c.designName) · \(c.setting.formatted())").tag(c.run)
+                        }
                     }
                 }
                 Picker("Trace", selection: Binding(get: { selected.id }, set: { choice = $0 })) {
@@ -65,7 +69,13 @@ struct StudyErrorView: View {
                             cursor = detail.worst
                         }.fixedSize().disabled(index == detail.worst)
                     }
+                    StudyToleranceControls(comparison: selected, detail: detail, limits: $errorLimits, cursor: $cursor)
+                        .id(selected.id)
                     Chart {
+                        if let limit = errorLimits[selected.signal.id]?.maximum, limit > 0, limit <= detail.summary.maximum {
+                            RuleMark(y: .value("Upper error limit", limit)).foregroundStyle(.red).lineStyle(.init(dash:[4, 4]))
+                            RuleMark(y: .value("Lower error limit", -limit)).foregroundStyle(.red).lineStyle(.init(dash:[4, 4]))
+                        }
                         RuleMark(y: .value("Zero error", 0)).foregroundStyle(.secondary)
                         ForEach(chartPoints, id: \.self) { i in
                             let p = detail.rows[i]
@@ -121,7 +131,79 @@ struct StudyErrorView: View {
 }
 
 @MainActor
+private struct StudyToleranceControls: View {
+    let comparison: StudyComparison
+    let detail: StudyComparison.Detail
+    @Binding var limits: [String:StudyTolerance]
+    @Binding var cursor: Int
+    @State private var text = ""
+    @State private var message = ""
+    @State private var outside = [Int]()
+    private var rule: StudyTolerance? { limits[comparison.signal.id] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Absolute error limit")
+                TextField("Optional", text: $text)
+                    .frame(width: 96).onSubmit { apply() }
+                    .accessibilityIdentifier("study.errorLimit")
+                    .accessibilityLabel("Absolute error limit in " + comparison.signal.unit)
+                Text(comparison.signal.unit)
+                InspectPeakButton(identifier: "study.applyTolerance", usePeakShortcut: false,
+                                  explanation: "Save the absolute error limit for " + comparison.signal.label,
+                                  title: "Apply") { apply() }.fixedSize()
+                if rule != nil {
+                    Button("Clear") { limits.removeValue(forKey: comparison.signal.id) }
+                }
+            }
+            if let rule {
+                HStack {
+                    Text("\(outside.count) of \(detail.rows.count) readings exceed \(rule.maximum.formatted()) \(rule.unit)")
+                        .font(.caption.monospacedDigit())
+                    if let first = outside.first {
+                        Spacer()
+                        InspectPeakButton(identifier: "study.firstOutside", usePeakShortcut: false,
+                                          explanation: "Inspect the first reading outside the limit at \(detail.rows[first].time) s",
+                                          title: "First outside") { cursor = first }
+                            .fixedSize().disabled(cursor == first)
+                        Button {
+                            if let row = outside.last(where: { $0 < cursor }) { cursor = row }
+                        } label: { Image(systemName: "chevron.left") }
+                            .disabled(cursor <= first).accessibilityLabel("Previous reading outside limit")
+                            .help("Previous reading outside limit")
+                        Button {
+                            if let row = outside.first(where: { $0 > cursor }) { cursor = row }
+                        } label: { Image(systemName: "chevron.right") }
+                            .disabled(cursor >= (outside.last ?? first)).accessibilityLabel("Next reading outside limit")
+                            .help("Next reading outside limit")
+                    }
+                }
+            }
+            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.secondary) }
+        }
+        .onChange(of: rule, initial: true) { _, newRule in
+            text = newRule.map { String($0.maximum) } ?? ""
+            outside = newRule.map { bound in detail.rows.indices.filter { bound.exceeds(detail.rows[$0].error) } } ?? []
+            message = ""
+        }
+    }
+
+    private func apply() {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Double(raw) ?? (try? Double(raw, format: .number, lenient: false)),
+              value.isFinite, value >= 0 else {
+            message = "Enter a finite, nonnegative limit in " + comparison.signal.unit + "."
+            return
+        }
+        limits[comparison.signal.id] = StudyTolerance(maximum: value, unit: comparison.signal.unit)
+        message = ""
+    }
+}
+
+@MainActor
 struct RecordingScoresView: View {
+    @Binding var errorLimits: [String:StudyTolerance]
     let targets: [StudyComparison]
     let parameter: String
     private let channels: [SignalSpec]
@@ -135,7 +217,8 @@ struct RecordingScoresView: View {
     @State private var fitText: String
     @State private var applied: Double?
 
-    init(targets: [StudyComparison], parameter: String, fitEnd: Double?, saveFitEnd: @escaping (Double?) -> Void) {
+    init(targets: [StudyComparison], parameter: String, fitEnd: Double?, errorLimits: Binding<[String:StudyTolerance]>, saveFitEnd: @escaping (Double?) -> Void) {
+        _errorLimits = errorLimits
         self.parameter = parameter
         self.saveFitEnd = saveFitEnd
         _fitText = State(initialValue: fitEnd.map { String($0) } ?? "")
@@ -207,7 +290,7 @@ struct RecordingScoresView: View {
             } catch { if !Task.isCancelled { message = error.localizedDescription } }
         }
         .sheet(item: $selected) { score in
-            StudyErrorView(comparisons: targets, peak: score.id)
+            StudyErrorView(comparisons: targets, errorLimits: $errorLimits, peak: score.id)
         }
     }
 

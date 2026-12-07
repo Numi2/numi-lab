@@ -5,8 +5,8 @@ struct StudyCurve: Codable {
     let time: [Double]
     let value: [Double]
 
-    func validate() throws {
-        guard (2...10001).contains(time.count), time.count == value.count,
+    func validate(minimumSamples: Int = 2) throws {
+        guard (minimumSamples...10001).contains(time.count), time.count == value.count,
               time.allSatisfy({ $0.isFinite && $0 >= 0 }), value.allSatisfy(\.isFinite),
               zip(time, time.dropFirst()).allSatisfy({ $0 < $1 }) else {
             throw NetworkError("A trace needs 2–10,001 finite samples in increasing time order.")
@@ -62,6 +62,7 @@ struct DesignStudy: Codable {
     var selectedSignals: [String]?
     var observations: [String:StudyCurve]?
     var observationSources: [String:StudyTraceSource]?
+    var errorTolerances: [String:StudyTolerance]?
     var recordingFitEnd: Double?
     var measurementSource: StudyTraceSource?
     var referenceSource: StudyTraceSource?
@@ -122,6 +123,15 @@ struct DesignStudy: Codable {
         if let end = recordingFitEnd {
             guard end.isFinite, end >= 0, let model = network, end < model.duration, hasRecordingSweep else {
                 throw NetworkError("A fit interval needs a shared network recording and a time inside the run.")
+            }
+        }
+        if let limits = errorTolerances {
+            let signals = availableSignals()
+            for (id, rule) in limits {
+                guard rule.maximum.isFinite, rule.maximum >= 0,
+                      signals.contains(where: { $0.id == id && $0.unit == rule.unit }) else {
+                    throw NetworkError("Invalid error limit or unit for " + id + ".")
+                }
             }
         }
         let requested=selectedSignals ?? []
@@ -549,6 +559,67 @@ extension DesignStudy {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             print(String(decoding: try encoder.encode(targets.recordingScores(fitThrough: study.recordingFitEnd)), as: UTF8.self))
+            return true
+        }
+        if args.first == "--set-error-limit" {
+            guard args.count == 5 else { throw NetworkError("--set-error-limit DOCUMENT SIGNAL MAXIMUM|clear OUTPUT") }
+            let input = URL(fileURLWithPath: args[1]), output = URL(fileURLWithPath: args[4])
+            let kind = input.pathExtension.lowercased()
+            guard ["numinet", "numistudy"].contains(kind), output.pathExtension.lowercased() == kind else {
+                throw NetworkError("Choose a .numinet or .numistudy output of the same document type.")
+            }
+            func updated(_ rules: [String:StudyTolerance]?, unit: String) throws -> [String:StudyTolerance]? {
+                var values = rules ?? [:]
+                if args[3] == "clear" { values.removeValue(forKey: args[2]) }
+                else {
+                    guard let value = Double(args[3]), value.isFinite, value >= 0 else {
+                        throw NetworkError("Enter a finite, nonnegative error limit in " + unit + ".")
+                    }
+                    values[args[2]] = StudyTolerance(maximum: value, unit: unit)
+                }
+                return values.isEmpty ? nil : values
+            }
+            if kind == "numinet" {
+                let doc = try NetworkDocument.read(input)
+                guard var recording = doc.recording, recording.mapping.signals[args[2]] != nil,
+                      let node = doc.model.nodes.first(where: { $0.id == args[2] }) else { throw NetworkError("Choose a measured network signal.") }
+                recording.errorTolerances = try updated(recording.errorTolerances, unit: (node.domain ?? doc.model.domain).unit)
+                try recording.validateIdentity()
+                try NetworkDocument(model: doc.model, recording: recording).save(output)
+            } else {
+                var study = try DesignStudy.read(input)
+                guard let signal = study.availableSignals().first(where: { $0.id == args[2] }) else {
+                    throw NetworkError("Choose an existing study signal.")
+                }
+                study.errorTolerances = try updated(study.errorTolerances, unit: signal.unit)
+                try study.save(output)
+            }
+            return true
+        }
+        if args.first == "--check-error-limits" {
+            let options = Set(args.dropFirst(2))
+            guard args.count >= 2, options.count == args.count - 2,
+                  options.isSubset(of: ["--recordings-only", "--require-within"]) else {
+                throw NetworkError("--check-error-limits DOCUMENT [--recordings-only] [--require-within]")
+            }
+            let input = URL(fileURLWithPath: args[1])
+            let rows: [StudyToleranceResult]
+            if input.pathExtension.lowercased() == "numinet" {
+                let doc = try NetworkDocument.read(input)
+                guard let recording = doc.recording, let rules = recording.errorTolerances, !rules.isEmpty else {
+                    throw NetworkError("Set an error limit for a recorded network signal.")
+                }
+                rows = try NetworkMeasurement(trace: doc.model.simulate(), input: recording.input(), errorLimits: rules).limitResults
+                guard rows.count == rules.count else { throw NetworkError("A limited signal has no recorded comparison.") }
+            } else {
+                rows = try DesignStudy.read(input).toleranceResults(recordingsOnly: options.contains("--recordings-only"))
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            print(String(decoding: try encoder.encode(rows), as: UTF8.self))
+            if options.contains("--require-within") && rows.contains(where: { $0.status != "within" }) {
+                throw NetworkError("One or more comparisons exceeded the limit or lacked sufficient readings.")
+            }
             return true
         }
         if args.first == "--export-study-errors" {

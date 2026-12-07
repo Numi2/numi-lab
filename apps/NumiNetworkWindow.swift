@@ -64,6 +64,12 @@ private final class NetworkSession: ObservableObject {
     @Published var draft: NetworkDraft {
         didSet {
             guard draft != oldValue else { return }
+            var previous = oldValue
+            previous.recording?.errorTolerances = draft.recording?.errorTolerances
+            if previous == draft {
+                if !restoring { history.record(oldValue); checkpoint() }
+                return
+            }
             if draft.recording != oldValue.recording { measurementInput = nil }
             trace=nil;measurement=nil;status="";revision+=1
             guard !restoring else { return }
@@ -99,6 +105,23 @@ private final class NetworkSession: ObservableObject {
             if let input=try InputPanel.pick(unit:unit,target:node.name) { draft.nodes[i].input=input }
         } catch { status=error.localizedDescription }
     }
+    var toleranceBinding: Binding<[String:StudyTolerance]> {
+        Binding(get: { self.draft.recording?.errorTolerances ?? [:] }, set: { rules in
+            if rules != self.draft.recording?.errorTolerances ?? [:] {
+                self.draft.recording?.errorTolerances = rules.isEmpty ? nil : rules
+            }
+        })
+    }
+    private(set) var measuredTraces = [StudyComparison]()
+    private(set) var inspectedComparisonID: String?
+    @Published var inspectingTraces = false
+    func inspectTraces() {
+        guard let trace, let measurement else { return }
+        measuredTraces = measurement.comparisons(trace: trace)
+        inspectedComparisonID = measuredTraces.first { $0.signal.id == trace.project.nodes[channel].id }?.id
+        inspectingTraces = true
+    }
+    func finishTraceInspection() { measuredTraces = [] }
     private var measurementInput: NetworkMeasurement.Input?
     var attachedRecordingName: String? { draft.recording?.file }
     @Published private(set) var measurement: NetworkMeasurement?
@@ -118,7 +141,12 @@ private final class NetworkSession: ObservableObject {
         guard revision == started else { return }
         var attached = input
         attached.mapping = result.report.mapping
-        draft.recording = NetworkMeasurement.Attachment(attached, mapping: result.report.mapping)
+        var recording = NetworkMeasurement.Attachment(attached, mapping: result.report.mapping)
+        let retained = draft.recording?.errorTolerances?.filter { id, rule in
+            result.report.channels.contains { $0.nodeID == id && $0.unit == rule.unit }
+        }
+        recording.errorTolerances = retained?.isEmpty == false ? retained : nil
+        draft.recording = recording
         self.trace = trace
         measurementInput = attached
         showMeasurement(result, trace: trace)
@@ -143,7 +171,8 @@ private final class NetworkSession: ObservableObject {
         }
         let id = trace.project.nodes[channel].id
         let primary = measurement.observations[id] == nil ? first.nodeID : id
-        let study = try measurement.makeStudy(primary: primary)
+        var study = try measurement.makeStudy(primary: primary)
+        study.errorTolerances = draft.recording?.errorTolerances
         onStudy?(study)
     }
     func exportOriginalRecording() {
@@ -599,6 +628,10 @@ private struct NetworkWorkbench: View {
                                     do { try session.studyMeasurement() } catch { session.status = error.localizedDescription }
                                 }.disabled(session.busy)
                                 Menu("Inspect errors") {
+                                    Button("Compare traces and limits…") {
+                                        session.inspectTraces()
+                                    }
+                                    Divider()
                                     ForEach(measurement.report.channels) { reading in
                                         Button("Largest error · \(reading.name) · \(abs(reading.signedError).formatted()) \(reading.unit)") { session.inspect(reading) }
                                     }
@@ -651,6 +684,9 @@ private struct NetworkWorkbench: View {
                 Spacer()
             }.padding(10)
         }.frame(minWidth: 730, minHeight: 480).background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $session.inspectingTraces, onDismiss: session.finishTraceInspection) {
+            StudyErrorView(comparisons: session.measuredTraces, errorLimits: session.toleranceBinding, selectedID: session.inspectedComparisonID)
+        }
     }
 
     private func field(_ title: String, _ value: Binding<String>) -> some View {
@@ -725,6 +761,46 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
                 editor.session.replace(doc.model, recording: attached)
                 await editor.session.finishInitialRun()
                 guard try editor.session.measurement?.report.json() == original.json() else { throw NetworkError("Reopened comparison changed.") }
+                guard let measured = editor.session.measurement, let trace = editor.session.trace,
+                      let target = measured.report.channels.first(where: { abs($0.signedError) > 0 }) ?? measured.report.channels.first,
+                      let comparison = measured.comparisons(trace: trace).first(where: { $0.signal.id == target.nodeID }) else { throw NetworkError("No recorded trace to inspect.") }
+                let rule = StudyTolerance(maximum: 0, unit: comparison.signal.unit)
+                editor.session.toleranceBinding.wrappedValue = [comparison.signal.id:rule]
+                guard editor.session.dirty, editor.session.measurement != nil, editor.session.trace != nil else {
+                    throw NetworkError("Setting an error limit interrupted the comparison.")
+                }
+                let limited = temp.appendingPathComponent("Limited network.numinet")
+                try editor.session.persist(to: limited)
+                guard try NetworkDocument.read(limited).recording?.errorTolerances?[comparison.signal.id] == rule else {
+                    throw NetworkError("The measured network did not save its error limit.")
+                }
+                editor.session.moveHistory(redo: false)
+                guard editor.session.draft.recording?.errorTolerances == nil, editor.session.measurement != nil else {
+                    throw NetworkError("Undo lost the measured trace.")
+                }
+                editor.session.moveHistory(redo: true)
+                guard editor.session.draft.recording?.errorTolerances?[comparison.signal.id] == rule, editor.session.trace != nil else {
+                    throw NetworkError("Redo lost the saved limit.")
+                }
+                if settings && abs(target.signedError) > 0 {
+                    editor.session.inspect(target)
+                    editor.session.inspectTraces()
+                    func firstOutsideButton() -> NSButton? {
+                        var pending = [editor.window.attachedSheet?.contentView].compactMap { $0 }
+                        while let view = pending.popLast() {
+                            if view.identifier?.rawValue == "study.firstOutside" { return view as? NSButton }
+                            pending.append(contentsOf: view.subviews)
+                        }
+                        return nil
+                    }
+                    for _ in 0..<90 where firstOutsideButton() == nil { try await Task.sleep(for: .milliseconds(50)) }
+                    guard let button = firstOutsideButton() else { throw NetworkError("Could not inspect limits directly from the network.") }
+                    if button.isEnabled { button.performClick(nil) }
+                    for _ in 0..<40 where button.isEnabled { try await Task.sleep(for: .milliseconds(40)) }
+                    guard !button.isEnabled else { throw NetworkError("The network did not select the first violating reading.") }
+                    editor.session.inspectingTraces = false
+                    for _ in 0..<80 where editor.window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(50)) }
+                }
                 editor.session.clearMeasurement()
                 guard editor.session.dirty && editor.session.attachedRecordingName == nil else { throw NetworkError("Removal was not recorded.") }
                 editor.session.moveHistory(redo: false)

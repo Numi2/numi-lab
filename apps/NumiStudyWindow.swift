@@ -44,6 +44,13 @@ private final class StudySession: ObservableObject {
         limit = s.evaluateLimit == false ? "" : String(s.ceiling)
         dirty = url == nil
     }
+    var toleranceBinding: Binding<[String:StudyTolerance]> {
+        Binding(get: { self.study.errorTolerances ?? [:] }, set: { values in
+            if values != self.study.errorTolerances ?? [:] {
+                self.study.errorTolerances = values.isEmpty ? nil : values
+            }
+        })
+    }
     func checkpoint() {
         do {
             if slot==nil { slot=try RecoverySlot(kind:.study) }
@@ -301,11 +308,11 @@ private struct StudyWorkbench: View {
         .sheet(isPresented:$session.setup) { ExperimentSetupView(session.setupDraft ?? s) { session.configure($0) } }
         .sheet(isPresented:$session.inspector) { StudyRunInspector(study:s) }
         .sheet(isPresented:$session.ranking) {
-            RecordingScoresView(targets: s.recordingTargets(), parameter: s.parameter, fitEnd: s.recordingFitEnd) { end in
+            RecordingScoresView(targets: s.recordingTargets(), parameter: s.parameter, fitEnd: s.recordingFitEnd, errorLimits: session.toleranceBinding) { end in
                 if session.study.recordingFitEnd != end { session.study.recordingFitEnd = end }
             }
         }
-        .sheet(isPresented:$session.comparing) { StudyErrorView(comparisons: s.comparisons()) }
+        .sheet(isPresented:$session.comparing) { StudyErrorView(comparisons: s.comparisons(), errorLimits: session.toleranceBinding) }
     }
     private func delta(_ coarse: StudyCurve, _ other: StudyCurve?) -> String {
         guard let other, let d = try? other.difference(from: coarse) else { return "Unavailable" }
@@ -388,6 +395,60 @@ final class NumiStudyWindow: NSObject, NSWindowDelegate {
         return ["source": source.sha256, "designs": study.runs.count, "comparisons": scores.count,
                 "setting": score.setting, "signal": score.signalID, "loggerReading": score.loggerReading, "worstTime": score.worstTime]
     }
+    private func checkTolerance(in sheet: NSWindow, comparison: StudyComparison, detail: StudyComparison.Detail,
+                                output: URL) async throws {
+        var views = [sheet.contentView].compactMap { $0 }
+        var controls = [String:NSButton]()
+        var input: NSTextField?
+        while let view = views.popLast() {
+            if let button = view as? NSButton, let id = button.identifier?.rawValue { controls[id] = button }
+            if let field = view as? NSTextField, field.isEditable { input = field }
+            views.append(contentsOf: view.subviews)
+        }
+        guard let input, let apply = controls["study.applyTolerance"], let largest = controls["study.worstError"],
+              let raw = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_TOLERANCE_VALUE"],
+              let value = Double(raw), sheet.makeFirstResponder(input) else {
+            throw NetworkError("Could not edit the error limit in the comparison sheet.")
+        }
+        let previous = session.study.errorTolerances
+        input.selectText(nil)
+        guard let editor = input.currentEditor() as? NSTextView else { throw NetworkError("Missing field editor.") }
+        editor.insertText(raw, replacementRange: editor.selectedRange())
+        try await Task.sleep(for: .milliseconds(100))
+        sheet.makeFirstResponder(nil)
+        try await Task.sleep(for: .milliseconds(100))
+        apply.performClick(nil)
+        let signal = comparison.signal
+        let rule = StudyTolerance(maximum: value, unit: signal.unit)
+        for _ in 0..<40 where session.study.errorTolerances?[signal.id] != rule { try await Task.sleep(for: .milliseconds(40)) }
+        guard previous?[signal.id] != rule, session.study.errorTolerances?[signal.id] == rule,
+              let first = detail.rows.firstIndex(where: { rule.exceeds($0.error) }), first != detail.worst else {
+            throw NetworkError("Error-limit check for \(signal.id) read field '\(input.stringValue)', saved \(String(describing: session.study.errorTolerances?[signal.id]?.maximum)), and maximum error \(detail.summary.maximum).")
+        }
+        func firstButton() -> NSButton? {
+            var views = [sheet.contentView].compactMap { $0 }
+            while let view = views.popLast() {
+                if view.identifier?.rawValue == "study.firstOutside" { return view as? NSButton }
+                views.append(contentsOf: view.subviews)
+            }
+            return nil
+        }
+        for _ in 0..<40 where firstButton() == nil { try await Task.sleep(for: .milliseconds(40)) }
+        guard let firstButton = firstButton(), firstButton.isEnabled else { throw NetworkError("First outside was unavailable.") }
+        firstButton.performClick(nil)
+        for _ in 0..<40 where firstButton.isEnabled { try await Task.sleep(for: .milliseconds(40)) }
+        guard !firstButton.isEnabled, largest.isEnabled,
+              firstButton.toolTip?.contains(String(detail.rows[first].time) + " s") == true else {
+            throw NetworkError("The inspector did not select the first violating sample.")
+        }
+        session.moveHistory(redo: false)
+        guard session.study.errorTolerances == previous else { throw NetworkError("Undo did not restore the prior error limits.") }
+        session.moveHistory(redo: true)
+        guard session.study.errorTolerances?[signal.id] == rule else { throw NetworkError("Redo did not restore the error limit.") }
+        try session.inputs().save(output)
+        guard try DesignStudy.read(output).errorTolerances?[signal.id] == rule else { throw NetworkError("The saved limit changed.") }
+        FileHandle.standardError.write(Data("Edited, inspected, undid, redid and reopened the limit at \(detail.rows[first].time) s.\n".utf8))
+    }
     func check(_ completion: @escaping (Bool) -> Void) {
         Task { @MainActor in
             window.displayIfNeeded()
@@ -424,6 +485,12 @@ final class NumiStudyWindow: NSObject, NSWindowDelegate {
                     if couldJump { button.performClick(nil) }
                     for _ in 0..<30 where button.isEnabled { try? await Task.sleep(for:.milliseconds(40)) }
                     sheetsVisible = sheetsVisible && sheet.isVisible && !button.isEnabled && (couldJump || detail.worst == 0)
+                    if let expected = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_PROJECT"],
+                       documentURL?.standardizedFileURL == URL(fileURLWithPath: expected).standardizedFileURL,
+                       let output = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_TOLERANCE_OUTPUT"] {
+                        do { try await checkTolerance(in: sheet, comparison: comparison, detail: detail, output: URL(fileURLWithPath: output)) }
+                        catch { sheetsVisible = false; FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)) }
+                    }
                     if let expected = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_PROJECT"],
                        documentURL?.standardizedFileURL == URL(fileURLWithPath:expected).standardizedFileURL,
                        let path = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_STUDY_IMAGE"],

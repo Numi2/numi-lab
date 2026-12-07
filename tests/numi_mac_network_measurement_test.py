@@ -121,6 +121,25 @@ def run(exe, work, windows):
     try:
         assert json.loads(command("--compare-network", portable)) == native
         restored = work / "Original logger rows.csv"
+        limited = work / "Limited network.numinet"
+        channel = native["channels"][0]
+        exact_limit = abs(channel["signedError"])
+        command("--set-error-limit", portable, channel["nodeID"], str(exact_limit), limited)
+        verdict = json.loads(command("--check-error-limits", limited, "--require-within"))
+        assert len(verdict) == 1 and verdict[0]["status"] == "within" and verdict[0]["outside"] == 0
+        assert verdict[0]["sourceSHA256"] == native["sha256"] and verdict[0]["compared"] == channel["readings"]
+        command("--set-error-limit", limited, channel["nodeID"], "0", limited)
+        empty = json.loads(limited.read_text())
+        empty["model"]["duration"] = 1e-9
+        short = work / "Insufficient overlap.numinet"
+        short.write_text(json.dumps(empty))
+        short_rows = json.loads(command("--check-error-limits", short))
+        assert short_rows[0]["compared"] <= 1 and short_rows[0]["status"] != "within"
+        command("--check-error-limits", short, "--require-within", success=False)
+        strict = json.loads(command("--check-error-limits", limited))[0]
+        assert strict["status"] == "outside" and strict["worstOutside"]["loggerReading"] == channel["loggerReading"]
+        assert strict["worstOutside"]["signedError"] == channel["signedError"]
+        command("--check-error-limits", limited, "--require-within", success=False)
         command("--export-network-recording", portable, restored)
         assert restored.read_bytes() == original
         command("--verify-network", portable, simulation)

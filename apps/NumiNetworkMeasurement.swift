@@ -75,6 +75,33 @@ struct NetworkMeasurement {
     private let loggerRows: [String:[Int]]
     let observations: [String:StudyCurve]
     let summaries: [String:StudyErrorSummary]
+    let limitResults: [StudyToleranceResult]
+
+    private var sources: [String:StudyTraceSource] {
+        Dictionary(uniqueKeysWithValues: report.channels.map { channel in
+            var source = StudyTraceSource(file: report.file, sha256: report.sha256, timeColumn: report.timeColumn,
+                                          signalColumn: channel.sourceColumn, timeOffset: report.timeOffsetSeconds,
+                                          skippedReadings: 0, sweepRecordingReadings: inputReadings,
+                                          timeUnit: report.mapping.timeUnit, signalUnit: report.mapping.signals[channel.nodeID]?.unit,
+                                          timeZero: report.mapping.zero)
+            source.setLoggerReadings(loggerRows[channel.nodeID]!)
+            return (channel.nodeID, source)
+        })
+    }
+
+    func comparisons(trace: NetworkTrace) -> [StudyComparison] {
+        let grid = trace.rows.indices.map(trace.time)
+        let origins = sources
+        return report.channels.compactMap { channel in
+            guard let index = trace.project.nodes.firstIndex(where: { $0.id == channel.nodeID }),
+                  let curve = observations[channel.nodeID], let origin = origins[channel.nodeID] else { return nil }
+            return StudyComparison(run: 0, setting: 0, signal: SignalSpec(id: channel.nodeID, label: channel.name, unit: channel.unit),
+                                   source: .observed, sourceName: origin.file + " · " + origin.signalColumn,
+                                   prediction: StudyCurve(time: grid, value: trace.rows.map { $0[index] }), other: curve,
+                                   policy: trace.project.samplingPolicy(for: channel.nodeID), origin: origin,
+                                   loggerOrigin: origin.timeOffset, loggerOffset: origin.skippedReadings)
+        }
+    }
 
     func makeStudy(primary: String) throws -> DesignStudy {
         let measured = report.channels
@@ -86,15 +113,7 @@ struct NetworkMeasurement {
         study.question = "Which " + study.parameter + " best reproduces " + report.file + "?"
         study.evaluateLimit = false
         study.observations = observations
-        study.observationSources = Dictionary(uniqueKeysWithValues: measured.map { channel in
-            var source = StudyTraceSource(file: report.file, sha256: report.sha256, timeColumn: report.timeColumn,
-                                          signalColumn: channel.sourceColumn, timeOffset: report.timeOffsetSeconds,
-                                          skippedReadings: 0, sweepRecordingReadings: inputReadings,
-                                          timeUnit: report.mapping.timeUnit, signalUnit: report.mapping.signals[channel.nodeID]?.unit,
-                                          timeZero: report.mapping.zero)
-            source.setLoggerReadings(loggerRows[channel.nodeID]!)
-            return (channel.nodeID, source)
-        })
+        study.observationSources = sources
         try study.validate()
         return study
     }
@@ -195,6 +214,7 @@ struct NetworkMeasurement {
         let sha256: String
         let data: Data
         let mapping: Mapping
+        var errorTolerances: [String:StudyTolerance]?
 
         init(_ input: Input, mapping: Mapping) {
             file = input.file
@@ -204,6 +224,14 @@ struct NetworkMeasurement {
         }
 
         func validateIdentity() throws {
+            for (id, rule) in errorTolerances ?? [:] {
+                let sourceUnit = mapping.signals[id]?.unit
+                let matches = (rule.unit == "V" && (sourceUnit == "V" || sourceUnit == "mV"))
+                           || (rule.unit == "°C" && (sourceUnit == "°C" || sourceUnit == "K"))
+                guard rule.maximum.isFinite, rule.maximum >= 0, matches else {
+                    throw NetworkError("Invalid recording error limit or unit for " + id + ".")
+                }
+            }
             guard !file.isEmpty, !file.contains("/"), data.count <= 8 << 20 else {
                 throw NetworkError("Invalid embedded sensor recording.")
             }
@@ -242,7 +270,7 @@ struct NetworkMeasurement {
         try self.init(trace: trace, input: Input(url, mapping: mapping))
     }
 
-    init(trace: NetworkTrace, input: Input) throws {
+    init(trace: NetworkTrace, input: Input, errorLimits: [String:StudyTolerance] = [:]) throws {
         let csv = input.csv, model = trace.project
         let mapping = try input.mapping ?? Mapping.automatic(csv, model: model)
         try mapping.validate(headers: csv.headers, model: model)
@@ -264,9 +292,11 @@ struct NetworkMeasurement {
             throw NetworkError("Measurement timestamps must increase strictly.")
         }
         let covered = times.indices.filter { times[$0] >= 0 && times[$0] <= model.duration }
-        guard covered.count >= 2 else { throw NetworkError("At least two readings must fall inside the simulation.") }
+        let requireOverlap = errorLimits.isEmpty
+        guard !requireOverlap || covered.count >= 2 else { throw NetworkError("At least two readings must fall inside the simulation.") }
         inputReadings = times.count
         var rowsByNode = [String:[Int]]()
+        var checked = [StudyToleranceResult]()
         var channels = [Channel](), curves = [String: StudyCurve](), ignored = [String]()
         let byColumn = Dictionary(uniqueKeysWithValues: mapping.signals.map { ($0.value.column, $0.key) })
         for column in csv.headers where column != mapping.timeColumn {
@@ -275,7 +305,7 @@ struct NetworkMeasurement {
             let node = model.nodes[i], domain = node.domain ?? model.domain
             let samples = try csv.readings(in: column, allowBlank: true)
             let indices = covered.filter { samples[$0] != nil }
-            guard indices.count >= 2 else {
+            guard !requireOverlap || indices.count >= 2 else {
                 throw NetworkError("Column " + column + " needs at least two sensor readings inside the simulation.")
             }
             let values = indices.map { samples[$0]! }
@@ -288,11 +318,26 @@ struct NetworkMeasurement {
             }
             let curve = StudyCurve(time: indices.map { times[$0] }, value: observed)
             let predicted = StudyCurve(time: grid, value: trace.rows.map { $0[i] })
+            let policy = model.samplingPolicy(for: node.id)
+            var limit = errorLimits[node.id].map { rule in
+                StudyToleranceResult(run: 0, setting: nil, signal: SignalSpec(id: node.id, label: node.name, unit: domain.unit),
+                                     limit: rule.maximum, source: StudyComparison.Source.observed.rawValue,
+                                     sourceName: input.file + " · " + column, sourceSHA256: csv.sha256, sampling: policy.rawValue)
+            }
             var worst: StudyDifferenceSample?
-            let summary = try predicted.aligned(to: curve, using: model.samplingPolicy(for: node.id)) { reading in
+            let summary = try predicted.aligned(to: curve, using: policy, requireOverlap: requireOverlap) { reading in
+                limit?.observe(reading, loggerReading: indices[reading.observationIndex] + 1,
+                               loggerTimeSeconds: origin / scale + reading.time)
                 if worst == nil || abs(reading.error) > abs(worst!.error) { worst = reading }
             }
-            guard let peak = worst else { throw NetworkError("No matching readings for " + node.name) }
+            if var limit {
+                limit.finish(compared: summary.count, inputCount: times.count)
+                checked.append(limit)
+            }
+            guard let peak = worst else {
+                if !requireOverlap { continue }
+                throw NetworkError("No matching readings for " + node.name)
+            }
             let nearest = peak.time - grid[peak.lowerFrame] <= grid[peak.upperFrame] - peak.time ? peak.lowerFrame : peak.upperFrame
             channels.append(Channel(nodeID: node.id, name: node.name, unit: domain.unit, sourceColumn: column,
                                     sampling: model.samplingPolicy(for: node.id).rawValue,
@@ -312,6 +357,7 @@ struct NetworkMeasurement {
                         mapping: mapping, timeOffsetSeconds: origin / scale,
                         model: model, modelSHA256: modelDigest,
                         ignoredColumns: ignored, channels: channels)
+        limitResults = checked
         loggerRows = rowsByNode
         observations = curves
         summaries = Dictionary(uniqueKeysWithValues: channels.map {

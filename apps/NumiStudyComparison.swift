@@ -43,9 +43,9 @@ enum StudySamplingPolicy: String {
 
 extension StudyCurve {
     /// Compare at observation times, retaining the bracketing frames and never extrapolating.
-    func aligned(to other: Self, using policy: StudySamplingPolicy = .linear, visit: (StudyDifferenceSample) throws -> Void) throws -> StudyErrorSummary {
+    func aligned(to other: Self, using policy: StudySamplingPolicy = .linear, requireOverlap: Bool = true, visit: (StudyDifferenceSample) throws -> Void) throws -> StudyErrorSummary {
         try validate()
-        try other.validate()
+        try other.validate(minimumSamples: requireOverlap ? 2 : 0)
         var left = 0, errors = ErrorAccumulator()
         for i in other.time.indices {
             let t = other.time[i]
@@ -72,7 +72,7 @@ extension StudyCurve {
             errors.add(magnitude)
             try visit(sample)
         }
-        guard errors.count >= 2 else {
+        guard !requireOverlap || errors.count >= 2 else {
             throw NetworkError(policy == .exact ? "At least two readings must match recorded output times for this signal." :
                                "At least two reference samples must overlap the simulated interval.")
         }
@@ -191,6 +191,100 @@ extension DesignStudy {
             }
         }
         return choices
+    }
+}
+
+struct StudyTolerance: Codable, Equatable {
+    let maximum: Double
+    let unit: String
+
+    func exceeds(_ error: Double) -> Bool { abs(error) > maximum }
+}
+
+struct StudyToleranceResult: Encodable {
+    struct Reading: Encodable {
+        let time: Double, prediction: Double, observation: Double, signedError: Double
+        let lowerFrame: Int, upperFrame: Int, referenceReading: Int, loggerReading: Int?
+        let loggerTimeSeconds: Double?
+
+        init(_ row: StudyDifferenceSample, loggerReading: Int?, loggerTimeSeconds: Double?) {
+            time = row.time; prediction = row.prediction; observation = row.observation
+            signedError = row.error; lowerFrame = row.lowerFrame; upperFrame = row.upperFrame
+            referenceReading = row.observationIndex + 1
+            self.loggerReading = loggerReading
+            self.loggerTimeSeconds = loggerTimeSeconds
+        }
+    }
+
+    let run: Int, setting: Double?, signal: SignalSpec, limit: Double
+    let source: String?, sourceName: String?, sourceSHA256: String?, sampling: String?
+    var compared = 0, excluded = 0, outside = 0
+    var firstOutside: Reading?, worstOutside: Reading?
+    var status = "insufficient"
+
+    mutating func observe(_ sample: StudyDifferenceSample, loggerReading: @autoclosure () -> Int?,
+                          loggerTimeSeconds: @autoclosure () -> Double?) {
+        guard abs(sample.error) > limit else { return }
+        outside += 1
+        let newWorst = worstOutside.map { abs(sample.error) > abs($0.signedError) } ?? true
+        if firstOutside == nil || newWorst {
+            let reading = Reading(sample, loggerReading: loggerReading(), loggerTimeSeconds: loggerTimeSeconds())
+            if firstOutside == nil { firstOutside = reading }
+            if newWorst { worstOutside = reading }
+        }
+    }
+
+    mutating func finish(compared: Int, inputCount: Int) {
+        self.compared = compared
+        excluded = inputCount - compared
+        if outside > 0 { status = "outside" }
+        else if compared >= 2 { status = "within" }
+    }
+}
+
+extension StudyComparison {
+    func check(_ rule: StudyTolerance, setting: Double?) throws -> StudyToleranceResult {
+        var row = StudyToleranceResult(run: run, setting: setting, signal: signal, limit: rule.maximum,
+                                       source: source.rawValue, sourceName: sourceName,
+                                       sourceSHA256: origin?.sha256, sampling: policy.rawValue)
+        let summary = try prediction.aligned(to: other, using: policy, requireOverlap: false) { sample in
+            row.observe(sample, loggerReading: loggerReading(at: sample.observationIndex),
+                        loggerTimeSeconds: loggerOrigin.map { $0 + sample.time })
+        }
+        row.finish(compared: summary.count, inputCount: origin?.sweepRecordingReadings ?? other.time.count)
+        return row
+    }
+}
+
+extension DesignStudy {
+    func toleranceResults(recordingsOnly: Bool = false) throws -> [StudyToleranceResult] {
+        guard let limits = errorTolerances, !limits.isEmpty else {
+            throw NetworkError("Set an absolute error limit for at least one signal.")
+        }
+        guard !runs.isEmpty else { throw NetworkError("Run the study before checking error limits.") }
+        let comparisons = comparisons().filter { comparison in
+            if !recordingsOnly { return true }
+            switch comparison.source {
+            case .observed, .measured, .training, .holdout: return true
+            case .external, .reference, .refined: return false
+            }
+        }
+        let signals = availableSignals().filter { limits[$0.id] != nil }
+        var results = [StudyToleranceResult]()
+        for (i, run) in runs.enumerated() {
+            for signal in signals {
+                guard let rule = limits[signal.id] else { continue }
+                let sources = comparisons.filter { $0.run == i && $0.signal.id == signal.id }
+                if sources.isEmpty {
+                    results.append(StudyToleranceResult(run: i, setting: run.setting, signal: signal, limit: rule.maximum,
+                                                        source: nil, sourceName: nil, sourceSHA256: nil, sampling: nil))
+                }
+                for comparison in sources {
+                    results.append(try comparison.check(rule, setting: run.setting))
+                }
+            }
+        }
+        return results
     }
 }
 

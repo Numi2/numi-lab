@@ -372,6 +372,10 @@ To fit the published TCLab step from its original logger file, run the following
 "$app/Contents/MacOS/metalrobo_task_rollout" --fit-thermal-step tclab-data.csv Time T1 1.6 400 heater.numistudy
 ```
 
+Open **Compare Designs → Inspect errors…**, or **Inspect errors → Compare traces and limits…** in a measured network. Enter an **Absolute error limit** in the selected signal’s unit and choose **Apply**. **First outside** and the previous and next buttons move the cursor to readings whose absolute error strictly exceeds the limit. A reading equal to the limit is within it. The limit follows the signal across designs and comparison sources. The study saves the value and unit and supports undo and redo.
+
+Use `--set-error-limit DOCUMENT SIGNAL MAXIMUM OUTPUT` to set a limit, or use `clear` for the maximum to remove it. `--check-error-limits DOCUMENT` reports every configured signal per design and source, with signed errors, times, bracketing frames and original logger reading numbers where available. Add `--recordings-only` to restrict the check to recorded or measured channels and calibration or held-out readings. A missing comparison or fewer than two eligible readings cannot pass. Any observed violation is reported. `--require-within` returns a failure status if any comparison is outside or insufficient. Limits apply at the eligible sample times under the displayed sampling policy.
+
 Any design study can use a multi-column measured or reference CSV through **Add baseline data**. Select the time and signal columns and confirm their units. Existing two-column files with the canonical time and value headers open directly.
 
 ### Recorded inputs and design sweeps on Mac
