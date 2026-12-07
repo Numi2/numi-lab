@@ -670,7 +670,7 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
         Task {
             do {
                 await editor.session.finishInitialRun()
-                let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                let temp = snapshot.deletingLastPathComponent().appendingPathComponent(UUID().uuidString, isDirectory: true)
                 defer { if settings { try? FileManager.default.removeItem(at: temp) } }
                 var source = csv
                 if settings {
