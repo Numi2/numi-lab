@@ -39,6 +39,9 @@ static int replayPanda(char **argv) {
     const bool previousRuntime = !sameRuntime &&
         (matchesRuntime(@"3045689f05e96a1b432e055057aa5d47c261d8f7eeb368cab5b8d3f25863f6cb",
                         @"1d522ce920c213b53855a0ba472300c2d4f708428236b2bd45087ab50ac6c21b",
+                        "f526ebc0677c3c8cb451d795b1fa08661cbefe0ebc95809fedd703dfd767a4d0") ||
+         matchesRuntime(@"3045689f05e96a1b432e055057aa5d47c261d8f7eeb368cab5b8d3f25863f6cb",
+                        @"1d522ce920c213b53855a0ba472300c2d4f708428236b2bd45087ab50ac6c21b",
                         "120e39b173a22e84e14bddee3f31421ff90cfad5b180ad77fa3ed54c24b1b7c8") ||
          matchesRuntime(@"3045689f05e96a1b432e055057aa5d47c261d8f7eeb368cab5b8d3f25863f6cb",
                         @"1d522ce920c213b53855a0ba472300c2d4f708428236b2bd45087ab50ac6c21b",
