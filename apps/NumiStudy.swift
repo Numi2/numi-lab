@@ -210,11 +210,12 @@ struct DesignStudy: Codable {
         return copy
     }
 
-    static func read(_ url: URL) throws -> Self {
+    static func read(_ url: URL, workingDocument: URL? = nil) throws -> Self {
         guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 128 * 1024 * 1024 else {
             throw NetworkError("Study exceeds the 128 MiB document limit.")
         }
-        let s = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+        var s = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+        s.robot?.workingDocument = workingDocument ?? url
         try s.validate()
         return s
     }
@@ -297,6 +298,9 @@ struct StudyRobot: Codable {
     var settings: NumiRobotProject
     let files: [String: Data]
     let actions: Data
+    // A relocated document chooses its own volume. Never trust or export a machine-local path.
+    var workingDocument: URL?
+    private enum CodingKeys: String, CodingKey { case settings, files, actions }
 
     var entry: String {
         if let name = settings.authored_entry { return "authored/" + name }
@@ -314,7 +318,8 @@ struct StudyRobot: Codable {
             throw NetworkError("Unsupported mechanical source bundle or command clip.")
         }
     }
-    init(_ project: URL) throws {
+    init(_ project: URL, workingDocument: URL? = nil) throws {
+        self.workingDocument = workingDocument ?? project
         settings = try NumiRobotProject.read(from: project)
         let root = project.appending(path: "source", directoryHint: .isDirectory).standardizedFileURL
         let fm = FileManager.default
@@ -343,10 +348,33 @@ struct StudyRobot: Codable {
         actions = try Data(contentsOf: clip)
         try validate()
     }
+    private func makeWorkingDirectory() throws -> URL {
+        let manager = FileManager.default
+        if let document = workingDocument {
+            let parent = document.deletingLastPathComponent()
+            if let folder = try? manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                            appropriateFor: parent, create: true) {
+                return folder
+            }
+            // Some writable external volumes do not provide a replacement directory.
+            let sibling = parent.appendingPathComponent(".numi-study-" + UUID().uuidString, isDirectory: true)
+            do {
+                try manager.createDirectory(at: sibling, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+                return sibling
+            } catch {
+                // Read-only study media can still run using the user's temporary directory.
+            }
+        }
+        let folder = manager.temporaryDirectory.appendingPathComponent("numi-study-" + UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        return folder
+    }
+
     private func withModel<T>(using override:NumiRobotProject?=nil, studyControlSteps:Int?=nil, _ work: (NumiWindowSceneChoice, NumiRobotProject, URL) throws -> T) throws -> T {
         try validate()
         guard let resources = numiWindowAppResources() else { throw NetworkError("Run mechanical studies in the Numi Lab app bundle.") }
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = try makeWorkingDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appending(path: "source")
         for (path,data) in files {
@@ -638,7 +666,7 @@ extension DesignStudy {
                 throw NetworkError("Choose a separate .numistudy output.")
             }
             let channel = args.count == 4 ? args[3] : nil
-            let s = url(1).pathExtension.lowercased() == "numiproject" ? try StudyRobot(url(1)).makeStudy(channel: channel) :
+            let s = url(1).pathExtension.lowercased() == "numiproject" ? try StudyRobot(url(1), workingDocument: url(2)).makeStudy(channel: channel) :
                     try DesignStudy.make(NetworkProject.read(url(1)), channel: channel)
             try s.execute().save(url(2))
         case "--verify-study":

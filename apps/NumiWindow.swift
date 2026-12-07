@@ -707,7 +707,7 @@ func importRobotProject(
     }
     if let srdf { arguments += ["--srdf", srdf.path] }
     if let name { arguments += ["--project-name", name] }
-    try runNumiCatalogCompiler(resources: resources, arguments: arguments)
+    try runNumiCatalogCompiler(resources: resources, arguments: arguments, destination: staged)
     guard let stagedChoice = numiWindowReadScene(at: staged.appending(path: filename)) else {
         throw CocoaError(.fileReadCorruptFile)
     }
@@ -734,7 +734,7 @@ func importRobotProject(
     return project
 }
 
-private func runNumiCatalogCompiler(resources: URL, arguments: [String]) throws {
+private func runNumiCatalogCompiler(resources: URL, arguments: [String], destination: URL) throws {
     let process = Process()
     process.executableURL = resources.deletingLastPathComponent()
         .appending(path: "Helpers/metalrobo_numi_window_catalog_compile")
@@ -746,6 +746,11 @@ private func runNumiCatalogCompiler(resources: URL, arguments: [String]) throws 
     let data = diagnostics.fileHandleForReading.readDataToEndOfFile()
     completion.wait()
     guard process.terminationStatus == 0 else {
+        if process.terminationStatus == ENOSPC {
+            let volume = (try? destination.resourceValues(forKeys: [.volumeNameKey]).volumeName) ?? "the working drive"
+            throw CocoaError(.fileWriteOutOfSpace, userInfo: [NSLocalizedDescriptionKey:
+                "There isn’t enough space on \(volume) to prepare this model. Choose a drive with more free space and run it again."])
+        }
         let reason = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
             .last.map(String.init) ?? "The scene could not be compiled."
         throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey: reason])

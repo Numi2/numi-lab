@@ -12,11 +12,14 @@ private final class StudySession: ObservableObject {
         let alternatives:String
         let limit:String
         let url:URL?
+        var sourceDocument: URL?
     }
     private var restoring=false
     let history=EditorHistory<Snapshot>()
     var slot:RecoverySlot?
-    var snapshot:Snapshot { Snapshot(study:study,alternatives:alternatives,limit:limit,url:url) }
+    var snapshot:Snapshot {
+        Snapshot(study:study,alternatives:alternatives,limit:limit,url:url,sourceDocument:study.robot?.workingDocument)
+    }
     @Published var study: DesignStudy { didSet {
         if !restoring { changed(Snapshot(study:oldValue,alternatives:alternatives,limit:limit,url:url)) }
     } }
@@ -61,6 +64,7 @@ private final class StudySession: ObservableObject {
     func restore(_ record:Snapshot, keepURL:Bool=false) {
         restoring=true
         study=record.study;alternatives=record.alternatives;limit=record.limit
+        if let source = record.sourceDocument { study.robot?.workingDocument = source }
         if !keepURL { url=record.url }
         restoring=false;dirty=true
     }
@@ -87,6 +91,7 @@ private final class StudySession: ObservableObject {
     func finish() { do { try slot?.retire();slot=nil } catch { message=error.localizedDescription } }
     func inputs() throws -> DesignStudy {
         var copy = study
+        if let url { copy.robot?.workingDocument = url }
         if (copy.thermalFit != nil || copy.hasRecordingSweep || copy.evaluateLimit == false) && limit.trimmingCharacters(in: .whitespaces).isEmpty { copy.evaluateLimit = false }
         else {
             guard let ceiling = Double(limit), ceiling.isFinite else { throw NetworkError("Enter a finite upper limit in \(copy.unit).") }

@@ -288,8 +288,8 @@ extension DesignStudy {
         let recipe=try JSONDecoder().decode(ExperimentRecipe.self,from:Data(contentsOf:recipeURL))
         var study:Self
         switch source.pathExtension.lowercased() {
-        case "numistudy": study=try read(source).preparedForConfiguration()
-        case "numiproject": study=try StudyRobot(source).makeStudy(channel:recipe.primary)
+        case "numistudy": study=try read(source, workingDocument: out).preparedForConfiguration()
+        case "numiproject": study=try StudyRobot(source, workingDocument: out).makeStudy(channel:recipe.primary)
         default: study=try make(NetworkProject.read(source),channel:recipe.primary)
         }
         for item in recipe.inputs ?? [] {

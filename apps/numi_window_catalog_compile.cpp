@@ -29,6 +29,8 @@
 #include <set>
 #include <simd/simd.h>
 #include <charconv>
+#include <cerrno>
+#include <system_error>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -1281,6 +1283,14 @@ void saveProjectXML(const std::filesystem::path& path, const XmlDocument& docume
     }
 }
 
+void checkMeshWrite(const std::ofstream& stream, const std::filesystem::path& destination) {
+    if (stream) return;
+    if (errno == ENOSPC) {
+        throw std::system_error(std::make_error_code(std::errc::no_space_on_device), destination.string());
+    }
+    throw std::runtime_error("Could not write project mesh: " + destination.string());
+}
+
 void localizeProjectMeshes(
     xmlNode* node, const std::filesystem::path& source,
     const std::filesystem::path& destination,
@@ -1309,21 +1319,33 @@ void localizeProjectMeshes(
             if (insert && type == ".obj") {
                 std::ifstream stream(mesh);
                 std::ofstream out;
-                if (resolvedMaterials) out.open(destination / entry->second);
+                const auto outputMesh = destination / entry->second;
+                if (resolvedMaterials) {
+                    out.open(outputMesh);
+                    checkMeshWrite(out, outputMesh);
+                }
                 for (std::string line; std::getline(stream, line);) {
-                    std::istringstream tokens{line};
-                    std::string first;
-                    tokens >> first;
-                    if (first == "mtllib" && !resolvedMaterials) {
+                    constexpr std::string_view whitespace = " \t\r\n\v\f";
+                    std::string_view token{line};
+                    const auto first = token.find_first_not_of(whitespace);
+                    if (first != token.npos) token.remove_prefix(first);
+                    token = token.substr(0, token.find_first_of(whitespace));
+                    if (token == "mtllib" && !resolvedMaterials) {
                         throw std::runtime_error("Use embedded GLB materials or URDF colors: " + name);
                     }
                     // MJCF materials come from the compiled geom. OBJ material libraries
                     // are outside that contract and can refer to unbundled files.
-                    if (resolvedMaterials && (first == "mtllib" || first == "usemtl")) continue;
-                    if (resolvedMaterials) out << line << '\n';
+                    if (resolvedMaterials && (token == "mtllib" || token == "usemtl")) continue;
+                    if (resolvedMaterials) {
+                        out << line << '\n';
+                        checkMeshWrite(out, outputMesh);
+                    }
                 }
-                if (resolvedMaterials) out.close();
-                if (!stream.eof() || (resolvedMaterials && !out)) {
+                if (resolvedMaterials) {
+                    out.close();
+                    checkMeshWrite(out, outputMesh);
+                }
+                if (!stream.eof()) {
                     throw std::runtime_error("Could not localize mesh: " + name);
                 }
                 if (!resolvedMaterials) std::filesystem::copy_file(mesh, destination / entry->second);
@@ -2302,6 +2324,9 @@ int main(const int argc, const char* const* argv) {
         writeCatalogVersion(options.output, "10");
         std::cout << "wrote Numi Window built-in catalog "
                   << options.output << '\n';
+    } catch (const std::system_error& error) {
+        std::cerr << "Numi Window catalog compile failed: " << error.what() << '\n';
+        return error.code() == std::errc::no_space_on_device ? ENOSPC : 1;
     } catch (const std::exception& error) {
         std::cerr << "Numi Window catalog compile failed: "
                   << error.what() << '\n';

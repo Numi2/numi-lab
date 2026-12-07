@@ -63,6 +63,17 @@ assets.mkdir()
     .replace("<worldbody>", '<asset><mesh file="tetra.obj"/></asset><worldbody>')
     .replace('<body name="stand">', '<body name="stand"><geom mesh="tetra" contype="0" conaffinity="0"/>')
 )
+(assets / "tetra-material.obj").write_bytes(
+    b"# retained comment about mtllib\n\t mtllib\tunused.mtl\n \tusemtl example\n"
+    + (assets / "tetra.obj").read_bytes()
+)
+plain_xml = (folder / "mesh.xml").read_text()
+(folder / "material-library.xml").write_text(plain_xml.replace("tetra", "tetra-material"))
+servo_xml = Path(sys.argv[2]).with_name("workbench_mjcf_servo.xml").read_text()
+(folder / "servo-mesh.xml").write_text(
+    servo_xml.replace("<worldbody>", '<asset><mesh name="tetra" file="assets/tetra-material.obj"/></asset><worldbody>')
+    .replace('<joint name="hinge"', '<geom type="mesh" mesh="tetra" group="2" contype="0" conaffinity="0" density="0"/><joint name="hinge"')
+)
 cases = {
     "doctype": '<!DOCTYPE mujoco [<!ENTITY unrelated "ignored">]>\n' + source,
     "include": source.replace("<worldbody>", '<include file="other.xml"/><worldbody>'),
@@ -87,6 +98,20 @@ reject() {
     grep -F -- "$2" "$work/$1.log"
 }
 "$compiler" --mjcf "$work/mesh.xml" --output "$work/Mesh.numiproject"
+reject material-library 'Use embedded GLB materials or URDF colors'
+"$compiler" --mjcf "$work/servo-mesh.xml" --output "$work/Servo mesh.numiproject"
+python3 - "$work" <<'PY_CHECK'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+raw = (root / "assets/tetra-material.obj").read_bytes()
+source = root / "Servo mesh.numiproject/source"
+assert (source / "authored/assets/tetra-material.obj").read_bytes() == raw
+visuals = list((source / "meshes").glob("visual-*.obj"))
+expected = b"".join(line for line in raw.splitlines(keepends=True)
+                    if line.split()[:1] not in ([b"mtllib"], [b"usemtl"]))
+assert any(path.read_bytes() == expected for path in visuals)
+PY_CHECK
 "$compiler" --mjcf "$work/Mesh.numiproject/source/model.xml" --output "$work/Recooked Mesh.numiproject"
 for pack in worldpack taskpack actuators sensors reality; do
     cmp "$work/Mesh.numiproject/robot.$pack" "$work/Recooked Mesh.numiproject/robot.$pack"
