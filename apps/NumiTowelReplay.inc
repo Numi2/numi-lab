@@ -10,6 +10,11 @@ static NSDictionary *readRecording(const fs::path &p) {
 }
 static int replayPanda(char **argv) {
     fs::path root = argv[1], project = argv[2], input = argv[4], output = argv[5];
+    // A replay produces a document. Preserve existing symlink targets and
+    // leave directories, device nodes and other special files untouched.
+    if (fs::is_symlink(fs::symlink_status(output))) output = fs::canonical(output);
+    if (fs::exists(output) && !fs::is_regular_file(output))
+        throw std::runtime_error("Choose a regular file as the replay destination");
     if (fs::exists(output) && fs::equivalent(input, output))
         throw std::runtime_error("Choose a separate replay destination");
     auto d = readRecording(input);
