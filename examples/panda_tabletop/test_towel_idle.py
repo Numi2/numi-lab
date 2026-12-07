@@ -28,12 +28,13 @@ class IdleFoldCheck(unittest.TestCase):
                 self.assertEqual(ticks, 350)
                 elapsed, recording = next(trials)
                 output.write_bytes(recording)
-                return {"coldRecordedTickMs": elapsed}
+                return {"coldRecordedTickMs": elapsed, "precompiledWorldPipelines": 111 if recording == expected else 0}
 
             with patch("verify_towel_idle.run", side_effect=run_once):
-                result = verify(app, root / "results.json", 3, 0, 20, reference)
+                result = verify(app, root / "results.json", 3, 0, 20, reference, require_world_archive=True)
             self.assertEqual(result["status"], "failed")
             self.assertEqual(result["missedRounds"], [2])
             self.assertEqual(result["recordingMismatchRounds"], [3])
+            self.assertEqual(result["missingWorldArchiveRounds"], [3])
             self.assertEqual([r["frames"] for r in result["runs"]], [1401] * 3)
             self.assertEqual(reference.read_bytes(), expected)

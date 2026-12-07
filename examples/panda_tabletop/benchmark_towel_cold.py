@@ -3,6 +3,7 @@ import argparse
 import json
 import math
 import os
+import re
 import statistics
 import subprocess
 import time
@@ -15,6 +16,7 @@ def run(app, ticks, recording=os.devnull):
     arguments = [root / "Helpers/numi-panda-cloth", resources,
                  resources / "Examples/Panda Tabletop.numiproject", "fold", str(ticks), recording]
     env = {k:v for k,v in os.environ.items() if not k.startswith("NUMI_TOWEL_")}
+    env["NUMI_MAC_PROFILE_PIPELINES"] = "1"
     start = time.monotonic_ns()
     proc = subprocess.run(arguments, capture_output=True, check=True, text=True, env=env)
     elapsed = (time.monotonic_ns()-start)/1e6
@@ -27,7 +29,8 @@ def run(app, ticks, recording=os.devnull):
     row = {k:data[k] for k in fields if k in data}
     if not all(math.isfinite(v) for v in row.values() if isinstance(v,(float,int))):
         raise ValueError("Non-finite timing or force")
-    return dict(row, processElapsedMs=elapsed)
+    hits = re.findall(r"^MetalWorld archive hits: (\d+)$", proc.stderr, re.MULTILINE)
+    return dict(row, processElapsedMs=elapsed, precompiledWorldPipelines=sum(map(int, hits)))
 
 
 def main():

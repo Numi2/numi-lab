@@ -12,7 +12,7 @@ import time
 from benchmark_towel_cold import run
 
 
-def verify(app, output, rounds, idle_seconds, target_ms, reference=None):
+def verify(app, output, rounds, idle_seconds, target_ms, reference=None, require_world_archive=False):
     if reference and output.resolve() == reference.resolve():
         raise ValueError("Use a separate path for the timing report")
     expected = hashlib.sha256(reference.read_bytes()).hexdigest() if reference else None
@@ -41,14 +41,16 @@ def verify(app, output, rounds, idle_seconds, target_ms, reference=None):
             recording.unlink()
 
     mismatches = [row["round"] for row in report["runs"] if not row["recordingMatches"]]
-    report.update(referenceSHA256=expected, referenceSource="provided" if reference else "first launch",
+    missing_archives = [r["round"] for r in report["runs"] if require_world_archive and not r["precompiledWorldPipelines"]]
+    report.update(requiredWorldArchive=require_world_archive, missingWorldArchiveRounds=missing_archives,
+                  referenceSHA256=expected, referenceSource="provided" if reference else "first launch",
                   recordingMismatchRounds=mismatches)
     values = [row["coldRecordedTickMs"] for row in report["runs"]]
     misses = [i for i, value in enumerate(values, start=1) if value >= target_ms]
     # Read the binary identities after timing, keeping a first installation cold.
     root = app / "Contents"
     plist = plistlib.loads((root / "Info.plist").read_bytes())
-    report.update(status="failed" if misses or mismatches else "passed", missedRounds=misses,
+    report.update(status="failed" if misses or mismatches or missing_archives else "passed", missedRounds=misses,
                   recordedTicksUnderTarget=rounds-len(misses), medianRecordedTickMs=statistics.median(values),
                   maxRecordedTickMs=max(values), build=plist["CFBundleVersion"])
     for key, path in (("helperSHA256", "Helpers/numi-panda-cloth"),
@@ -66,14 +68,18 @@ if __name__ == "__main__":
     cli.add_argument("--idle-seconds", type=float, default=30)
     cli.add_argument("--target-ms", type=float, default=20)
     cli.add_argument("--reference", type=Path, help="A trusted full recording from the same build and inputs")
+    cli.add_argument("--require-world-archive", action="store_true",
+                     help="Require the packaged GPU archive to supply a world pipeline on every launch")
     args = cli.parse_args()
     if args.rounds < 1 or not math.isfinite(args.idle_seconds) or args.idle_seconds < 0:
         cli.error("Choose at least one round and a finite, nonnegative idle interval.")
     if not math.isfinite(args.target_ms) or args.target_ms <= 0:
         cli.error("Choose a finite, positive time limit.")
-    result = verify(args.app, args.output, args.rounds, args.idle_seconds, args.target_ms, args.reference)
+    result = verify(args.app, args.output, args.rounds, args.idle_seconds, args.target_ms, args.reference, args.require_world_archive)
     print(f"{result['recordedTicksUnderTarget']}/{args.rounds} recorded first ticks below "
           f"{args.target_ms:g} ms. Slowest {result['maxRecordedTickMs']:.3f} ms.")
     if result["recordingMismatchRounds"]:
         print("Recording mismatches in rounds", result["recordingMismatchRounds"])
+    if result["missingWorldArchiveRounds"]:
+        print("No precompiled world pipelines in rounds", result["missingWorldArchiveRounds"])
     raise SystemExit(0 if result["status"] == "passed" else 1)

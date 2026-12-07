@@ -4812,11 +4812,15 @@ MetalWorldDiagnostics initializeContext(
     }
 
     id<MTLBinaryArchive> archive = nil;
-    NSBundle* bundle = NSBundle.mainBundle;
+    // Helpers load the same packaged world library as the viewer, but have a different main bundle.
+    NSURL* libraryURL = [NSURL fileURLWithPath:path].URLByStandardizingPath.URLByResolvingSymlinksInPath;
+    NSURL* contentsURL = libraryURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+    NSBundle* bundle = [contentsURL.lastPathComponent isEqualToString:@"Contents"]
+        ? [NSBundle bundleWithURL:contentsURL.URLByDeletingLastPathComponent] : NSBundle.mainBundle;
+    NSURL* authoredURL = [bundle URLForResource:@"MetalRobo" withExtension:@"metallib"];
     NSURL* archiveURL = [bundle URLForResource:@"MetalRobo.binary" withExtension:@"metallib"];
-    if (archiveURL != nil &&
-        [bundle.bundleIdentifier isEqualToString:@"com.numilab.mac"] &&
-        [path isEqualToString:[bundle pathForResource:@"MetalRobo" ofType:@"metallib"]]) {
+    if (archiveURL != nil && [bundle.bundleIdentifier isEqualToString:@"com.numilab.mac"] &&
+        [authoredURL.URLByResolvingSymlinksInPath.path isEqualToString:libraryURL.path]) {
         MTLBinaryArchiveDescriptor* descriptor = [MTLBinaryArchiveDescriptor new];
         descriptor.url = archiveURL;
         archive = [device newBinaryArchiveWithDescriptor:descriptor error:nil];
