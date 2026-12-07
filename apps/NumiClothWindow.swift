@@ -54,6 +54,30 @@ final class ClothSession: ObservableObject {
     let modes=["Pinned towel","Two-layer drape","Fingertip pressure","Panda fold trial","Panda with open fingers"]
     private var data: Data?
     let resources: URL
+    private var documentDirectory: URL?
+
+    private func makeWorkingDirectory() throws -> URL {
+        let files = FileManager.default
+        var parents: [URL] = []
+        if let path = ProcessInfo.processInfo.environment["TMPDIR"], path.hasPrefix("/") {
+            parents.append(URL(fileURLWithPath: path, isDirectory: true))
+        }
+        parents.append(files.temporaryDirectory)
+        if let documentDirectory { parents.append(documentDirectory) }
+
+        var tried = Set<URL>()
+        var lastError: Error = CocoaError(.fileWriteUnknown)
+        for parent in parents.map(\.standardizedFileURL) where tried.insert(parent).inserted {
+            let work = parent.appendingPathComponent(".numi-cloth-" + UUID().uuidString, isDirectory: true)
+            do {
+                try files.createDirectory(at: work, withIntermediateDirectories: false,
+                                          attributes: [.posixPermissions: 0o700])
+                return work
+            } catch { lastError = error }
+        }
+        throw lastError
+    }
+
     private var process: Process?
     private var previewTask: Task<Void, Never>?
     private var playback: Timer?
@@ -130,11 +154,12 @@ final class ClothSession: ObservableObject {
         guard !running,let data,recording?.scene.hasPrefix("panda-")==true else{return}
         pause()
         let token=UUID();operation=token
-        let work=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let work: URL
+        do { work = try makeWorkingDirectory() }
+        catch { message = error.localizedDescription; return }
         let input=work.appendingPathComponent("original.json"),output=work.appendingPathComponent("replay.json")
         let process=Process()
         do {
-            try FileManager.default.createDirectory(at:work,withIntermediateDirectories:false)
             try data.write(to:input,options:.atomic)
             process.executableURL=resources.deletingLastPathComponent().appendingPathComponent("Helpers/numi-panda-cloth")
             process.arguments=[resources.path,resources.appendingPathComponent("Examples/Panda Tabletop.numiproject").path,
@@ -197,13 +222,14 @@ final class ClothSession: ObservableObject {
                     return try Loaded(Data(contentsOf:url))
                 }.value
                 guard operation == token else { return }
+                documentDirectory = url.deletingLastPathComponent()
                 install(decoded); message="Opened "+url.lastPathComponent; didOpen?()
             } catch { if operation == token { message=error.localizedDescription } }
         }
     }
     func save(){
         guard let data else{return};let panel=NSSavePanel();panel.allowedContentTypes=[.numiCloth,.json];panel.nameFieldStringValue="Towel recording.numicloth"
-        if panel.runModal() == .OK,let url=panel.url{do{try data.write(to:url,options:.atomic);if url.pathExtension.lowercased()=="numicloth" { NumiRecentDocuments.remember(url) };message="Saved "+url.lastPathComponent}
+        if panel.runModal() == .OK,let url=panel.url{do{try data.write(to:url,options:.atomic);documentDirectory = url.deletingLastPathComponent();if url.pathExtension.lowercased()=="numicloth" { NumiRecentDocuments.remember(url) };message="Saved "+url.lastPathComponent}
             catch{message=error.localizedDescription}}
     }
     private func followRecording(_ url: URL, token: UUID) {
@@ -236,7 +262,10 @@ final class ClothSession: ObservableObject {
     func run(){
         guard !running else{return};pause();running=true;message="Simulating…"
         let token=UUID();operation=token
-        let panda=mode.hasPrefix("Panda"),name=mode,work=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let work: URL
+        do { work = try makeWorkingDirectory() }
+        catch { running = false; message = error.localizedDescription; return }
+        let panda=mode.hasPrefix("Panda"),name=mode
         let output=work.appendingPathComponent("recording.json"),log=work.appendingPathComponent("run.log")
         let p=Process();let helpers=resources.deletingLastPathComponent().appendingPathComponent("Helpers")
         p.executableURL=helpers.appendingPathComponent(panda ? "numi-panda-cloth":"numi-cloth")
@@ -245,7 +274,7 @@ final class ClothSession: ObservableObject {
             mode=="Panda with open fingers" ? "open":"fold","350",output.path,"11","4",String(stiffness),String(friction)]}
         else {p.arguments=[physics.appendingPathComponent("NumiNeuralCloth.metallib").path,physics.appendingPathComponent("nedo-fp32.bin").path,
             mode=="Pinned towel" ? "drape":(mode=="Two-layer drape" ? "layers":"press"),"neural","11","150","12",output.path,String(stiffness),String(friction)]}
-        do {try FileManager.default.createDirectory(at:work,withIntermediateDirectories:false)
+        do {
             FileManager.default.createFile(atPath:log.path,contents:nil)
             let file=try FileHandle(forWritingTo:log);p.standardOutput=file;p.standardError=file
             p.terminationHandler={ [weak self] task in
