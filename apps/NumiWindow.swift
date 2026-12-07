@@ -1133,6 +1133,11 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     private var clothDocuments: [UUID:NumiClothWindow] = [:]
     private var startWindow: NumiStartWindow?
     private var checkedWelcome = false
+    private var startSceneRuntime: (() -> Void)?
+    private var afterFirstSceneFrame: (() -> Void)?
+    private var canOpenFile: Bool {
+        (startSceneRuntime != nil || (hasPresentedFrame && !reconfiguring)) && !importingModel && !trainingActive && !replayBusy
+    }
     private var openedDocument = false
     private var networkWindow: NumiNetworkWindow?
     private static let newToolbarItem = NSToolbarItem.Identifier("numi.window.new")
@@ -1250,7 +1255,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         policyChoices: [NumiWindowPolicyChoice],
         initialPolicyURL: URL?,
         sceneChoices: [NumiWindowSceneChoice],
-        initialSceneID: String?
+        initialSceneID: String?, showSceneAtLaunch: Bool
     ) {
         self.window = window
         self.view = view
@@ -1315,8 +1320,10 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         if reconfiguring {
             setConfigurationControlsEnabled(false)
         }
-        window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(view)
+        if showSceneAtLaunch {
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(view)
+        }
     }
 
     static func make(
@@ -1325,7 +1332,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         policyChoices: [NumiWindowPolicyChoice],
         initialPolicyURL: URL?,
         sceneChoices: [NumiWindowSceneChoice] = [],
-        initialSceneID: String? = nil
+        initialSceneID: String? = nil, showSceneAtLaunch: Bool = true
     ) throws -> NumiWindowController {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue()
@@ -1377,7 +1384,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             policyChoices: policyChoices,
             initialPolicyURL: initialPolicyURL,
             sceneChoices: sceneChoices,
-            initialSceneID: initialSceneID
+            initialSceneID: initialSceneID, showSceneAtLaunch: showSceneAtLaunch
         )
     }
 
@@ -1407,6 +1414,9 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         loadingIndicator?.stopAnimation(nil)
         if configurationChanged || !packaged { statusSummary = nil }
         finishReconfiguration()
+        let action = afterFirstSceneFrame
+        afterFirstSceneFrame = nil
+        action?()
         let openingDocument = !pendingDocuments.isEmpty
         openPendingDocuments()
         if !checkedWelcome {
@@ -1428,8 +1438,36 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     func closeWindow() {
-        window.performClose(nil)
+        if startSceneRuntime != nil {
+            if mayQuitWorkspace() { window.close() }
+        } else { window.performClose(nil) }
     }
+
+    func beginInLibrary(start: @escaping () -> Void, checking: Bool) {
+        startSceneRuntime = start
+        checkedWelcome = true
+        guard !checking else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.closed, !self.openedDocument, self.pendingDocuments.isEmpty,
+                  self.startSceneRuntime != nil else { return }
+            if RecoverySlot.available().isEmpty { self.showStart() } else { self.recoverExperiments() }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows visible: Bool) -> Bool {
+        if !visible && startSceneRuntime != nil { showStart(); return false }
+        return true
+    }
+
+    private func showScene() {
+        startWindow?.close()
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(view)
+        let start = startSceneRuntime
+        startSceneRuntime = nil
+        start?()
+    }
+
 
     func showFailure(_ message: String) {
         guard !closed else { return }
@@ -1567,7 +1605,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         if item.action == #selector(undoExperiment) { return activeNetwork?.canUndo==true || activeStudy?.canUndo==true }
         if item.action == #selector(redoExperiment) { return activeNetwork?.canRedo==true || activeStudy?.canRedo==true }
         if item.action == #selector(recoverExperiments) { return !RecoverySlot.available().isEmpty }
-        if item.action == #selector(compareCurrent) { return activeNetwork != nil || activeChoice?.projectFolder != nil }
+        if item.action == #selector(compareCurrent) { return activeNetwork != nil || (hasPresentedFrame && activeChoice?.projectFolder != nil) }
         if (activeNetwork != nil || studies.values.contains(where: { $0.isKey })),
            [#selector(togglePause), #selector(singleStep), #selector(restartSimulation), #selector(resetCameraAction),
             #selector(editRobotProject), #selector(exportRobotProject), #selector(openRecordedReplay),
@@ -1586,7 +1624,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             return !stateSamples.isEmpty && !reconfiguring
         }
         if item.action == #selector(openRobotProject) {
-            return hasPresentedFrame && !importingModel && !reconfiguring && !trainingActive && !replayBusy
+            return canOpenFile
         }
         if item.action == #selector(exportRobotProject) || item.action == #selector(editRobotProject) {
             guard let folder = activeChoice?.projectFolder,
@@ -1701,7 +1739,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         }
 
         showStart()
-        guard startWindow?.checkHeaterButton() == true, let example = studies.values.first else { completion(false); return }
+        guard startWindow?.checkButton(.heater) == true, let example = studies.values.first else { completion(false); return }
         example.check { [weak self] examplePassed in
             guard examplePassed, let self else { completion(false); return }
             self.application(NSApp, open:[url])
@@ -1713,28 +1751,22 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     func checkNetworkProject(_ url: URL, completion: @escaping (Bool) -> Void) {
         do {
             let model = try NetworkProject.read(url)
-            let action: Selector
+            let example: NumiStartWindow.Example
             switch model.domain {
-            case .thermal: action = #selector(newHeat)
-            case .electrical: action = #selector(newCircuit)
-            case .electrothermal: action = #selector(newHeater)
+            case .thermal: example = .cooling
+            case .electrical: example = .circuit
+            case .electrothermal: example = .heaterNetwork
             }
-            let items = NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] } ?? []
-            let opened: Bool
-            if model.domain == .electrical { opened = checkStartButton(.circuit) }
-            else if let item = items.first(where: { $0.action == action }) {
-                opened = NSApp.sendAction(action, to: item.target, from: item)
-            } else { opened = false }
-            guard opened, let networkWindow else {
-                completion(false)
-                return
-            }
-            importRobotOrProject(at: url) { error in
-                FileHandle.standardError.write(Data("Network open failed: \(error)\n".utf8))
-            }
-            networkWindow.check(model) { passed in
-                networkWindow.close()
-                completion(passed)
+            guard checkStartButton(example), let networkWindow else { completion(false); return }
+            networkWindow.check(.example(model.domain)) { [weak self] passed in
+                guard passed, let self else { completion(false); return }
+                self.importRobotOrProject(at: url) { error in
+                    FileHandle.standardError.write(Data("Network open failed: \(error)\n".utf8))
+                }
+                networkWindow.check(model) { verified in
+                    networkWindow.close()
+                    completion(verified)
+                }
             }
         } catch { completion(false) }
     }
@@ -1745,6 +1777,11 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     private func runBundledPanda() {
+        if startSceneRuntime != nil {
+            afterFirstSceneFrame = { [weak self] in self?.runBundledPanda() }
+            showScene()
+            return
+        }
         startSceneImport(message: "Opening Panda tabletop…") { library, resources in
             let source = resources.appending(path: "Examples/Panda Tabletop.numiproject")
             let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "current"
@@ -1764,39 +1801,44 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         }
     }
 
-    private func rememberDocument(_ url: URL) {
-        guard !CommandLine.arguments.contains("--check") else { return }
-        UserDefaults.standard.set(url.path, forKey: "NumiLastStudy")
-        NSDocumentController.shared.noteNewRecentDocumentURL(url)
-    }
-
     @objc private func showStart() {
-        let last = UserDefaults.standard.string(forKey: "NumiLastStudy").map { URL(fileURLWithPath:$0) }
-        let resume: (() -> Void)? = last.flatMap { url in
-            guard FileManager.default.fileExists(atPath:url.path) else { return nil }
-            return { [weak self] in self?.importRobotOrProject(at:url) }
-        }
-        startWindow?.close()
-        startWindow = NumiStartWindow(lift: { [weak self] in
-            do { var doc=BenchProject.example();try doc.run();self?.presentBench(doc,name:"Motor-driven lift") }
-            catch { self?.showFailure(error.localizedDescription) }
-        }, measuredLift: { [weak self] in
-            if let url=numiWindowAppResources()?.appending(path:"Examples/Measured lift.numibench") {self?.importRobotOrProject(at:url)}
-        }, mechanism: { [weak self] in self?.chooseMechanism() }, open: { [weak self] in self?.openRobotProject() },
-            panda: { [weak self] in self?.runBundledPanda() },
-            effort: { [weak self] in
-                if let url = numiWindowAppResources()?.appending(path: "Examples/Mounted Panda.numieffort") {
-                    self?.importRobotOrProject(at: url)
+        var actions: [NumiStartWindow.Example: () -> Void] = [
+            .lift: { [weak self] in
+                do { var doc=BenchProject.example(); try doc.run(); self?.presentBench(doc,name:"Motor-driven lift") }
+                catch { self?.showFailure(error.localizedDescription) }
+            },
+            .measuredLift: { [weak self] in
+                if let url = numiWindowAppResources()?.appending(path:"Examples/Measured lift.numibench") {
+                    self?.importRobotOrProject(at:url)
                 }
-            }, circuit: { [weak self] in self?.newCircuit() },
-            pendulum: { [weak self] in
+            },
+            .mechanism: { [weak self] in self?.chooseMechanism() },
+            .viewer: { [weak self] in self?.showScene() },
+            .panda: { [weak self] in self?.runBundledPanda() },
+            .effort: { [weak self] in
+                if let url = numiWindowAppResources()?.appending(path:"Examples/Mounted Panda.numieffort") {
+                    self?.importRobotOrProject(at:url)
+                }
+            },
+            .pendulum: { [weak self] in
                 if let folder = numiWindowAppResources()?.appending(path:"Scenes/Bench Pendulum.numiproject") {
                     self?.compareRobot(folder)
                 }
-            }, heater: { [weak self] in
+            },
+            .circuit: { [weak self] in self?.newCircuit() },
+            .cooling: { [weak self] in self?.newHeat() },
+            .heaterNetwork: { [weak self] in self?.newHeater() },
+            .heater: { [weak self] in
                 do { self?.presentStudy(try DesignStudy.make(.example(.electrothermal))) }
                 catch { self?.showFailure(error.localizedDescription) }
-            }, fit: { [weak self] in self?.fitThermalCSV() }, cloth: clothAction(), resume: resume)
+            },
+            .fit: { [weak self] in self?.fitThermalCSV() }
+        ]
+        actions[.cloth] = clothAction()
+        startWindow?.close()
+        startWindow = NumiStartWindow(actions: actions, recent: NumiRecentDocuments.current,
+            openFile: { [weak self] in self?.openRobotProject() },
+            reopen: { [weak self] url in self?.application(NSApp, open: [url]) })
         startWindow?.present()
     }
 
@@ -1806,6 +1848,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         guard let root = numiWindowAppResources(), FileManager.default.isExecutableFile(
             atPath: root.deletingLastPathComponent().appendingPathComponent("Helpers/numi-panda-cloth").path) else {return nil}
         return { [weak self] in guard let self else {return}
+            self.pauseSceneForExperiment()
             if self.clothWindow == nil {self.clothWindow = NumiClothWindow(resources:root)}
             self.clothWindow?.present()
         }
@@ -1816,12 +1859,16 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                                         failure:{ [weak self] message in self?.showFailure(message) })
     }
 
-    private func presentStudy(_ study: DesignStudy, url: URL? = nil) {
+    private func pauseSceneForExperiment() {
         if hasPresentedFrame && !paused && !reconfiguring { togglePause() }
+    }
+
+    private func presentStudy(_ study: DesignStudy, url: URL? = nil) {
+        pauseSceneForExperiment()
         let id = UUID(), editor = NumiStudyWindow(study, url: url)
         editor.onClose = { [weak self] in self?.studies.removeValue(forKey:id) }
         studies[id] = editor
-        if let url { rememberDocument(url) }
+        if let url { NumiRecentDocuments.remember(url) }
         editor.present()
     }
 
@@ -1854,25 +1901,29 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     @objc private func newHeat() { presentNetwork(.example(.thermal)) }
     @objc private func newCircuit() { presentNetwork(.example(.electrical)) }
 
-    private func presentNetwork(_ project: NetworkProject) {
-        if hasPresentedFrame && !paused && !reconfiguring { togglePause() }
-        if let networkWindow { networkWindow.show(project); return }
+    @discardableResult private func presentNetwork(_ project: NetworkProject) -> Bool {
+        pauseSceneForExperiment()
+        if let networkWindow { return networkWindow.show(project) }
         let editor = NumiNetworkWindow(project)
         editor.onStudy = { [weak self] study in self?.presentStudy(study) }
         editor.onClose = { [weak self] in self?.networkWindow = nil }
         networkWindow = editor
         editor.present()
+        return true
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        let supported: Set<String> = Set(["numicloth","numibench","numieffort","numistudy","numinet","numiproject","urdf","xml"] + NumiSPICE.extensions)
+        let supported = NumiRecentDocuments.supportedExtensions
         pendingDocuments.append(contentsOf: urls.filter { supported.contains($0.pathExtension.lowercased()) })
         openPendingDocuments()
     }
 
     private func openPendingDocuments() {
-        guard hasPresentedFrame, !closed else { return }
-        while !pendingDocuments.isEmpty, !importingModel, !reconfiguring, !trainingActive {
+        guard !closed else { return }
+        while let first = pendingDocuments.first, !importingModel, !trainingActive {
+            if startSceneRuntime != nil {
+                guard NumiRecentDocuments.opensInWorkbench(first) else { showScene(); return }
+            } else if !hasPresentedFrame || reconfiguring { return }
             importRobotOrProject(at: pendingDocuments.removeFirst())
         }
     }
@@ -1881,7 +1932,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     private static let urdfType = UTType(filenameExtension: "urdf") ?? .xml
 
     private func presentBench(_ doc:BenchProject,name:String) {
-        if hasPresentedFrame && !paused && !reconfiguring { togglePause() }
+        pauseSceneForExperiment()
         let editor=BenchWindow(doc,name:name),id=UUID()
         editor.onClose={ [weak self] in self?.benchWindows.removeValue(forKey:id) }
         benchWindows[id]=editor;editor.present()
@@ -1903,7 +1954,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                 if let document = clothDocuments.values.first(where: { $0.session.recording != nil }) {
                     document.present()
                     await Task.yield()
-                    guard window.isVisible && document.window.isVisible else {
+                    guard (startSceneRuntime != nil || (paused && window.isVisible)) && document.window.isVisible else {
                         FileHandle.standardError.write(Data("Cloth document or workspace is hidden.\n".utf8))
                         completion(false); return
                     }
@@ -1914,7 +1965,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                         FileHandle.standardError.write(Data("Desktop focus unavailable; exercised the document close button.\n".utf8))
                         document.window.performClose(nil)
                     }
-                    let closedDocument = window.isVisible && !document.window.isVisible && clothDocuments.isEmpty
+                    let closedDocument = (startSceneRuntime != nil || window.isVisible) && !document.window.isVisible && clothDocuments.isEmpty
                     if !closedDocument {
                         FileHandle.standardError.write(Data("Close did not dismiss the cloth document independently.\n".utf8))
                     }
@@ -1967,14 +2018,14 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     @objc private func openRobotProject() {
-        guard hasPresentedFrame, !importingModel, !reconfiguring, !trainingActive else { return }
+        guard canOpenFile else { return }
         let panel = NSOpenPanel()
         panel.title = "Open Model or Project"
         panel.message = "Choose a cloth recording, workbench recording, joint effort comparison, design study, network experiment, SPICE RC netlist, robot project, URDF, or supported MJCF model."
         panel.allowedContentTypes = [.numiCloth,.numiBench,.numiEffort,.numiStudy, Self.networkType, Self.urdfType, .xml, Self.projectType] + NumiSPICE.extensions.compactMap { UTType(filenameExtension:$0) }
-        panel.beginSheetModal(for: window) { [weak self] response in
+        panel.beginSheetModal(for: startWindow?.filePanelParent ?? window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
-            self.importRobotOrProject(at: url)
+            self.application(NSApp, open: [url])
         }
     }
 
@@ -1986,10 +2037,11 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                 guard let resources = numiWindowAppResources() else { throw CocoaError(.fileNoSuchFile) }
                 let id = UUID(), document = NumiClothWindow(resources: resources)
                 document.onClose = { [weak self] in self?.clothDocuments.removeValue(forKey: id) }
+                pauseSceneForExperiment()
                 clothDocuments[id] = document
                 document.window.title = url.deletingPathExtension().lastPathComponent
                 document.present()
-                document.session.openRecording(url) { [weak self] in self?.rememberDocument(url) }
+                document.session.openRecording(url) { NumiRecentDocuments.remember(url) }
             } else if url.pathExtension.lowercased()=="numibench" {
                 Task {
                     do {
@@ -1999,21 +2051,20 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                             return doc
                         }.value
                         self.presentBench(doc,name:url.lastPathComponent)
-                        self.rememberDocument(url)
+                        NumiRecentDocuments.remember(url)
                     } catch {if let onError {onError(error)} else {self.showFailure(error.localizedDescription)}}
                 }
             }else if url.pathExtension.lowercased()=="numieffort" {
-                if hasPresentedFrame && !paused && !reconfiguring { togglePause() }
+                pauseSceneForExperiment()
                 let editor=try EffortWindow(JointEffortRecord.read(url),name:url.lastPathComponent)
                 let id=UUID()
                 editor.onClose={ [weak self] in self?.effortWindows.removeValue(forKey:id) }
                 effortWindows[id]=editor;editor.present()
-                rememberDocument(url)
+                NumiRecentDocuments.remember(url)
             } else if url.pathExtension.lowercased() == "numistudy" {
                 presentStudy(try DesignStudy.read(url), url:url)
             } else if (["numinet"] + NumiSPICE.extensions).contains(url.pathExtension.lowercased()) {
-                presentNetwork(try NetworkProject.read(url))
-                rememberDocument(url)
+                if presentNetwork(try NetworkProject.read(url)) { NumiRecentDocuments.remember(url) }
             } else if url.pathExtension.lowercased() == "numiproject" {
                 try prepareRobotProject(from: url, settings: NumiRobotProject.read(from: url),
                                         onError: onError)
@@ -2025,7 +2076,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                     if let onError {onError(error)}
                     else if url.pathExtension.lowercased()=="xml" {self?.openMechanism(url)}
                     else {self?.presentProjectError(error)}
-                }) { library, resources in
+                }, recentURL: url) { library, resources in
                     try importRobotProject(source: url, srdf: srdf, settings: nil,
                                            name: nil, library: library, resources: resources)
                 }
@@ -2063,7 +2114,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         if let srdf, !srdf.resolvingSymlinksInPath().path.hasPrefix(parent) {
             throw CocoaError(.fileReadCorruptFile)
         }
-        startSceneImport(message: "Compiling experiment…", onError: onError) { library, resources in
+        startSceneImport(message: "Compiling experiment…", onError: onError, recentURL: folder) { library, resources in
             try importRobotProject(source: source, srdf: srdf, settings: settings,
                                           name: name ?? settings.name, library: library, resources: resources,
                                           replaysFrom: name == nil ? folder : nil)
@@ -2089,6 +2140,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                 } else {
                     try files.moveItem(at: temporary, to: url)
                 }
+                NumiRecentDocuments.remember(url)
                 self.showPolicyStatus("Exported \(url.lastPathComponent)")
             } catch {
                 self.presentProjectError(error)
@@ -2207,7 +2259,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     }
 
     private func startSceneImport(
-        message: String, onError: ((Error) -> Void)? = nil,
+        message: String, onError: ((Error) -> Void)? = nil, recentURL: URL? = nil,
         operation: @escaping @Sendable (URL, URL) throws -> NumiWindowSceneChoice
     ) {
         guard !importingModel, let resources = numiWindowAppResources() else { return }
@@ -2239,6 +2291,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                         configureRobotSelector(robotSelector)
                     }
                 }
+                if let recentURL { NumiRecentDocuments.remember(recentURL) }
                 requestScene(scene)
             } catch {
                 guard !closed else { return }
@@ -3665,7 +3718,11 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
         closed = true
         pending?.discard()
         pending = nil
+        let closedBeforeScene = startSceneRuntime != nil
+        startSceneRuntime = nil
+        afterFirstSceneFrame = nil
         onClose?()
+        if closedBeforeScene { numiStopWindowApplication() }
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
@@ -3828,7 +3885,7 @@ public final class NumiWindowBridge: @unchecked Sendable {
         policyChoices: [NumiWindowPolicyChoice] = [],
         initialPolicyURL: URL? = nil,
         sceneChoices: [NumiWindowSceneChoice] = [],
-        initialSceneID: String? = nil
+        initialSceneID: String? = nil, showSceneAtLaunch: Bool = true
     ) throws -> NumiWindowBridge {
         precondition(Thread.isMainThread)
         let application = NSApplication.shared
@@ -3840,7 +3897,7 @@ public final class NumiWindowBridge: @unchecked Sendable {
                 policyChoices: policyChoices,
                 initialPolicyURL: initialPolicyURL,
                 sceneChoices: sceneChoices,
-                initialSceneID: initialSceneID
+                initialSceneID: initialSceneID, showSceneAtLaunch: showSceneAtLaunch
             )
         )
         bridge.window.installApplicationMenu()
@@ -3987,12 +4044,23 @@ public final class NumiWindowBridge: @unchecked Sendable {
         requestPolicySelection(selection)
     }
 
+    @MainActor
+    func beginInLibrary(checking: Bool, start: @escaping () -> Void) {
+        window.beginInLibrary(start: start, checking: checking)
+    }
+
+    func checkLibrarySceneStart() {
+        DispatchQueue.main.async { [self] in
+            if !window.checkStartButton(.viewer) { window.closeWindow() }
+        }
+    }
+
     func requestProjectForRuntimeCheck(_ url: URL) {
         DispatchQueue.main.async { [self] in
             if url.pathExtension.lowercased() == "numicloth" {
                 self.window.checkClothDocument(url) { passed in
                     if passed {
-                        FileHandle.standardError.write(Data("Opened the cloth recording and closed its window with the workspace visible.\n".utf8))
+                        FileHandle.standardError.write(Data("Opened the cloth recording and closed its document window.\n".utf8))
                         self.closeAfterRuntimeCheck()
                     } else { self.window.closeWindow() }
                 }

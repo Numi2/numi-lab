@@ -147,7 +147,7 @@ private final class StudySession: ObservableObject {
             panel.directoryURL = url?.deletingLastPathComponent()
             guard panel.runModal() == .OK, let dest = panel.url else { return false }
             try persist(s,at:dest); message = "Saved \(dest.lastPathComponent)."
-            UserDefaults.standard.set(dest.path, forKey: "NumiLastStudy")
+            NumiRecentDocuments.remember(dest)
             return true
         } catch { message = error.localizedDescription; return false }
     }
@@ -416,78 +416,6 @@ final class NumiStudyWindow: NSObject, NSWindowDelegate {
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { mayClose() }
     func windowWillClose(_ notification: Notification) { finish();onClose?() }
-}
-
-@MainActor
-private final class StudyStartButton: NSButton {
-    let handler: () -> Void
-    init(_ title: String, _ handler: @escaping () -> Void) {
-        self.handler = handler
-        super.init(frame: .zero)
-        self.title = title; bezelStyle = .rounded
-        target = self; action = #selector(activateButton)
-    }
-    required init?(coder: NSCoder) { fatalError("This button is created in code.") }
-    @objc private func activateButton() { handler() }
-}
-
-@MainActor
-final class NumiStartWindow {
-    private let window: NSWindow
-    enum Example { case measuredLift, lift, panda, effort, circuit }
-    private var examples: [Example: NSButton] = [:]
-    private let heaterButton: NSButton
-    init(lift: @escaping () -> Void, measuredLift: @escaping () -> Void, mechanism: @escaping () -> Void, open: @escaping () -> Void, panda: @escaping () -> Void, effort: @escaping () -> Void, circuit: @escaping () -> Void, pendulum: @escaping () -> Void, heater: @escaping () -> Void, fit: @escaping () -> Void, cloth: (() -> Void)? = nil, resume: (() -> Void)?) {
-        let panel = NSWindow(contentRect: NSRect(x:0,y:0,width:530,height:cloth == nil ? 520 : 560), styleMask:[.titled,.closable],backing:.buffered,defer:false)
-        window = panel
-        panel.title = "Start Here"; panel.isReleasedWhenClosed = false
-        func button(_ title: String, _ action: @escaping () -> Void) -> NSButton {
-            StudyStartButton(title) { [weak panel] in panel?.orderOut(nil); action() }
-        }
-        let stack = NSStackView()
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
-        let title = NSTextField(labelWithString: "Numi Lab")
-        title.font = .systemFont(ofSize: 21,weight:.semibold)
-        stack.addArrangedSubview(title)
-        stack.addArrangedSubview(button("Open my model or study…",open))
-        let label = NSTextField(labelWithString:"Experiments")
-        label.font = .boldSystemFont(ofSize: 13); stack.addArrangedSubview(label)
-        let liftButton=button("Design a motor-driven lift",lift)
-        stack.addArrangedSubview(liftButton)
-        let measuredButton=button("Compare a lift with measured sensors",measuredLift)
-        stack.addArrangedSubview(measuredButton)
-        stack.addArrangedSubview(button("Inspect an external mechanism…",mechanism))
-        let pandaButton = button("Run the Panda tabletop grasp", panda)
-        stack.addArrangedSubview(pandaButton)
-        let effortButton = button("Compare Panda torque with sensor measurements", effort)
-        stack.addArrangedSubview(effortButton)
-        let circuitButton = button("Explore an RC circuit", circuit)
-        stack.addArrangedSubview(circuitButton)
-        stack.addArrangedSubview(button("How much drive keeps a pendulum within its travel limit?",pendulum))
-        heaterButton = button("Which resistance keeps a heater below 35 °C?",heater)
-        examples = [.measuredLift:measuredButton,.lift:liftButton,.panda: pandaButton, .effort: effortButton, .circuit: circuitButton]
-        stack.addArrangedSubview(heaterButton)
-        if let cloth { stack.addArrangedSubview(button("Fold a towel with Panda (experimental)…",cloth)) }
-        stack.addArrangedSubview(button("Fit a heater step from CSV…",fit))
-        if let resume { stack.addArrangedSubview(button("Reopen last document",resume)) }
-        if let area = panel.contentView {
-            area.addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo:area.leadingAnchor,constant:24),
-                                         stack.centerYAnchor.constraint(equalTo:area.centerYAnchor)])
-        }
-        panel.center()
-    }
-    func present() { window.makeKeyAndOrderFront(nil) }
-    var isKey: Bool { window.isKeyWindow }
-    func close() { window.close() }
-    func checkButton(_ example: Example) -> Bool {
-        guard window.isVisible, let button = examples[example], button.isEnabled else { return false }
-        button.performClick(nil); return true
-    }
-    func checkHeaterButton() -> Bool {
-        guard window.isVisible, heaterButton.isEnabled else { return false }
-        heaterButton.performClick(nil); return true
-    }
 }
 
 @MainActor

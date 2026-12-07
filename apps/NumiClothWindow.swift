@@ -203,7 +203,7 @@ final class ClothSession: ObservableObject {
     }
     func save(){
         guard let data else{return};let panel=NSSavePanel();panel.allowedContentTypes=[.numiCloth,.json];panel.nameFieldStringValue="Towel recording.numicloth"
-        if panel.runModal() == .OK,let url=panel.url{do{try data.write(to:url,options:.atomic);message="Saved "+url.lastPathComponent}
+        if panel.runModal() == .OK,let url=panel.url{do{try data.write(to:url,options:.atomic);if url.pathExtension.lowercased()=="numicloth" { NumiRecentDocuments.remember(url) };message="Saved "+url.lastPathComponent}
             catch{message=error.localizedDescription}}
     }
     private func followRecording(_ url: URL, token: UUID) {

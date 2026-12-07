@@ -165,6 +165,7 @@ private final class NetworkSession: ObservableObject {
             panel.nameFieldStringValue = project.domain.title + ".numinet"
             guard panel.runModal() == .OK, let url = panel.url else { return false }
             try project.save(url)
+            NumiRecentDocuments.remember(url)
             saved = draft
             try slot?.clear()
             status = "Saved \(url.lastPathComponent)"
@@ -177,7 +178,7 @@ private final class NetworkSession: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let model = try NetworkProject.read(url)
-            if confirmDiscard() { replace(model); status = "Opened \(url.lastPathComponent)" }
+            if confirmDiscard() { replace(model); NumiRecentDocuments.remember(url); status = "Opened \(url.lastPathComponent)" }
         } catch { status = error.localizedDescription }
     }
     func traceFile(verify: Bool) {
@@ -422,9 +423,11 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         session.runInitialSettings()
     }
-    func show(_ model: NetworkProject) {
+    func show(_ model: NetworkProject) -> Bool {
         window.makeKeyAndOrderFront(nil)
-        if session.confirmDiscard() { session.replace(model) }
+        guard session.confirmDiscard() else { return false }
+        session.replace(model)
+        return true
     }
     func close() { window.performClose(nil) }
     func mayQuit() -> Bool { session.confirmDiscard() }

@@ -3824,6 +3824,10 @@ private enum TaskRolloutMain {
         let bundleDefault = resources != nil && (rawArguments.count == 1 || bundleCheck)
         do {
             let args = Array(rawArguments.dropFirst())
+            if args.first == "--check-experiment-library", args.count == 2 {
+                try MainActor.assumeIsolated { try NumiStartWindow.checkLibrary(image: URL(fileURLWithPath: args[1])) }
+                return
+            }
             if args.first=="--check-towel-live", args.count==2, let resources {
                 try MainActor.assumeIsolated { try checkLiveTowel(resources, URL(fileURLWithPath:args[1])) }
                 return
@@ -3943,6 +3947,8 @@ private enum TaskRolloutMain {
             let initialPolicyURL = options.policyPack.map {
                 URL(fileURLWithPath: $0)
             }
+            let checkLibraryScene = bundleCheck && checkProject == nil && ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_LIBRARY_SCENE"] == "1"
+            let libraryFirst = bundleDefault && ((!bundleCheck && !runtimeCheckEnabled) || checkLibraryScene || checkProject.map(NumiRecentDocuments.opensInWorkbench) == true)
             let window = try NumiWindowBridge.launch(
                 canRestart: bundleDefault || openedScene != nil,
                 canReloadLatestPolicy:
@@ -3950,12 +3956,12 @@ private enum TaskRolloutMain {
                 policyChoices: policyChoices,
                 initialPolicyURL: initialPolicyURL,
                 sceneChoices: sceneChoices,
-                initialSceneID: initialSceneID
+                initialSceneID: initialSceneID, showSceneAtLaunch: !libraryFirst
             )
             let launchSceneID =
                 initialSceneID ?? options.windowChoiceID ?? ""
             let startupScenes = sceneChoices
-            DispatchQueue.global(qos: .userInitiated).async {
+            let runScene: @Sendable () -> Void = {
                 var sceneChoices = startupScenes
                 var activeOptions = options
                 var requestedSelection = NumiWindowPolicySelection(
@@ -4241,24 +4247,17 @@ private enum TaskRolloutMain {
                         continue
                     }
                 }
-                DispatchQueue.main.async {
-                    let application = NSApplication.shared
-                    application.stop(nil)
-                    if let wake = NSEvent.otherEvent(
-                        with: .applicationDefined,
-                        location: .zero,
-                        modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime,
-                        windowNumber: 0,
-                        context: nil,
-                        subtype: 0,
-                        data1: 0,
-                        data2: 0
-                    ) {
-                        application.postEvent(wake, atStart: false)
-                    }
-                }
+                DispatchQueue.main.async { numiStopWindowApplication() }
             }
+            let startScene = {
+                if runtimeCheckEnabled { writeDiagnostic("numi started the 3D scene runtime") }
+                DispatchQueue.global(qos: .userInitiated).async(execute: runScene)
+            }
+            if libraryFirst {
+                window.beginInLibrary(checking: bundleCheck, start: startScene)
+                if let checkProject { window.requestProjectForRuntimeCheck(checkProject) }
+                else if checkLibraryScene { window.checkLibrarySceneStart() }
+            } else { startScene() }
             NSApplication.shared.run()
             if runtimeCheckEnabled && !window.didPassRuntimeCheck {
                 writeDiagnostic("numi window runtime check failed")
@@ -4273,5 +4272,24 @@ private enum TaskRolloutMain {
             }
             Darwin.exit(1)
         }
+    }
+}
+
+@MainActor
+func numiStopWindowApplication() {
+    let application = NSApplication.shared
+    application.stop(nil)
+    if let wake = NSEvent.otherEvent(
+        with: .applicationDefined,
+        location: .zero,
+        modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: 0,
+        context: nil,
+        subtype: 0,
+        data1: 0,
+        data2: 0
+    ) {
+        application.postEvent(wake, atStart: false)
     }
 }

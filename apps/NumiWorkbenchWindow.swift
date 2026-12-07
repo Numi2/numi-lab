@@ -227,6 +227,7 @@ private struct BenchView: View {
           to: url, atomically: true, encoding: .utf8)
       } else {
         try doc.write(url)
+        NumiRecentDocuments.remember(url)
       }
       status = "Saved " + url.lastPathComponent
     } catch { status = error.localizedDescription }

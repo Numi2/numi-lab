@@ -44,6 +44,8 @@ jobs:
             metalrobo_task_rollout metalrobo_numi_window_catalog_compile \
             metalrobo_mechanism metalrobo_numi_window_check metalrobo_robot_description_cooker_probe \
             metalrobo_numi_human_force_parity_test
+      - name: Check the native experiment library
+        run: build/bin/metalrobo_task_rollout --check-experiment-library "$RUNNER_TEMP/experiment-library.png"
       - name: Check catalog metadata and CPU mechanics
         run: |
           build/bin/metalrobo_numi_window_check
