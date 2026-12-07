@@ -41,6 +41,10 @@ Use **Add Node** and **Add Connection** to build your own topology. For heat tra
 
 **Save As** writes an editable `.numinet` document. Reopen it from Finder or **Open Model or Project**. **Export CSV** saves all nodes at every step, including the initial state. **Verify CSV** recomputes the current experiment and compares each sample and channel label with the exported trace.
 
+Saving a network after **Compare measurements…** embeds the original sensor CSV and its column setup in the `.numinet` file. All CSV columns travel with it, including unused columns. Open the file on another Mac to rerun the model and inspect the same readings. **Inspect errors → Export original CSV…** restores the exact source bytes. Removing the recording and saving produces a model-only file. Measured network files require build 78 or later.
+
+From the installed app, `--attach-network-recording MODEL CSV OUTPUT.numinet` accepts an optional `--mapping SETUP.json`. Run `--compare-network OUTPUT.numinet` to recompute the comparison or `--export-network-recording OUTPUT.numinet RESTORED.csv` to extract the logger file.
+
 **Open** also accepts text SPICE `.cir` netlists with a title, positive resistors, grounded capacitors, independent constant current sources, grounded DC voltage sources, one `.tran STEP STOP [UIC]` and `.end`. Engineering suffixes include `m` for milli and `meg` for mega. With UIC, capacitor IC values set the starting voltage. Otherwise Numi solves the DC operating point first. Unsupported devices and directives report their input line. To try an RC charge, save the following as `charge.cir` and open it.
 
 ```spice

@@ -116,10 +116,7 @@ struct NetworkProject: Codable, Equatable {
     }
 
     static func read(_ url: URL) throws -> Self {
-        if NumiSPICE.extensions.contains(url.pathExtension.lowercased()) { return try NumiSPICE.read(url) }
-        let project = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
-        try project.validate()
-        return project
+        try NetworkDocument.read(url).model
     }
 
     func save(_ url: URL) throws {
@@ -369,6 +366,41 @@ struct NetworkTrace {
     }
 
     static func command(_ args: [String]) throws -> Bool {
+        if args.first == "--export-network-recording" {
+            guard args.count == 3 else { throw NetworkError("--export-network-recording PROJECT OUTPUT.csv") }
+            let project = URL(fileURLWithPath: args[1]), dest = URL(fileURLWithPath: args[2])
+            guard dest.pathExtension.lowercased() == "csv",
+                  dest.resolvingSymlinksInPath().standardizedFileURL != project.resolvingSymlinksInPath().standardizedFileURL else {
+                throw NetworkError("Choose a separate CSV output.")
+            }
+            guard let recording = try NetworkDocument.read(project).recording else { throw NetworkError("This network has no saved recording.") }
+            try recording.export(to: dest)
+            return true
+        }
+        if args.first == "--attach-network-recording" {
+            let setupFile = args.firstIndex(of: "--mapping").flatMap { args.indices.contains($0+1) ? URL(fileURLWithPath: args[$0+1]) : nil }
+            var args = args
+            let mapping = try NetworkMeasurement.Mapping.takingOption(from: &args)
+            guard args.count == 4 else { throw NetworkError("--attach-network-recording PROJECT CSV OUTPUT.numinet [--mapping SETUP]") }
+            let paths = args.dropFirst().map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().standardizedFileURL }
+            let dest = paths[2]
+            guard dest.pathExtension.lowercased() == "numinet", !paths.prefix(2).contains(dest),
+                  dest != setupFile?.resolvingSymlinksInPath().standardizedFileURL else {
+                throw NetworkError("Choose a separate .numinet output for the measured experiment.")
+            }
+            let model = try NetworkProject.read(paths[0])
+            let input = try NetworkMeasurement.Input(paths[1], mapping: mapping)
+            let measured = try NetworkMeasurement(trace: model.simulate(), input: input)
+            try NetworkDocument(model: model, recording: .init(input, mapping: measured.report.mapping)).save(dest)
+            return true
+        }
+        if args.first == "--compare-network", args.count == 2 {
+            let doc = try NetworkDocument.read(URL(fileURLWithPath: args[1]))
+            guard let recording = doc.recording else { throw NetworkError("Select a sensor CSV or open a network with a saved recording.") }
+            let measured = try NetworkMeasurement(trace: doc.model.simulate(), input: recording.input())
+            print(String(decoding: try measured.report.json(), as: UTF8.self))
+            return true
+        }
         if args.first == "--network-diagnostics" {
             guard args.count == 2 else { throw NetworkError("--network-diagnostics PROJECT") }
             let model = try NetworkProject.read(URL(fileURLWithPath: args[1]))

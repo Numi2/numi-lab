@@ -58,6 +58,7 @@ struct StudyTraceSource: Codable, Equatable {
 /// A table read from a logger. Mapping columns is explicit when the file omits units.
 struct StudyCSV {
     let headers: [String]
+    let data: Data
     private let rows: [[String]]
     let sha256: String
 
@@ -68,6 +69,7 @@ struct StudyCSV {
         try self.init(data: Data(contentsOf: url))
     }
     init(data: Data) throws {
+        self.data = data
         guard data.count <= 8 << 20, var text = String(data: data, encoding: .utf8) else {
             throw NetworkError("Choose a UTF-8 CSV file below 8 MiB.")
         }

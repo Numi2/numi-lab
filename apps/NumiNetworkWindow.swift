@@ -28,8 +28,10 @@ private struct NetworkDraft: Equatable, Codable {
     var steps: String
     var nodes: [Node]
     var links: [Link]
+    var recording: NetworkMeasurement.Attachment?
 
-    init(_ model: NetworkProject) {
+    init(_ model: NetworkProject, recording: NetworkMeasurement.Attachment? = nil) {
+        self.recording = recording
         domain = model.domain
         duration = String(model.duration)
         steps = String(model.steps)
@@ -62,6 +64,7 @@ private final class NetworkSession: ObservableObject {
     @Published var draft: NetworkDraft {
         didSet {
             guard draft != oldValue else { return }
+            if draft.recording != oldValue.recording { measurementInput = nil }
             trace=nil;measurement=nil;status="";revision+=1
             guard !restoring else { return }
             history.record(oldValue);checkpoint()
@@ -97,7 +100,7 @@ private final class NetworkSession: ObservableObject {
         } catch { status=error.localizedDescription }
     }
     private var measurementInput: NetworkMeasurement.Input?
-    var attachedRecordingName: String? { measurementInput?.file }
+    var attachedRecordingName: String? { draft.recording?.file }
     @Published private(set) var measurement: NetworkMeasurement?
     @Published private(set) var inspectionRequest = 0
     func inspect(_ reading: NetworkMeasurement.Channel) {
@@ -115,10 +118,15 @@ private final class NetworkSession: ObservableObject {
         guard revision == started else { return }
         var attached = input
         attached.mapping = result.report.mapping
+        draft.recording = NetworkMeasurement.Attachment(attached, mapping: result.report.mapping)
+        self.trace = trace
         measurementInput = attached
         showMeasurement(result, trace: trace)
     }
     func clearMeasurement() {
+        let current = trace
+        draft.recording = nil
+        trace = current
         measurementInput = nil
         measurement = nil
         status = ""
@@ -138,6 +146,15 @@ private final class NetworkSession: ObservableObject {
         let study = try measurement.makeStudy(primary: primary)
         onStudy?(study)
     }
+    func exportOriginalRecording() {
+        guard let recording = draft.recording else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.nameFieldStringValue = recording.file
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try recording.export(to: url); status = "Exported " + url.lastPathComponent }
+        catch { status = error.localizedDescription }
+    }
     func saveMeasurementReport() {
         guard let measurement else { return }
         let panel = NSSavePanel()
@@ -155,11 +172,11 @@ private final class NetworkSession: ObservableObject {
         if !editing {
             let panel = NSOpenPanel()
             panel.allowedContentTypes = [.commaSeparatedText]
-            panel.message = "Choose the original logger CSV to compare with this network."
+            panel.message = "Choose a sensor CSV. Saving the experiment includes all original CSV columns."
             guard panel.runModal() == .OK, let selected = panel.url else { return }
             url = selected
         }
-        let previous = measurementInput
+        let previous = measurementInput, savedRecording = draft.recording
         busy = true
         let started = revision
         Task {
@@ -168,6 +185,7 @@ private final class NetworkSession: ObservableObject {
                 var input: NetworkMeasurement.Input
                 if let url { input = try await Task.detached { try NetworkMeasurement.Input(url) }.value }
                 else if let previous { input = previous }
+                else if let savedRecording { input = try await Task.detached { try savedRecording.input() }.value }
                 else { return }
                 guard revision == started else { return }
                 let automatic = try? NetworkMeasurement.Mapping.automatic(input.csv, model: trace.project)
@@ -191,8 +209,8 @@ private final class NetworkSession: ObservableObject {
     private var currentRun = 0
     private var initialRun: Task<Void, Never>?
     var dirty: Bool { draft != saved }
-    init(_ model: NetworkProject) {
-        let draft = NetworkDraft(model)
+    init(_ model: NetworkProject, recording: NetworkMeasurement.Attachment? = nil) {
+        let draft = NetworkDraft(model, recording: recording)
         self.draft = draft
         saved = draft
         channel = draft.nodes.firstIndex { !$0.fixed } ?? 0
@@ -221,17 +239,20 @@ private final class NetworkSession: ObservableObject {
             channel = min(channel,model.nodes.count-1)
             sample = model.steps
             status = "\(values.rows.count) samples"
-            if let input = measurementInput {
+            if let recording = draft.recording {
                 do {
-                    let scored = try await Task.detached(priority: .userInitiated) {
-                        try NetworkMeasurement(trace: values, input: input)
+                    let cached = measurementInput
+                    let (input, scored) = try await Task.detached(priority: .userInitiated) {
+                        let input = try cached ?? recording.input()
+                        return (input, try NetworkMeasurement(trace: values, input: input))
                     }.value
                     guard token == currentRun, revision == started, !Task.isCancelled else { return }
+                    measurementInput = input
                     showMeasurement(scored, trace: values)
                 } catch {
                     if token == currentRun && revision == started {
                         measurement = nil
-                        status = "Simulated · " + input.file + " · " + error.localizedDescription
+                        status = "Simulated · " + recording.file + " · " + error.localizedDescription
                     }
                 }
             }
@@ -250,11 +271,16 @@ private final class NetworkSession: ObservableObject {
         default: return false
         }
     }
-    func replace(_ model: NetworkProject) {
-        let next = NetworkDraft(model)
-        clearMeasurement();revision+=1;restoring=true;draft=next;saved=next;restoring=false;history.reset();finish()
+    func replace(_ model: NetworkProject, recording: NetworkMeasurement.Attachment? = nil) {
+        let next = NetworkDraft(model, recording: recording)
+        measurementInput=nil;measurement=nil;revision+=1;restoring=true;draft=next;saved=next;restoring=false;history.reset();finish()
         channel = next.nodes.firstIndex { !$0.fixed } ?? 0
         runInitialSettings()
+    }
+    func persist(to url: URL) throws {
+        try NetworkDocument(model: draft.project(), recording: draft.recording).save(url)
+        saved = draft
+        try slot?.clear()
     }
     @discardableResult func save() -> Bool {
         do {
@@ -262,11 +288,10 @@ private final class NetworkSession: ObservableObject {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [networkType]
             panel.nameFieldStringValue = project.domain.title + ".numinet"
+            if let recording = draft.recording { panel.message = "Includes all original CSV columns from " + recording.file + "." }
             guard panel.runModal() == .OK, let url = panel.url else { return false }
-            try project.save(url)
+            try persist(to: url)
             NumiRecentDocuments.remember(url)
-            saved = draft
-            try slot?.clear()
             status = "Saved \(url.lastPathComponent)"
             return true
         } catch { status = error.localizedDescription; return false }
@@ -276,8 +301,8 @@ private final class NetworkSession: ObservableObject {
         panel.allowedContentTypes = [networkType] + NumiSPICE.extensions.compactMap { UTType(filenameExtension:$0) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let model = try NetworkProject.read(url)
-            if confirmDiscard() { replace(model); NumiRecentDocuments.remember(url); status = "Opened \(url.lastPathComponent)" }
+            let doc = try NetworkDocument.read(url)
+            if confirmDiscard() { replace(doc.model, recording: doc.recording); NumiRecentDocuments.remember(url); status = "Opened \(url.lastPathComponent)" }
         } catch { status = error.localizedDescription }
     }
     func traceFile(verify: Bool) {
@@ -580,10 +605,12 @@ private struct NetworkWorkbench: View {
                                     Divider()
                                     Button("Edit column setup…") { session.chooseMeasurement(editing: true) }
                                         .disabled(session.busy)
+                                    Button("Export original CSV…") { session.exportOriginalRecording() }
                                     Button("Save comparison report…") { session.saveMeasurementReport() }
                                     Button("Remove recording") { session.clearMeasurement() }
                                 }
                             } else if session.attachedRecordingName != nil {
+                                Button("Export original CSV…") { session.exportOriginalRecording() }
                                 Button("Edit column setup…") { session.chooseMeasurement(editing: true) }.disabled(session.busy)
                                 Button("Remove recording") { session.clearMeasurement() }
                             }
@@ -647,8 +674,8 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
     private let session: NetworkSession
     private let window: NSWindow
 
-    init(_ model: NetworkProject) {
-        session = NetworkSession(model)
+    init(_ model: NetworkProject, recording: NetworkMeasurement.Attachment? = nil) {
+        session = NetworkSession(model, recording: recording)
         window = NSWindow(contentRect: NSRect(x: 0,y: 0,width: 900,height: 600),
                           styleMask: [.titled,.closable,.resizable], backing: .buffered, defer: false)
         super.init()
@@ -675,13 +702,10 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
             do {
                 await editor.session.finishInitialRun()
                 let temp = snapshot.deletingLastPathComponent().appendingPathComponent(UUID().uuidString, isDirectory: true)
-                defer { if settings { try? FileManager.default.removeItem(at: temp) } }
-                var source = csv
-                if settings {
-                    try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
-                    source = temp.appendingPathComponent(csv.lastPathComponent)
-                    try FileManager.default.copyItem(at: csv, to: source)
-                }
+                defer { try? FileManager.default.removeItem(at: temp) }
+                try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+                let source = temp.appendingPathComponent(csv.lastPathComponent)
+                try FileManager.default.copyItem(at: csv, to: source)
                 var input = try NetworkMeasurement.Input(source)
                 if let mapping {
                     let panel = NetworkColumnPanel(input: input, model: project, initial: mapping)
@@ -690,9 +714,27 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
                 }
                 try await editor.session.loadMeasurement(input)
                 guard let measurement = editor.session.measurement else { throw NetworkError("Measurement failed to open.") }
+                try FileManager.default.removeItem(at: source)
+                let original = measurement.report
+                let documentURL = temp.appendingPathComponent("Measured experiment.numinet")
+                guard editor.session.dirty else { throw NetworkError("Attaching measurements did not mark the experiment as edited.") }
+                try editor.session.persist(to: documentURL)
+                let doc = try NetworkDocument.read(documentURL)
+                guard !editor.session.dirty, let attached = doc.recording,
+                      try attached.input().csv.sha256 == original.sha256 else { throw NetworkError("Saved recording was lost.") }
+                editor.session.replace(doc.model, recording: attached)
+                await editor.session.finishInitialRun()
+                guard try editor.session.measurement?.report.json() == original.json() else { throw NetworkError("Reopened comparison changed.") }
+                editor.session.clearMeasurement()
+                guard editor.session.dirty && editor.session.attachedRecordingName == nil else { throw NetworkError("Removal was not recorded.") }
+                editor.session.moveHistory(redo: false)
+                await editor.session.run()
+                guard !editor.session.dirty, try editor.session.measurement?.report.json() == original.json() else { throw NetworkError("Undo lost the embedded CSV.") }
+                editor.session.moveHistory(redo: true)
+                guard editor.session.attachedRecordingName == nil else { throw NetworkError("Redo did not remove the embedded CSV.") }
+                editor.session.moveHistory(redo: false)
+                await editor.session.run()
                 if settings {
-                    try FileManager.default.removeItem(at: source)
-                    let original = measurement.report
                     editor.session.draft.steps = String(project.steps == 10000 ? 9999 : project.steps+1)
                     guard editor.session.measurement == nil else { throw NetworkError("Stale comparison after editing.") }
                     await editor.session.run()
@@ -713,6 +755,8 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
                     let studyWindow = NumiStudyWindow(study, url: nil)
                     var receipt = try await studyWindow.checkRecordingRank(snapshot: snapshot)
                     receipt["restoredComparison"] = true
+                    receipt["reopenedWithoutCSV"] = true
+                    receipt["attachmentUndoRedo"] = true
                     result = .success(receipt)
                     return
                 }
@@ -734,7 +778,7 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
                 view.cacheDisplay(in: view.bounds, to: image)
                 try image.representation(using: .png, properties: [:])?.write(to: snapshot)
                 guard FileManager.default.fileExists(atPath:snapshot.path) else { throw NetworkError("Missing network window capture.") }
-                result = .success(["jumps":jumps,"source":measurement.report.sha256])
+                result = .success(["jumps":jumps,"source":measurement.report.sha256,"reopenedWithoutCSV":true,"attachmentUndoRedo":true])
             } catch { result = .failure(error) }
         }
         let deadline = Date().addingTimeInterval(30)
@@ -743,6 +787,11 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
         print(String(decoding:try JSONSerialization.data(withJSONObject:result.get(),options:.sortedKeys),as:UTF8.self))
     }
     func prepareJournalCheck(undo:()->Void,redo:()->Void) throws {
+        let raw = Data("time (s),supply (V)\n0,12\n2,12\n".utf8)
+        let csv = try StudyCSV(data: raw)
+        let mapping = try NetworkMeasurement.Mapping.automatic(csv, model: session.draft.project())
+        let input = NetworkMeasurement.Input(file: "Recovery sensors.csv", csv: csv, mapping: mapping)
+        session.draft.recording = .init(input, mapping: mapping)
         let before=session.draft
         session.removeNode("heater")
         let after=session.draft
@@ -755,7 +804,11 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
         guard session.dirty,session.draft.duration=="incomplete duration",!session.draft.nodes.contains(where:{ $0.id=="heater" }),
               session.draft.links.allSatisfy({ $0.heatNode != "heater" }) else { throw NetworkError("The network draft changed during recovery.") }
         session.draft.duration="200"
-        _=try session.draft.project().simulate()
+        let trace = try session.draft.project().simulate()
+        guard let recording = session.draft.recording, recording.file == "Recovery sensors.csv",
+              recording.data == Data("time (s),supply (V)\n0,12\n2,12\n".utf8) else { throw NetworkError("Recovery lost the original CSV.") }
+        let result = try NetworkMeasurement(trace: trace, input: recording.input())
+        guard result.report.channels.count == 1, result.report.channels[0].rms == 0 else { throw NetworkError("Recovered measurement mapping changed.") }
         session.replace(.example(.thermal))
     }
     func compare() { session.compare() }
@@ -773,15 +826,15 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         session.runInitialSettings()
     }
-    func show(_ model: NetworkProject) -> Bool {
+    func show(_ model: NetworkProject, recording: NetworkMeasurement.Attachment? = nil) -> Bool {
         window.makeKeyAndOrderFront(nil)
         guard session.confirmDiscard() else { return false }
-        session.replace(model)
+        session.replace(model, recording: recording)
         return true
     }
     func close() { window.performClose(nil) }
     func mayQuit() -> Bool { session.confirmDiscard() }
-    func check(_ expected: NetworkProject, _ completion: @escaping (Bool) -> Void) {
+    func check(_ expected: NetworkProject, recording: NetworkMeasurement.Attachment? = nil, _ completion: @escaping (Bool) -> Void) {
         Task {
             await session.finishInitialRun()
             window.contentView?.layoutSubtreeIfNeeded()
@@ -789,7 +842,11 @@ final class NumiNetworkWindow: NSObject, NSWindowDelegate {
             guard let trace = session.trace, window.isVisible, trace.project.domain == expected.domain else { completion(false); return }
             do {
                 let reference = try expected.simulate()
-                completion(trace.csv == reference.csv && trace.rows.count == expected.steps + 1)
+                guard trace.csv == reference.csv, trace.rows.count == expected.steps + 1 else { completion(false); return }
+                if let recording {
+                    let independent = try NetworkMeasurement(trace: reference, input: recording.input())
+                    completion(try session.measurement?.report.json() == independent.report.json())
+                } else { completion(session.attachedRecordingName == nil) }
             } catch { completion(false) }
         }
     }

@@ -1,6 +1,54 @@
 import Foundation
 import CryptoKit
 
+/// A saved measurement keeps the original CSV and its mapping outside the physics model.
+struct NetworkDocument {
+    let model: NetworkProject
+    let recording: NetworkMeasurement.Attachment?
+
+    private struct Measured: Encodable {
+        let format: String
+        let model: NetworkProject
+        let recording: NetworkMeasurement.Attachment
+    }
+    private static let format = "numi.measured-network.v1"
+
+    static func read(_ url: URL) throws -> Self {
+        if NumiSPICE.extensions.contains(url.pathExtension.lowercased()) {
+            return try Self(model: NumiSPICE.read(url), recording: nil)
+        }
+        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url, options: .mappedIfSafe))
+    }
+
+    func save(_ url: URL) throws {
+        guard let recording else { return try model.save(url) }
+        try model.validate()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(Measured(format: Self.format, model: model, recording: recording))
+        try data.write(to: url, options: .atomic)
+    }
+}
+
+extension NetworkDocument: Decodable {
+    private enum CodingKeys: String, CodingKey { case format, model, recording }
+
+    init(from decoder: Decoder) throws {
+        let keys = try decoder.container(keyedBy: CodingKeys.self)
+        if keys.contains(.format) {
+            let format = try keys.decode(String.self, forKey: .format)
+            guard format == Self.format else { throw NetworkError("Unknown network document format: " + format) }
+            model = try keys.decode(NetworkProject.self, forKey: .model)
+            recording = try keys.decode(NetworkMeasurement.Attachment.self, forKey: .recording)
+            try recording?.validateIdentity()
+        } else {
+            model = try NetworkProject(from: decoder)
+            recording = nil
+        }
+        try model.validate()
+    }
+}
+
 /// A network measurement is scored on its acquisition clock. Each node keeps its own physical unit.
 struct NetworkMeasurement {
     struct Channel: Encodable, Identifiable {
@@ -142,9 +190,47 @@ struct NetworkMeasurement {
         }
     }
 
+    struct Attachment: Codable, Equatable {
+        let file: String
+        let sha256: String
+        let data: Data
+        let mapping: Mapping
+
+        init(_ input: Input, mapping: Mapping) {
+            file = input.file
+            sha256 = input.csv.sha256
+            data = input.csv.data
+            self.mapping = mapping
+        }
+
+        func validateIdentity() throws {
+            guard !file.isEmpty, !file.contains("/"), data.count <= 8 << 20 else {
+                throw NetworkError("Invalid embedded sensor recording.")
+            }
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard digest == sha256 else { throw NetworkError("The embedded sensor CSV failed its checksum.") }
+        }
+
+        func export(to url: URL) throws {
+            try validateIdentity()
+            try data.write(to: url, options: .atomic)
+        }
+
+        func input() throws -> Input {
+            let csv = try StudyCSV(data: data)
+            guard csv.sha256 == sha256 else { throw NetworkError("The embedded sensor CSV failed its checksum.") }
+            return Input(file: file, csv: csv, mapping: mapping)
+        }
+    }
+
     struct Input {
         let file: String, csv: StudyCSV
         var mapping: Mapping?
+        init(file: String, csv: StudyCSV, mapping: Mapping) {
+            self.file = file
+            self.csv = csv
+            self.mapping = mapping
+        }
         init(_ url: URL, mapping: Mapping? = nil) throws {
             file = url.lastPathComponent
             csv = try StudyCSV(url)

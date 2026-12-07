@@ -148,6 +148,7 @@ def check(exe, work, window):
     if window:
         result["window"] = json.loads(run("--check-recording-study-window", project, csvfile, work / "Recording errors.png", "4"))
         assert result["window"]["source"] == digest and result["window"]["restoredComparison"]
+        assert result["window"]["reopenedWithoutCSV"] and result["window"]["attachmentUndoRedo"]
     print(json.dumps(result, indent=2))
 
 

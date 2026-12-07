@@ -1769,7 +1769,8 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
 
     func checkNetworkProject(_ url: URL, completion: @escaping (Bool) -> Void) {
         do {
-            let model = try NetworkProject.read(url)
+            let doc = try NetworkDocument.read(url)
+            let model = doc.model
             let example: NumiStartWindow.Example
             switch model.domain {
             case .thermal: example = .cooling
@@ -1782,7 +1783,7 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                 self.importRobotOrProject(at: url) { error in
                     FileHandle.standardError.write(Data("Network open failed: \(error)\n".utf8))
                 }
-                networkWindow.check(model) { verified in
+                networkWindow.check(model, recording: doc.recording) { verified in
                     networkWindow.close()
                     completion(verified)
                 }
@@ -1927,10 +1928,10 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
     @objc private func newHeat() { presentNetwork(.example(.thermal)) }
     @objc private func newCircuit() { presentNetwork(.example(.electrical)) }
 
-    @discardableResult private func presentNetwork(_ project: NetworkProject) -> Bool {
+    @discardableResult private func presentNetwork(_ project: NetworkProject, recording: NetworkMeasurement.Attachment? = nil) -> Bool {
         pauseSceneForExperiment()
-        if let networkWindow { return networkWindow.show(project) }
-        let editor = NumiNetworkWindow(project)
+        if let networkWindow { return networkWindow.show(project, recording: recording) }
+        let editor = NumiNetworkWindow(project, recording: recording)
         editor.onStudy = { [weak self] study in self?.presentStudy(study) }
         editor.onClose = { [weak self] in self?.networkWindow = nil }
         networkWindow = editor
@@ -2109,7 +2110,8 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
             } else if url.pathExtension.lowercased() == "numistudy" {
                 presentStudy(try DesignStudy.read(url), url:url)
             } else if (["numinet"] + NumiSPICE.extensions).contains(url.pathExtension.lowercased()) {
-                if presentNetwork(try NetworkProject.read(url)) { NumiRecentDocuments.remember(url) }
+                let document = try NetworkDocument.read(url)
+                if presentNetwork(document.model, recording: document.recording) { NumiRecentDocuments.remember(url) }
             } else if url.pathExtension.lowercased() == "numiproject" {
                 try prepareRobotProject(from: url, settings: NumiRobotProject.read(from: url),
                                         onError: onError)

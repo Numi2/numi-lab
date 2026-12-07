@@ -113,6 +113,29 @@ def run(exe, work, windows):
     if windows:
         ui = json.loads(command("--check-network-measurements",project,raw,work/"Mapped columns.png","--mapping",saved_report))
         assert ui["source"] == native["sha256"] and len(ui["jumps"]) == 2
+        assert ui["reopenedWithoutCSV"] and ui["attachmentUndoRedo"]
+    portable = work / "Portable comparison.numinet"
+    original = raw.read_bytes()
+    command("--attach-network-recording", project, raw, portable, "--mapping", saved_report)
+    raw.unlink()
+    try:
+        assert json.loads(command("--compare-network", portable)) == native
+        restored = work / "Original logger rows.csv"
+        command("--export-network-recording", portable, restored)
+        assert restored.read_bytes() == original
+        command("--verify-network", portable, simulation)
+        corrupt = json.loads(portable.read_bytes())
+        corrupt["recording"]["sha256"] = "0" * 64
+        damaged = work / "Damaged recording.numinet"
+        damaged.write_text(json.dumps(corrupt))
+        command("--compare-network", damaged, success=False)
+        command("--export-network-recording", damaged, restored, success=False)
+        assert restored.read_bytes() == original
+        command("--compare-network", project, success=False)
+        command("--attach-network-recording", project, restored, project, "--mapping", saved_report, success=False)
+        assert json.loads(project.read_bytes()) == model
+    finally:
+        raw.write_bytes(original)
     for key, bad in (("missing", {"column":"absent","unit":"K"}),("reused",{"column":"ADC","unit":"K"}),
                      ("bad unit",{"column":"Skip","unit":"mV"}),("clock",{"column":"ticks","unit":"K"})):
         changed = {**mapping,"signals":{**mapping["signals"],"heater":bad}}
