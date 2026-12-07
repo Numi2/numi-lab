@@ -29,6 +29,7 @@ class TowelReportTest(unittest.TestCase):
             with (root/"signals.csv").open("w", newline="") as f:
                 writer=csv.writer(f)
                 writer.writerow(["t_s",*(f"{s}_{axis}_{u}" for s in ("left","right") for u in ("m","N") for axis in "xyz")])
+                writer.writerow([-dt, 0,0,0, 99,0,0, 0,0,0, 0,-99,0])
                 for k in range(2801):
                     writer.writerow([k*dt/2, 0,0,0, 2 if k==3 else 0,0,0, 0,0,0, 0,-6 if k==9 else 0,0])
             limits = dict.fromkeys(("max_pad_position_error_m","force_vector_rms_error_N","peak_magnitude_error_N","impulse_vector_error_Ns"),1e-4)
@@ -43,6 +44,12 @@ class TowelReportTest(unittest.TestCase):
             report=score(reference,path,include_trace=True)
             self.assertNotIn("traces",summary)
             self.assertEqual(summary["fingers"],report["fingers"])
+            self.assertEqual(report["fingers"]["left"]["measured_sample_peak"],
+                             dict(time_s=3*dt/2, vector_N=[2,0,0], magnitude_N=2))
+            self.assertEqual(report["fingers"]["right"]["measured_sample_peak"],
+                             dict(time_s=9*dt/2, vector_N=[0,-6,0], magnitude_N=6))
+            self.assertAlmostEqual(report["fingers"]["left"]["measured_interval_peak_N"],1)
+            self.assertAlmostEqual(report["fingers"]["right"]["measured_interval_peak_N"],3)
             self.assertFalse(report["within_limits"])
             self.assertEqual(report["trial_kind"],"unspecified")
             self.assertEqual(report["trial_manifest_sha256"],artifact("trial.json")["sha256"])

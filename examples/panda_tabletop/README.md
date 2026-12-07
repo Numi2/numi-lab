@@ -220,3 +220,7 @@ python verify_towel.py "/path/to/Numi Lab.app" /path/to/verification-tools /tmp/
 ```
 
 For the bilateral Panda force acquisition format, control-clock checks, and signed impulse comparison, see [Measuring both Panda fingertips](towel_force_trial.md).
+
+### First recorded tick after idle
+
+Run `python3 verify_towel_idle.py "/Applications/Numi Lab.app" idle.json` for eight independent launches on one Mac. Each launch follows 30 seconds idle and completes all 350 controls and 1,400 physics substeps. The command fails if any first recorded tick takes 20 ms or longer. The report retains every measurement, the app build, and the helper and cloth shader hashes. It also records elapsed time from helper startup through the first physics tick. To confirm the result, repeat with a new report filename.

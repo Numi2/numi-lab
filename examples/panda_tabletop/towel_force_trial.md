@@ -53,6 +53,8 @@ python3 towel_force_trial.py compare fold.json trial.json
 
 The tool reports each finger separately. It compares pad centres at recorded simulation times and integrates signed measured force by trapezoidal quadrature over each accepted substep. Peak values are the maximum magnitudes of these interval-average forces. RMS and impulse include all 1,400 intervals. A sensor mounted at the wrist measures the combined wrench and cannot resolve this bilateral comparison.
 
+Each finger’s JSON result includes the largest measured force magnitude in the aligned input samples, its signed world-frame vector, and its time from the fold trigger. The separate interval peak averages the force over each 5 ms simulation step and feeds the published peak-error metric. A short contact transient can appear in the sample peak even when the interval average is smaller.
+
 ## Acquiring a new bilateral trial
 
 A concrete configuration uses one ATI Nano17 SI-12-0.12 transducer in the load path behind each removable pad, one matched ATI DAQ conditioner per sensor, and one NI PXIe-6368 in a supported PXI acquisition computer. Keep the 6.5 mm spherical pad centres and the opening measured at the contact surfaces. Survey the adapters, pad centres and sensor-to-world rotations. The transducer and its cable must have no parallel load path around the sensing element. Before mounting, establish that the adapters clear the other jaw and table through the entire recorded motion. These are proposed parts. The acquisition scripts have been checked with generated voltages on both Macs.

@@ -120,6 +120,12 @@ def score(recording, manifest_path, *, include_trace=False):
         if include_trace:
             trace = {"pad_positions_m": [], "interval_forces_N": []}
             result["traces"][side] = trace
+        # Keep brief measured transients visible alongside the solver-interval comparison.
+        force_columns = [f"{side}_{axis}_N" for axis in AXES]
+        in_fold = range(bisect.bisect_left(times, 0), bisect.bisect_right(times, stop))
+        peak_index = max(in_fold, key=lambda i: math.hypot(*(rows[i][c] for c in force_columns)))
+        peak_vector = [rows[peak_index][c] for c in force_columns]
+        sample_peak = dict(time_s=times[peak_index], vector_N=peak_vector, magnitude_N=math.hypot(*peak_vector))
         max_pos = square = sim_peak = hw_peak = 0.0
         impulse = [0.0]*3
         for i, frame in enumerate(frames):
@@ -149,7 +155,7 @@ def score(recording, manifest_path, *, include_trace=False):
                 impulse[k] += v*dt
         values = dict(zip(metrics, (max_pos, math.sqrt(square/(len(frames)-1)), abs(sim_peak-hw_peak),
                                     math.dist(impulse,(0,0,0)))))
-        result["fingers"][side] = dict(**values, measured_interval_peak_N=hw_peak,
+        result["fingers"][side] = dict(**values, measured_sample_peak=sample_peak, measured_interval_peak_N=hw_peak,
                                        simulated_peak_N=sim_peak, signed_impulse_error_Ns=impulse,
                                        within_limits=all(values[k] <= limits[k] for k in metrics))
     result["within_limits"] = all(v["within_limits"] for v in result["fingers"].values())

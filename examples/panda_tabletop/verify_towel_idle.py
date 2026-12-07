@@ -1,0 +1,59 @@
+"""Measure eight fresh full Panda folds, each after 30 idle seconds."""
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import plistlib
+import statistics
+import time
+
+from benchmark_towel_cold import run
+
+
+def verify(app, output, rounds, idle_seconds, target_ms):
+    report = dict(status="running", workload="Panda towel fold", controls=350, substeps=4,
+                  idleSeconds=idle_seconds, plannedRounds=rounds, thresholdMs=target_ms, runs=[])
+    def save():
+        pending = output.with_suffix(output.suffix + ".tmp")
+        pending.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+        pending.replace(output)
+
+    save()
+    for number in range(1, rounds + 1):
+        time.sleep(idle_seconds)
+        row = run(app, 350)
+        report["runs"].append(dict(round=number, **row))
+        save()
+
+    values = [row["coldRecordedTickMs"] for row in report["runs"]]
+    misses = [i for i, value in enumerate(values, start=1) if value >= target_ms]
+    # Read the binary identities after timing, keeping a first installation cold.
+    root = app / "Contents"
+    plist = plistlib.loads((root / "Info.plist").read_bytes())
+    report.update(status="failed" if misses else "passed", missedRounds=misses,
+                  recordedTicksUnderTarget=rounds-len(misses), medianRecordedTickMs=statistics.median(values),
+                  maxRecordedTickMs=max(values), build=plist["CFBundleVersion"])
+    for key, path in (("helperSHA256", "Helpers/numi-panda-cloth"),
+                      ("clothShaderSHA256", "Resources/NeuralCloth/NumiNeuralCloth.metallib")):
+        report[key] = hashlib.sha256((root / path).read_bytes()).hexdigest()
+    save()
+    return report
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("app", type=Path)
+    cli.add_argument("output", type=Path)
+    cli.add_argument("--rounds", type=int, default=8)
+    cli.add_argument("--idle-seconds", type=float, default=30)
+    cli.add_argument("--target-ms", type=float, default=20)
+    args = cli.parse_args()
+    if args.rounds < 1 or not math.isfinite(args.idle_seconds) or args.idle_seconds < 0:
+        cli.error("Choose at least one round and a finite, nonnegative idle interval.")
+    if not math.isfinite(args.target_ms) or args.target_ms <= 0:
+        cli.error("Choose a finite, positive time limit.")
+    result = verify(args.app, args.output, args.rounds, args.idle_seconds, args.target_ms)
+    print(f"{result['recordedTicksUnderTarget']}/{args.rounds} recorded first ticks below "
+          f"{args.target_ms:g} ms. Slowest {result['maxRecordedTickMs']:.3f} ms.")
+    raise SystemExit(0 if result["status"] == "passed" else 1)
