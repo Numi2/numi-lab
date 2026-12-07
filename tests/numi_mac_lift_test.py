@@ -155,3 +155,47 @@ with tempfile.TemporaryDirectory() as tmp:
 print(
     "Lift duty, load, floor, holdout isolation, tamper rejection and thermal balance passed."
 )
+
+# End-stop current is an observation model. Switching it never changes the motion or heat.
+example = Path(__file__).resolve().parents[1] / "packaging/macos/examples/Measured lift.numibench"
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    stored = json.loads(example.read_bytes())
+    assert stored["version"] == 2
+    run("--verify-bench", example)
+    forecast = stored["lift"]["currentResponse"]["stopForecast"]
+    assert len(forecast["weights"]) == 9 and forecast["calibrationSamples"] > 0
+    def simulate(doc):
+        src, dst = root / "input", root / "output"
+        src.write_text(json.dumps(doc))
+        run("--run-bench", src, dst)
+        run("--verify-bench", dst)
+        return json.loads(dst.read_bytes())
+    electrical = json.loads(example.read_bytes())
+    electrical["lift"]["currentResponse"]["stopForecastEnabled"] = False
+    first = simulate(stored)["lift"]["predictions"][0]
+    second = simulate(electrical)["lift"]["predictions"][0]
+    for a, b in zip(first, second):
+        assert all(a[k] == b[k] for k in a if k != "reportedCurrent")
+    assert max(abs(a["reportedCurrent"] - b["reportedCurrent"]) for a, b in zip(first, second)) > 1
+    altered = json.loads(example.read_bytes())
+    for i, row in enumerate(altered["lift"]["trials"][0]["samples"][1:]):
+        for field in ("position", "velocity", "current", "housing"):
+            if i % 2:
+                row.pop(field, None)
+            else:
+                row[field] = 950
+    assert simulate(altered)["lift"]["predictions"][0] == first
+    bad = root / "bad"
+    altered["lift"]["currentResponse"]["stopForecast"]["weights"].pop()
+    bad.write_text(json.dumps(altered))
+    run("--verify-bench", bad, ok=False)
+    # The training operator refuses data that contain no independent stop or speed changes.
+    short = json.loads(example.read_bytes())
+    trial = short["lift"]["trials"][0]
+    trial["calibration"] = True
+    trial["samples"] = [dict(t=i * .02, volts=0, position=0, velocity=0, current=0) for i in range(20)]
+    short["lift"]["predictions"] = []
+    bad.write_text(json.dumps(short))
+    run("--fit-lift-stop-current", bad, root / "fit", ok=False)
+print("End-stop calibration preserves physics, excludes evaluation measurements and rejects missing excitation.")

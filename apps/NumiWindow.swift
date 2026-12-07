@@ -2023,6 +2023,15 @@ private final class NumiWindowController: NSObject, MTKViewDelegate,
                     }
                     return
                 }
+                if let lift = doc.lift, lift.currentResponse?.stopForecast != nil,
+                   let editor = benchWindows.values.first(where: { $0.window.isVisible }) {
+                    Task {
+                        let ok = (try? await editor.checkCurrentComparison(lift)) == true
+                        FileHandle.standardError.write(Data((ok ? "Switched current forecasts and inspected the measured peak.\n" : "Lift current comparison failed.\n").utf8))
+                        completion(ok)
+                    }
+                    return
+                }
                 if let m=doc.mechanism,let inspection=m.inspection,inspection.peaks.contains(where:{$0.row>=0}),
                   let editor=benchWindows.values.first(where:{$0.window.isVisible}) {
                     Task {

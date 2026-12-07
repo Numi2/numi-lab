@@ -59,6 +59,31 @@ final class BenchWindow: NSObject, NSWindowDelegate {
     }
     return false
   }
+  func checkCurrentComparison(_ lift: LiftRecord) async throws -> Bool {
+    var other = lift
+    other.currentResponse?.stopForecastEnabled = !(lift.currentResponse?.usesStopForecast ?? false)
+    try other.run()
+    guard let first = lift.score(0, 5), let second = other.score(0, 5),
+          first.rms != second.rms else { return false }
+    let firstPeak = "Inspect logger reading " + String(first.worstSample + 1)
+    let secondPeak = "Inspect logger reading " + String(second.worstSample + 1)
+    let initialTitle = lift.currentResponse?.usesStopForecast == true ? "Use electrical response" : "Use end-stop response"
+    var state = 0
+    for _ in 0..<120 {
+      if state == 0, let inspect = identifiedView("lift.inspectCurrent") as? NSButton {
+        inspect.performClick(nil); state = 1
+      } else if let mode = identifiedView("lift.chooseForecast") as? NSButton, mode.isEnabled,
+                let peak = identifiedView("lift.inspectPeak") as? NSButton {
+        if state == 1 && mode.title == initialTitle && peak.toolTip == firstPeak {
+          mode.performClick(nil); state = 2
+        } else if state == 2 && mode.title != initialTitle && peak.toolTip == secondPeak {
+          peak.performClick(nil); mode.performClick(nil); state = 3
+        } else if state == 3 && mode.title == initialTitle && peak.toolTip == firstPeak { return true }
+      }
+      try? await Task.sleep(for: .milliseconds(75))
+    }
+    return false
+  }
   // Drive the visible native button, then wait for SceneKit to install the selected peak frame.
   func checkPeakButton() async -> Bool {
     var pressed = false
@@ -246,7 +271,7 @@ private struct BenchView: View {
       busy = false
     }
   }
-  private func run(_ fitting: Bool = false, fitCurrent: Bool = false, proposed: BenchProject? = nil, selectingTrial: Int? = nil) {
+  private func run(_ fitting: Bool = false, fitCurrent: Bool = false, fitStopCurrent: Bool = false, proposed: BenchProject? = nil, selectingTrial: Int? = nil) {
     var saved = proposed ?? doc
     if var lift = saved.lift {
       guard let mass = Double(massText), mass > 0 else {
@@ -272,6 +297,7 @@ private struct BenchView: View {
     execute(saved, selectingTrial: selectingTrial) { input in
       var d = input
       if fitCurrent { d.lift!.currentResponse = try LiftCurrentResponse.fit(d.lift!) }
+      if fitStopCurrent { try d.lift!.fitStopCurrent() }
       if fitting { try d.lift!.fit() } else { try d.run() }
       return d
     }
@@ -467,8 +493,11 @@ private struct BenchView: View {
               Text("Moving load (kg)")
               TextField("kg", text: $massText).frame(width: 75)
               Button("Run") { run() }
-              Button("Fit logged current") { run(fitCurrent: true) }.disabled(
-                !lift.trials.contains(where: \.calibration))
+              Menu("Fit logged current") {
+                Button("Fit electrical response") { run(fitCurrent: true) }
+                Button("Fit end-stop response") { run(fitStopCurrent: true) }
+                  .disabled(lift.currentResponse == nil)
+              }.disabled(!lift.trials.contains(where: \.calibration))
               Button("Fit calibration runs") { run(true) }.disabled(
                 !lift.trials.contains(where: \.calibration))
             }
@@ -509,6 +538,11 @@ private struct BenchView: View {
                   ).tag(i)
                 }
               }
+              if lift.currentResponse?.stopForecast != nil && channel != 5 {
+                InspectPeakButton(identifier: "lift.inspectCurrent", usePeakShortcut: false,
+                                  explanation: "Compare the motor current forecasts against the recording",
+                                  title: "Compare motor current") { channel = 5 }.fixedSize()
+              }
               Picker("Signal", selection: $channel) {
                 ForEach(lift.signalNames.indices, id: \.self) { i in
                   Text(i == 5 ? "Logged motor current (A)" : (i == 2 ? "Drive current (A)" : lift.signalNames[i])).tag(i)
@@ -546,14 +580,28 @@ private struct BenchView: View {
             if channel == 5, let fit = lift.currentResponse, lift.trials.indices.contains(trial) {
               let i = sampleIndex(lift.trials[trial].samples)
               if encoderCurrent.indices.contains(i), let diagnostic = encoderCurrent[i] {
-                Text("With measured encoder speed \(diagnostic.formatted()) A").monospacedDigit()
+                Text("Electrical estimate with measured encoder speed \(diagnostic.formatted()) A").monospacedDigit()
               }
-              Text("Current response fitted on \(fit.calibrationSamples) readings from " +
+              if let stop = fit.stopForecast {
+                HStack {
+                  Text(fit.usesStopForecast ? "Showing end-stop response" : "Showing electrical response")
+                  InspectPeakButton(identifier: "lift.chooseForecast", usePeakShortcut: false,
+                                    explanation: "Recalculate the logged current against the same sensor readings",
+                                    title: fit.usesStopForecast ? "Use electrical response" : "Use end-stop response") {
+                    var proposed = doc
+                    proposed.lift?.currentResponse?.stopForecastEnabled = !fit.usesStopForecast
+                    run(proposed: proposed)
+                  }.fixedSize().disabled(busy)
+                }
+                Text("End-stop calibration: \(stop.calibrationSamples) current readings · " +
+                  stop.calibrationRuns.joined(separator: ", ")).foregroundStyle(.secondary)
+              }
+              Text("Electrical response fitted on \(fit.calibrationSamples) readings from " +
                 fit.calibrationRuns.joined(separator: ", ")).foregroundStyle(.secondary)
             }
             if let s = currentScore {
               HStack {
-                InspectPeakButton(identifier: "lift.inspectPeak", explanation: "Inspect the largest measured error (⇧⌘E)",
+                InspectPeakButton(identifier: "lift.inspectPeak", explanation: "Inspect logger reading " + String(s.worstSample + 1),
                                   title: "Inspect largest error") {
                   select(s.worstSample, in: lift.trials[trial].samples)
                 }.fixedSize()

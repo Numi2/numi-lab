@@ -11,13 +11,15 @@ import tempfile
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("executable", type=Path)
 parser.add_argument("reference", type=Path, help="Lift document supplying frozen mechanical parameters")
-parser.add_argument("response", type=Path, help="Frozen current-response JSON object")
+parser.add_argument("response", type=Path, help="Frozen current-response JSON object or calibrated lift document")
 parser.add_argument("output", type=Path)
 parser.add_argument("recordings", type=Path, nargs="+")
 args = parser.parse_args()
 exe = args.executable.resolve()
 parameters = json.loads(args.reference.read_bytes())["lift"]["parameters"]
 response = json.loads(args.response.read_bytes())
+if "lift" in response:
+    response = response["lift"]["currentResponse"]
 args.output.mkdir(exist_ok=True, parents=True)
 results = []
 fields = {"time_s":"t", "voltage_V":"volts", "position_m":"position", "speed_m_s":"velocity",
@@ -52,12 +54,20 @@ for path in args.recordings:
                 {k:v for k,v in x.items() if k!="reportedCurrent"} != b
                 for x,b in zip(prediction,baseline)):
             raise ValueError("Mechanical or thermal prediction changed")
+        electrical = None
+        if response.get("stopForecast") is not None:
+            source["lift"]["currentResponse"] = dict(response, stopForecastEnabled=False)
+            doc.write_text(json.dumps(source))
+            native("--run-bench", doc, old)
+            electrical = [r["reportedCurrent"] for r in json.loads(old.read_bytes())["lift"]["predictions"][0]]
         native("--export-bench", out, work/"signals.csv")
         with (work/"signals.csv").open(newline="") as f:
             diagnostic = [float(r["predicted"]) for r in csv.DictReader(f)
                           if r["signal"]=="encoder_speed_current_estimate_A"]
     values = {"drive":[y["current"] for y in prediction],
               "forward":[y["reportedCurrent"] for y in prediction], "encoder":diagnostic}
+    if electrical is not None:
+        values["electrical"] = electrical
     report = dict(trial=path.stem, samples=len(samples), sha256=hashlib.sha256(out.read_bytes()).hexdigest())
     for name, trace in values.items():
         if len(trace) != len(samples):

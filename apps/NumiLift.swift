@@ -181,12 +181,23 @@ struct LiftRecord: Codable {
     predictions = try trials.map { trial in
       var motion = try Self.simulate(parameters, trial)
       if let currentResponse {
-        let amps = try currentResponse.trace(trial, motion:motion, parameters:parameters, encoder:false)
-        for i in motion.indices { motion[i].reportedCurrent = amps[i] }
+        if currentResponse.usesStopForecast, let forecast = currentResponse.stopForecast {
+          let amps = try forecast.trace(trial, motion: motion, parameters: parameters, response: currentResponse)
+          for i in motion.indices { motion[i].reportedCurrent = amps[i] }
+        } else {
+          let amps = try currentResponse.trace(trial, motion: motion, parameters: parameters, encoder: false)
+          for i in motion.indices { motion[i].reportedCurrent = amps[i] }
+        }
       }
       return motion
     }
   }
+  mutating func fitStopCurrent() throws {
+    let forecast = try LiftStopCurrentForecast.fit(self)
+    currentResponse?.stopForecast = forecast
+    currentResponse?.stopForecastEnabled = true
+  }
+
   func verify() throws {
     var fresh = self
     try fresh.run()

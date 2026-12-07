@@ -1104,6 +1104,7 @@ if(METALROBO_HAS_SWIFT)
         apps/NumiWindow.swift
         apps/NumiLift.swift
         apps/NumiLiftCurrent.swift
+        apps/NumiLiftStopCurrent.swift
         apps/NumiChildProcess.swift
         apps/NumiControlRecording.swift
         apps/NumiRecordingWindow.swift
@@ -1144,6 +1145,7 @@ if(METALROBO_HAS_SWIFT)
         apps/NumiWindow.swift
         apps/NumiLift.swift
         apps/NumiLiftCurrent.swift
+        apps/NumiLiftStopCurrent.swift
         apps/NumiChildProcess.swift
         apps/NumiControlRecording.swift
         apps/NumiRecordingWindow.swift
@@ -1223,6 +1225,7 @@ if(METALROBO_HAS_SWIFT)
         apps/NumiWindow.swift
         apps/NumiLift.swift
         apps/NumiLiftCurrent.swift
+        apps/NumiLiftStopCurrent.swift
         apps/NumiChildProcess.swift
         apps/NumiControlRecording.swift
         apps/NumiRecordingWindow.swift

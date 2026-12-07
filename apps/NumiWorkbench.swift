@@ -260,7 +260,7 @@ struct BenchProject: Codable {
     }
   }
   func check() throws {
-    guard version == 1, (lift == nil) != (mechanism == nil) else {
+    guard version == 1 || (version == 2 && lift != nil), (lift == nil) != (mechanism == nil) else {
       throw NetworkError("Unknown or ambiguous engineering workbench document.")
     }
   }
@@ -286,7 +286,9 @@ struct BenchProject: Codable {
   func write(_ url: URL) throws {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
-    let data = try encoder.encode(self)
+    var saved = self
+    saved.version = lift?.currentResponse?.stopForecast == nil ? 1 : 2
+    let data = try encoder.encode(saved)
     guard data.count <= 128 << 20 else { throw NetworkError("Workbench file exceeds 128 MiB.") }
     try data.write(to: url, options: .atomic)
   }
@@ -355,12 +357,15 @@ struct BenchProject: Codable {
       doc.lift = lift
       try doc.run()
       try doc.write(url(4))
-    case "--fit-lift", "--fit-lift-current":
+    case "--fit-lift", "--fit-lift-current", "--fit-lift-stop-current":
       guard args.count == 3 else { throw NetworkError("\(op) DOCUMENT OUTPUT") }
       var doc = try read(url(1))
       guard doc.lift != nil else { throw NetworkError("Choose a lift document.") }
       if op == "--fit-lift-current" {
         doc.lift!.currentResponse = try LiftCurrentResponse.fit(doc.lift!)
+        try doc.lift!.run()
+      } else if op == "--fit-lift-stop-current" {
+        try doc.lift!.fitStopCurrent()
         try doc.lift!.run()
       } else {
         try doc.lift!.fit()

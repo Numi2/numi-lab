@@ -9,7 +9,15 @@ struct LiftCurrentResponse: Codable, Equatable {
   let calibrationRuns: [String]
   let calibrationSamples: Int
 
+  var stopForecast: LiftStopCurrentForecast?
+  var stopForecastEnabled: Bool?
+  var usesStopForecast: Bool { stopForecast != nil && stopForecastEnabled != false }
+
   func validate() throws {
+    try stopForecast?.validate()
+    if stopForecastEnabled == true && stopForecast == nil {
+      throw NetworkError("The selected end-stop current calibration is missing.")
+    }
     guard resistanceOhm.isFinite, resistanceOhm > 0, backEMFVsPerRad.isFinite,
       backEMFVsPerRad > 0, timeConstantS.isFinite, timeConstantS >= 0,
       !calibrationRuns.isEmpty, calibrationSamples >= 8

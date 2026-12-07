@@ -27,3 +27,24 @@ RustBelt's quasistatic up/down maneuvers calibrate the first lift. The dynamic u
 The measured lift example includes an effective current-channel response calibrated using leader voltage, signed torque current and measured speed on P2. Choose **Logged motor current (A)** and **Inspect largest error** to jump to a sample. The independent prediction uses simulated shaft speed. The readout with measured encoder speed diagnoses how much motion error contributes. Drive current supplies torque and heating. The fitted time constant includes controller and telemetry dynamics.
 
 For a new mechanism import one or more calibration recordings, choose **Fit logged current**, then evaluate on other runs. The command-line equivalent is `--fit-lift-current INPUT OUTPUT`. Use `extract_team865.py --logger-time` for the original logger frame times. The default retains the 20 ms grid used by the earlier lift study. `validate_current.py --help` describes applying a frozen response to additional recorded runs.
+
+## End-stop current comparison
+
+In the measured lift example, choose **Compare motor current**. **Use electrical response** and **Use end-stop response** rerun the same recording. **Inspect largest error** selects the original reading where the chosen forecast differs most. Drive torque, heat and carriage motion use the same physical calculation in both modes.
+
+For a different lift with bounded travel, mark instrumented runs as calibration and fit the electrical response first. Choose **Fit logged current → Fit end-stop response** to fit the additional observation model. Training requires independent changes in motor voltage and speed and current readings at both stops. The fit uses only marked runs. During prediction a second velocity calculation estimates sensitivity to travel limits. Its contribution decays over 20 ms after leaving a stop. The voltage and speed history supplies a 10 ms change in electrical demand. Both calculations use past and current voltage and the initial state. The model with measured encoder speed remains available as an electrical diagnostic. Documents containing this calibration require build 76 or later.
+
+Team 865 practice P2 supplied the calibration. Separate Q70 and Q99 matches supplied four evaluation intervals on the original logger clock. Q70 ends inside a record after the scored intervals. The extractor requires complete coverage of each interval. To repeat the comparison with the installed app and Python with NumPy, run the following from the repository.
+
+~~~sh
+scripts="$PWD/examples/motor_lift"
+executor="/Applications/Numi Lab.app/Contents/MacOS/metalrobo_task_rollout"
+example="/Applications/Numi Lab.app/Contents/Resources/Examples/Measured lift.numibench"
+data="$(mktemp -d)"
+python3 "$scripts/download.py" "$data" --current-holdouts
+cd "$data"
+python3 "$scripts/extract_team865.py" --logger-time --allow-partial-tail team865-q70 team865-q99
+python3 "$scripts/validate_current.py" "$executor" "$example" "$example" results team865-q*.csv
+~~~
+
+Use `--fit-lift-stop-current INPUT OUTPUT` to fit a workbench document after calibrating its electrical response. The resulting forecast concerns the motor controller’s signed current channel. A separate force measurement is required to assess carriage load.
