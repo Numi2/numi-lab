@@ -1,9 +1,9 @@
 # Measuring both Panda fingertips during the towel fold
 
-The reference is the seven-second, 350-control Panda fold with a 40 cm square towel and an upright 8 cm hem. Export its applied normalized input stream and predicted joint and pad trajectories from the full recording.
+The reference is the seven-second, 350-control Panda fold with a 40 cm square towel and an upright 8 cm hem. In Numi Lab, open the full recording and choose **Measurement → Prepare measurement folder** in the fingertip inspector. The folder contains your exact fold, its reference motion, the applied controls and the acquisition tools. Run the commands below from that folder. To regenerate the reference into a new directory, use the following command.
 
 ```sh
-python3 towel_force_trial.py export fold.json reference
+python3 towel_force_trial.py export fold.numicloth regenerated-reference
 ```
 
 `reference-actions.f32` contains 350 rows of nine little-endian float32 normalized actuator inputs. These values use the project's joint target offsets and scales. The reference motion CSV contains simulated joint angles in radians, finger translations in metres, and the two spherical pad centres in the Numi world frame. The export is a reference for a rig operator. Use the Panda's own validated control interface and limits.
@@ -31,7 +31,7 @@ Supply a JSON manifest with the following structure. Replace angle-bracket field
   "sync_trigger_id": "<recorded control-start trigger>",
   "trigger_s": "<hardware trigger time in seconds>",
   "force_convention": "world_N_on_jaw",
-  "reference_recording_sha256": "<fold.json SHA-256>",
+  "reference_recording_sha256": "<fold.numicloth SHA-256>",
   "samples": {"path": "bilateral.csv", "sha256": "<measured CSV SHA-256>"},
   "applied_controls": {"path": "executed.f32", "sha256": "<executed controls SHA-256>"},
   "sensors": {
@@ -48,7 +48,7 @@ Supply a JSON manifest with the following structure. Replace angle-bracket field
 ```
 
 ```sh
-python3 towel_force_trial.py compare fold.json trial.json
+python3 towel_force_trial.py compare fold.numicloth trial.json
 ```
 
 The tool reports each finger separately. It compares pad centres at recorded simulation times and integrates signed measured force by trapezoidal quadrature over each accepted substep. Peak values are the maximum magnitudes of these interval-average forces. RMS and impulse include all 1,400 intervals. A sensor mounted at the wrist measures the combined wrench and cannot resolve this bilateral comparison.
@@ -87,7 +87,7 @@ Use the resulting `aligned/bilateral.csv` and `aligned/control-events.csv` in th
 Save the exact recording used for the comparison. Run the comparator with a new output filename.
 
 ```sh
-python3 towel_force_trial.py compare fold.json trial.json --report fingertip-report.json
+python3 towel_force_trial.py compare fold.numicloth trial.json --report fingertip-report.json
 ```
 
 Open the .numicloth recording from Finder or File → Open Model or Project. For an existing JSON recording, choose File → Towel Physics and open it there. Choose **Import comparison…**. Select a finger to scrub its force trace, jump to its simulated peak, or inspect its largest force or pad-position error. The scene and inspector use the same recording time. Trial forces are signed world-frame averages over each simulation interval. The initial frame has no force interval. Open the limits badge for the four declared thresholds and scores. Choose **Export CSV…** to save both fingers’ signed components, magnitudes and synchronized errors for the full recording. Missing force intervals are empty cells.

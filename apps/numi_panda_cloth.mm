@@ -297,17 +297,16 @@ static int simulate(int argc, char **argv) {
                 return ready.succeeded() ? prepareTaskMechanicsState(h) : ready;
             });
             clothPrograms.get();
+            if (std::getenv("NUMI_MAC_PROFILE_PIPELINES"))
+                std::fprintf(stderr, "Cloth archive hits: %zu/%lu solver, %zu/%lu adapter\n",
+                             gpu.archiveHits, (unsigned long)gpu.library.functionNames.count,
+                             adapter.archiveHits, (unsigned long)adapter.library.functionNames.count);
             auto queue = [native newCommandQueue];
             auto prepared = [queue commandBuffer];
             t.initialContacts = cloth.prepareContacts(prepared);
             Buffer initialX=gpu.allocate(cloth.positions.length,mesh.rest.data());
             Buffer initialReceipt=gpu.allocate(cloth.receipt.length),initialReactions=gpu.allocate(cloth.reactions.length);
-            if (@available(macOS 15.0,iOS 18.0,*)) {
-                for (Device *owner : {&gpu, &adapter}) {
-                    [owner->residency commit];
-                    [owner->residency requestResidency];
-                }
-            }
+            for (Device *owner : {&gpu, &adapter}) owner->requestResidency();
             [prepared commit];
             auto graphPreparation=std::async(std::launch::async,[&] {
                 @autoreleasepool {

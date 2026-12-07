@@ -6,13 +6,15 @@ import math
 from pathlib import Path
 import plistlib
 import statistics
+import subprocess
 import tempfile
 import time
 
 from benchmark_towel_cold import run
 
 
-def verify(app, output, rounds, idle_seconds, target_ms, reference=None, require_world_archive=False):
+def verify(app, output, rounds, idle_seconds, target_ms, reference=None, require_world_archive=False,
+           require_cloth_archive=False):
     if reference and output.resolve() == reference.resolve():
         raise ValueError("Use a separate path for the timing report")
     expected = hashlib.sha256(reference.read_bytes()).hexdigest() if reference else None
@@ -29,10 +31,18 @@ def verify(app, output, rounds, idle_seconds, target_ms, reference=None, require
         recording = Path(work) / "fold.numicloth"
         for number in range(1, rounds + 1):
             time.sleep(idle_seconds)
-            row = run(app, 350, recording)
-            data = recording.read_bytes()
-            digest = hashlib.sha256(data).hexdigest()
-            frames = len(json.loads(data)["frames"])
+            try:
+                row = run(app, 350, recording)
+                data = recording.read_bytes()
+                digest = hashlib.sha256(data).hexdigest()
+                frames = len(json.loads(data)["frames"])
+            except (subprocess.CalledProcessError, OSError, ValueError, RuntimeError, KeyError) as error:
+                failure = {"round": number, "reason": str(error)}
+                if isinstance(error, subprocess.CalledProcessError):
+                    failure.update(returnCode=error.returncode, stderr=(error.stderr or "")[-4000:])
+                report.update(status="failed", interruptedRound=failure)
+                save()
+                raise
             if expected is None:
                 expected = digest
             report["runs"].append(dict(round=number, **row, frames=frames, recordingSHA256=digest,
@@ -42,7 +52,11 @@ def verify(app, output, rounds, idle_seconds, target_ms, reference=None, require
 
     mismatches = [row["round"] for row in report["runs"] if not row["recordingMatches"]]
     missing_archives = [r["round"] for r in report["runs"] if require_world_archive and not r["precompiledWorldPipelines"]]
-    report.update(requiredWorldArchive=require_world_archive, missingWorldArchiveRounds=missing_archives,
+    missing_cloth = [r["round"] for r in report["runs"] if require_cloth_archive and
+                     any(not r.get(prefix+"Total") or r.get(prefix+"Hits") != r[prefix+"Total"]
+                         for prefix in ("clothSolver", "clothAdapter"))]
+    report.update(requiredClothArchive=require_cloth_archive, missingClothArchiveRounds=missing_cloth,
+                  requiredWorldArchive=require_world_archive, missingWorldArchiveRounds=missing_archives,
                   referenceSHA256=expected, referenceSource="provided" if reference else "first launch",
                   recordingMismatchRounds=mismatches)
     values = [row["coldRecordedTickMs"] for row in report["runs"]]
@@ -50,7 +64,7 @@ def verify(app, output, rounds, idle_seconds, target_ms, reference=None, require
     # Read the binary identities after timing, keeping a first installation cold.
     root = app / "Contents"
     plist = plistlib.loads((root / "Info.plist").read_bytes())
-    report.update(status="failed" if misses or mismatches or missing_archives else "passed", missedRounds=misses,
+    report.update(status="failed" if misses or mismatches or missing_archives or missing_cloth else "passed", missedRounds=misses,
                   recordedTicksUnderTarget=rounds-len(misses), medianRecordedTickMs=statistics.median(values),
                   maxRecordedTickMs=max(values), build=plist["CFBundleVersion"])
     for key, path in (("helperSHA256", "Helpers/numi-panda-cloth"),
@@ -68,6 +82,7 @@ if __name__ == "__main__":
     cli.add_argument("--idle-seconds", type=float, default=30)
     cli.add_argument("--target-ms", type=float, default=20)
     cli.add_argument("--reference", type=Path, help="A trusted full recording from the same build and inputs")
+    cli.add_argument("--require-cloth-archive", action="store_true", help="Require every cloth and pad pipeline to load from the archive.")
     cli.add_argument("--require-world-archive", action="store_true",
                      help="Require the packaged GPU archive to supply a world pipeline on every launch")
     args = cli.parse_args()
@@ -75,11 +90,13 @@ if __name__ == "__main__":
         cli.error("Choose at least one round and a finite, nonnegative idle interval.")
     if not math.isfinite(args.target_ms) or args.target_ms <= 0:
         cli.error("Choose a finite, positive time limit.")
-    result = verify(args.app, args.output, args.rounds, args.idle_seconds, args.target_ms, args.reference, args.require_world_archive)
+    result = verify(args.app, args.output, args.rounds, args.idle_seconds, args.target_ms, args.reference, args.require_world_archive, args.require_cloth_archive)
     print(f"{result['recordedTicksUnderTarget']}/{args.rounds} recorded first ticks below "
           f"{args.target_ms:g} ms. Slowest {result['maxRecordedTickMs']:.3f} ms.")
     if result["recordingMismatchRounds"]:
         print("Recording mismatches in rounds", result["recordingMismatchRounds"])
     if result["missingWorldArchiveRounds"]:
         print("No precompiled world pipelines in rounds", result["missingWorldArchiveRounds"])
+    if result["missingClothArchiveRounds"]:
+        print("Incomplete cloth pipeline archives in rounds", result["missingClothArchiveRounds"])
     raise SystemExit(0 if result["status"] == "passed" else 1)

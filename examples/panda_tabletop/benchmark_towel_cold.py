@@ -30,6 +30,11 @@ def run(app, ticks, recording=os.devnull):
     if not all(math.isfinite(v) for v in row.values() if isinstance(v,(float,int))):
         raise ValueError("Non-finite timing or force")
     hits = re.findall(r"^MetalWorld archive hits: (\d+)$", proc.stderr, re.MULTILINE)
+    counts = re.search(r"^Cloth archive hits: (\d+)/(\d+) solver, (\d+)/(\d+) adapter$", proc.stderr, re.MULTILINE)
+    if counts:
+        solver_hits, solver_count, adapter_hits, adapter_count = map(int, counts.groups())
+        row.update(clothSolverHits=solver_hits, clothSolverTotal=solver_count,
+                   clothAdapterHits=adapter_hits, clothAdapterTotal=adapter_count)
     return dict(row, processElapsedMs=elapsed, precompiledWorldPipelines=sum(map(int, hits)))
 
 

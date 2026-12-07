@@ -3832,6 +3832,14 @@ private enum TaskRolloutMain {
                 try MainActor.assumeIsolated { try checkLiveTowel(resources, URL(fileURLWithPath:args[1])) }
                 return
             }
+            if args.first == "--export-towel-measurement", args.count == 3, let resources {
+                let url = URL(fileURLWithPath: args[1])
+                guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 256*1024*1024
+                else { throw CocoaError(.fileReadTooLarge) }
+                try PandaMeasurementKit.write(recording: Data(contentsOf: url), resources: resources,
+                                             to: URL(fileURLWithPath: args[2]))
+                return
+            }
             if args.first=="--check-towel-forces",args.count==4 {
                 try MainActor.assumeIsolated { try checkTowelForces(URL(fileURLWithPath:args[1]),URL(fileURLWithPath:args[2]),URL(fileURLWithPath:args[3])) }
                 return

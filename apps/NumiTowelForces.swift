@@ -228,7 +228,11 @@ struct TowelFingerInspector: View {
                 Spacer()
                 Button("Export CSV…") { session.exportForces() }
                 if let r = session.recording, r.scene == "panda-fold" {
-                    Button("Import comparison…") { session.openComparison() }.disabled(session.running)
+                    Menu("Measurement") {
+                        Button("Prepare measurement folder…") { session.prepareMeasurement() }
+                            .disabled(session.preparingMeasurement || r.frames.count != 1401)
+                        Button("Import comparison…") { session.openComparison() }
+                    }.disabled(session.running)
                 }
             }
             if let report = session.comparison, let trial {
@@ -313,6 +317,63 @@ struct TowelFingerInspector: View {
     private func reading(_ value: SIMD3<Double>?) -> String {
         guard let v=value else {return "—"}
         return String(format:"%.3f N  (%.3f, %.3f, %.3f)",simd_length(v),v.x,v.y,v.z)
+    }
+}
+
+enum PandaMeasurementKit {
+    private struct Reference: Decodable {
+        struct Frame: Decodable {
+            let steps: Int, status: Int
+            let q: [Double], action: [Float], pads: [[Double]]
+        }
+        let format: String, scene: String, controlSubsteps: Int, dt: Double
+        let frames: [Frame]
+    }
+
+    static func write(recording: Data, resources: URL, to destination: URL) throws {
+        let files = FileManager.default
+        let reference = try JSONDecoder().decode(Reference.self, from: recording)
+        guard reference.format == "numi.cloth.v1", reference.scene == "panda-fold",
+              reference.controlSubsteps == 4, reference.dt.isFinite, reference.dt > 0,
+              reference.frames.count == 1401 else { throw CocoaError(.fileReadCorruptFile) }
+        var controls = Data()
+        var motion = "t_s,q1,q2,q3,q4,q5,q6,q7,q8,q9,left_x_m,left_y_m,left_z_m,right_x_m,right_y_m,right_z_m\n"
+        var action = [Float]()
+        for (index, frame) in reference.frames.enumerated() {
+            guard frame.steps == index, frame.status == 0, frame.q.count == 9, frame.q.allSatisfy(\.isFinite),
+                  frame.pads.count == 2, frame.pads.allSatisfy({ $0.count == 7 && $0[3] > 0 && $0.allSatisfy(\.isFinite) })
+            else { throw CocoaError(.fileReadCorruptFile) }
+            if index > 0 {
+                if (index - 1).isMultiple(of: reference.controlSubsteps) {
+                    action = frame.action
+                    guard action.count == 9, action.allSatisfy(\.isFinite) else { throw CocoaError(.fileReadCorruptFile) }
+                    for value in action {
+                        var bits = value.bitPattern.littleEndian
+                        withUnsafeBytes(of: &bits) { controls.append(contentsOf: $0) }
+                    }
+                } else if frame.action != action { throw CocoaError(.fileReadCorruptFile) }
+            }
+            let values = [Double(index) * reference.dt] + frame.q + frame.pads.flatMap { $0.prefix(3) }
+            motion += values.map { String($0) }.joined(separator: ",") + "\n"
+        }
+        func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format:"%02x", $0) }.joined() }
+        let manifest: [String:Any] = [
+            "recording_sha256":hash(recording), "normalized_controls_sha256":hash(controls), "control_count":350,
+            "substeps":4, "duration_s":1400 * reference.dt, "reference_motion":"Numi simulation",
+            "specimen_width_m":0.4, "specimen_length_m":0.4, "initial_upright_hem_m":0.08,
+            "pad_radius_m":reference.frames[0].pads[0][3]
+        ]
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".numi-trial-" + UUID().uuidString)
+        defer { try? files.removeItem(at: staging) }
+        try files.copyItem(at: resources.appendingPathComponent("NeuralCloth/Measurement"), to: staging)
+        try recording.write(to: staging.appendingPathComponent("fold.numicloth"))
+        let folder = staging.appendingPathComponent("reference")
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        try controls.write(to: folder.appendingPathComponent("reference-actions.f32"))
+        try motion.write(to: folder.appendingPathComponent("reference-motion.csv"), atomically: false, encoding: .utf8)
+        try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys,.prettyPrinted])
+            .write(to: folder.appendingPathComponent("reference.json"))
+        try files.moveItem(at: staging, to: destination)
     }
 }
 

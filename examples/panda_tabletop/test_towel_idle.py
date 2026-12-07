@@ -1,5 +1,6 @@
 import json
 import plistlib
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,13 +29,25 @@ class IdleFoldCheck(unittest.TestCase):
                 self.assertEqual(ticks, 350)
                 elapsed, recording = next(trials)
                 output.write_bytes(recording)
-                return {"coldRecordedTickMs": elapsed, "precompiledWorldPipelines": 111 if recording == expected else 0}
+                return {"coldRecordedTickMs": elapsed, "precompiledWorldPipelines": 111 if recording == expected else 0,
+                        "clothSolverTotal": 69, "clothSolverHits": 68 if elapsed == 20 else 69,
+                        "clothAdapterTotal": 5, "clothAdapterHits": 5}
 
             with patch("verify_towel_idle.run", side_effect=run_once):
-                result = verify(app, root / "results.json", 3, 0, 20, reference, require_world_archive=True)
+                result = verify(app, root / "results.json", 3, 0, 20, reference, require_world_archive=True, require_cloth_archive=True)
             self.assertEqual(result["status"], "failed")
             self.assertEqual(result["missedRounds"], [2])
             self.assertEqual(result["recordingMismatchRounds"], [3])
             self.assertEqual(result["missingWorldArchiveRounds"], [3])
+            self.assertEqual(result["missingClothArchiveRounds"], [2])
             self.assertEqual([r["frames"] for r in result["runs"]], [1401] * 3)
             self.assertEqual(reference.read_bytes(), expected)
+            crashed = subprocess.CalledProcessError(-11, ["numi-panda-cloth"], stderr="pipeline setup")
+            with patch("verify_towel_idle.run", side_effect=crashed), self.assertRaises(subprocess.CalledProcessError):
+                verify(app, root / "interrupted.json", 8, 0, 20, reference)
+            interrupted = json.loads((root / "interrupted.json").read_text())
+            self.assertEqual(interrupted["status"], "failed")
+            self.assertEqual(interrupted["interruptedRound"]["round"], 1)
+            self.assertEqual(interrupted["interruptedRound"]["returnCode"], -11)
+            self.assertEqual(interrupted["interruptedRound"]["stderr"], "pipeline setup")
+            self.assertEqual(interrupted["runs"], [])

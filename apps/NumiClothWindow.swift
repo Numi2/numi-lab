@@ -47,6 +47,7 @@ final class ClothSession: ObservableObject {
     @Published private(set) var comparison: TowelTrialComparison?
     @Published var focusFinger = false
     private(set) var history: TowelForceHistory?
+    @Published private(set) var preparingMeasurement = false
     @Published var mode="Panda fold trial"
     @Published var stiffness=1.0
     @Published var friction=0.7
@@ -102,6 +103,35 @@ final class ClothSession: ObservableObject {
         guard let recording, let history else { throw CocoaError(.fileReadUnknown) }
         let result = try TowelTrialComparison(data: bytes, recording: recording, history: history)
         pause(); comparison = result; focusFinger = true; highlight = false
+    }
+    func prepareMeasurement() {
+        guard let data, !preparingMeasurement else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Prepare measurement folder"
+        panel.message = "Choose where to save the fold, reference motion and acquisition tools."
+        guard panel.runModal() == .OK, let parent = panel.url else { return }
+        let token = operation, resources = self.resources
+        preparingMeasurement = true
+        Task {
+            defer { preparingMeasurement = false }
+            do {
+                let folder = try await Task.detached {
+                    var folder = parent.appendingPathComponent("Panda fingertip measurement")
+                    var suffix = 2
+                    while FileManager.default.fileExists(atPath: folder.path) {
+                        folder = parent.appendingPathComponent("Panda fingertip measurement " + String(suffix))
+                        suffix += 1
+                    }
+                    try PandaMeasurementKit.write(recording: data, resources: resources, to: folder)
+                    return folder
+                }.value
+                NSWorkspace.shared.activateFileViewerSelecting([folder])
+                if operation == token { message = "Prepared " + folder.lastPathComponent }
+            } catch { if operation == token { message = error.localizedDescription } }
+        }
     }
     func openComparison() {
         let panel = NSOpenPanel()
