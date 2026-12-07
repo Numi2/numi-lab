@@ -1,0 +1,43 @@
+{
+  "format": "numi.marker-survey.v1",
+  "survey_id": null,
+  "tracker_origin_in_world_m": [
+    null,
+    null,
+    null
+  ],
+  "world_from_tracker_xyzw": [
+    null,
+    null,
+    null,
+    null
+  ],
+  "left": {
+    "marker_id": null,
+    "pad_center_in_marker_m": [
+      null,
+      null,
+      null
+    ],
+    "marker_from_sensor_xyzw": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "right": {
+    "marker_id": null,
+    "pad_center_in_marker_m": [
+      null,
+      null,
+      null
+    ],
+    "marker_from_sensor_xyzw": [
+      null,
+      null,
+      null,
+      null
+    ]
+  }
+}

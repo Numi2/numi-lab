@@ -71,6 +71,10 @@ def finish(fold, plan_path, destination, synthetic=None):
             decode(path, decoded[role])
         result = scratch / "result"
         result.mkdir()
+        marker_survey = None
+        if plan.get("marker_survey") is not None:
+            marker_survey = result / "marker-survey.json"
+            shutil.copyfile(base / plan["marker_survey"], marker_survey)
         def pair(role, out, **proof):
             def pose_events(which):
                 name = plan[which].get("pose_acks")
@@ -79,7 +83,7 @@ def finish(fold, plan_path, destination, synthetic=None):
             return align(decoded[role], decoded["baseline"], poses[role], poses["baseline"], out,
                          plan["pose_limits"]["m"], plan["pose_limits"]["deg"],
                          loaded_pose_events=pose_events(role), unloaded_pose_events=pose_events("baseline"),
-                         **timing, **proof)
+                         marker_survey=marker_survey, **timing, **proof)
         blank = pair("blank", result / "blank", blank_limits=(plan["blank_limits"]["rms_N"], plan["blank_limits"]["peak_N"]))
         residual = blank["empty_repeat"]
         for side, error in residual["fingertips"].items():

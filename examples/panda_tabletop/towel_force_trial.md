@@ -111,6 +111,16 @@ The alignment fits one offset and rate per run to its 350 indexed pairs. Every a
 
 Set those two limits from the mounted fixture's repeatability before exposing the contact trial. The alignment subtracts the unloaded fixture trace in each sensor's local axes, then rotates the difference to the world frame. It checks measured path agreement and stops on missing or clipped samples, duplicate channels, unexpected command timing or changed inputs. Match repeat speed and acceleration as well as positions, verify the unloaded subtraction on a second empty run, and include residual fixture inertia and drift in the uncertainty budget. A baseline run with the towel already pinched would remove part of the contact force.
 
+### Using a tracked marker on each jaw
+
+The two force transducers measure load. A rigid optical target on each jaw can supply pad position and sensor orientation when the gripper exports only its opening width. Track the targets on the same moving rigid parts as the pads. Keep them visible through contact and release. Survey the pad centres, sensor axes and the fixed tracker-to-world transform after mounting. Include the marker fit, optical timing and survey uncertainties in the trial's position and force budgets.
+
+Copy `towel_marker_survey.template.json` to `marker-survey.json`. Enter the survey identifier and both tracker rigid-body IDs. Give translations in metres and active unit quaternions in x, y, z, w order. The tracker origin and its rotation are expressed in the Numi world frame. For each jaw, enter its pad centre in its marker frame and the rotation that maps sensor force vectors into that marker frame.
+
+Add `"marker_survey": "marker-survey.json"` to the trial plan. For the baseline, blank and loaded runs, point each `poses` field at that run's original tracking CSV. It contains `t_s` and eight columns per marker ID. For a marker named `jawA`, they are `jawA_x_m,jawA_y_m,jawA_z_m,jawA_qx,jawA_qy,jawA_qz,jawA_qw,jawA_tracked`. These are the marker origin and rotation in the tracker frame. Use the tracker's measured visibility flag, with 1 for observed and 0 for lost. Retain observations spanning the fold, including its endpoints, with gaps of at most 5 ms. Disable gap filling on export. A tracker on its own clock needs the indexed acknowledgement events on that clock for each run and the clock limits described above.
+
+The comparison interpolates the observed marker pose, then applies the surveyed pad offset and rotates each measured three-axis force into the world frame. It checks blank and loaded runs using the same survey and saves the survey in the result folder. The lower-level alignment command also accepts `--marker-survey marker-survey.json`.
+
 ### Measure the moving fixture's residual on each fingertip
 
 Before handling the towel, choose RMS and peak force limits in newtons from the smallest force difference the experiment must resolve. Capture two independent empty-gripper repetitions with both transducers mounted. Use the same control sequence, calibrations and pose alignment settings planned for the loaded fold. For example, with poses already on the acquisition clock:

@@ -6,7 +6,41 @@ import tempfile
 import unittest
 from pathlib import Path
 from capture_towel_daq import FIELDS, SIDES, decode, file_id, read_config
-from align_towel_daq import align, fit_pose_clock, table
+from align_towel_daq import align, fit_pose_clock, measured_pad, read_marker_survey, rotate, table
+
+class MarkerSurveyTest(unittest.TestCase):
+    def test_rotating_jaw_and_world_survey(self):
+        half = math.sqrt(.5)
+        survey = {"format": "numi.marker-survey.v1", "survey_id": "bench-test",
+                  "tracker_origin_in_world_m": [1, 2, 3], "world_from_tracker_xyzw": [0, 0, half, half],
+                  "left": {"marker_id": "A", "pad_center_in_marker_m": [.01, .02, 0],
+                           "marker_from_sensor_xyzw": [0, half, 0, half]},
+                  "right": {"marker_id": "B", "pad_center_in_marker_m": [0, .02, 0],
+                            "marker_from_sensor_xyzw": [0, 0, 0, 1]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "survey.json"
+            path.write_text(json.dumps(survey))
+            resolved = read_marker_survey(path)
+            # Left marker rotates 90 degrees around x between two tracked samples.
+            # The midpoint is 45 degrees even with opposite quaternion signs.
+            a = [2, 0, 0, 0, 0, 0, 1]
+            b = [2, 0, 0, -half, 0, 0, -half]
+            other = [0, 2, 0, 0, 0, 0, 1]
+            series = ([0, .004], [a+other, b+other])
+            point, axes = measured_pad(series, .002, 0, resolved)
+            self.assertLess(math.dist(point, [1-.02*half, 4.01, 3+.02*half]), 1e-12)
+            self.assertLess(math.dist(rotate(axes, [1,0,0]), [-half,0,-half]), 1e-12)
+            point, axes = measured_pad(series, .002, 1, resolved)
+            self.assertLess(math.dist(point, [-1.02, 2, 3]), 1e-12)
+            self.assertLess(math.dist(rotate(axes,[1,0,0]), [0,1,0]), 1e-12)
+            survey["left"]["marker_id"] = "B"
+            path.write_text(json.dumps(survey))
+            with self.assertRaisesRegex(ValueError, "separate tracked"):
+                read_marker_survey(path)
+            path.write_text("t_s,A_x_m,A_tracked\n0,0,1\n.004,0,0\n7,0,1\n")
+            with self.assertRaisesRegex(ValueError, "Missing measured marker"):
+                table(path, ["A_x_m"], tracking_columns=["A_tracked"])
+
 
 def exercise(out):
     rate=2000

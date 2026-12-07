@@ -24,6 +24,9 @@ def verify(app, recording, work):
         raise ValueError("The exported acquisition plan does not identify the reference fold")
     if not (native / "finish_daq_fold.py").is_file():
         raise ValueError("The raw acquisition comparator is missing")
+    survey = json.loads((native / "towel_marker_survey.template.json").read_bytes())
+    if survey["format"] != "numi.marker-survey.v1":
+        raise ValueError("The marker survey template is missing")
     independent = work / "Independent reference"
     export(recording, independent)
     ref = native / "reference"
