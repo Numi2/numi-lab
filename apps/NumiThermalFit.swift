@@ -1,9 +1,33 @@
 import Foundation
+import CryptoKit
+
+enum StudyTimeZero: String, Codable {
+    case recorded, firstReading
+}
+
+struct StudyTraceSource: Codable, Equatable {
+    let file: String
+    let sha256: String
+    let timeColumn: String
+    let signalColumn: String
+    let timeOffset: Double
+    var skippedReadings: Int
+
+    func validate(for curve: StudyCurve) throws {
+        guard !file.isEmpty, sha256.count == 64, sha256.allSatisfy({ "0123456789abcdef".contains($0) }),
+              !timeColumn.isEmpty, !signalColumn.isEmpty, timeColumn != signalColumn,
+              timeOffset.isFinite, (0...10001).contains(skippedReadings),
+              skippedReadings + curve.time.count <= 10001, curve.time.allSatisfy({ ($0 + timeOffset).isFinite }) else {
+            throw NetworkError("Invalid source information for the recorded trace.")
+        }
+    }
+}
 
 /// A table read from a logger. Mapping columns is explicit when the file omits units.
 struct StudyCSV {
     let headers: [String]
     private let rows: [[String]]
+    let sha256: String
 
     init(_ url: URL) throws {
         guard let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes <= 8 << 20 else {
@@ -44,9 +68,18 @@ struct StudyCSV {
         }
         guard !quoted else { throw NetworkError("Unclosed quoted CSV field.") }
         if !row.isEmpty || !field.isEmpty || afterQuote { try finishRow() }
-        guard let names = records.first, names.count >= 2, !names.contains(""),
-              Set(names).count == names.count else { throw NetworkError("Use distinct, nonempty CSV column names.") }
-        headers = names
+        guard let names = records.first, names.count >= 2 else { throw NetworkError("Choose a table with at least two columns.") }
+        let named = names.filter { !$0.isEmpty }
+        guard Set(named).count == named.count else { throw NetworkError("Use distinct CSV column names.") }
+        var used = Set(named)
+        headers = names.enumerated().map { i, title in
+            if !title.isEmpty { return title }
+            var label = "Column \(i + 1)"
+            while used.contains(label) { label += " (unnamed)" }
+            used.insert(label)
+            return label
+        }
+        sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         rows = Array(records.dropFirst())
     }
 
@@ -60,20 +93,27 @@ struct StudyCSV {
         }
     }
 
-    func curve(time: String, signal: String) throws -> StudyCurve {
-        guard let t = headers.firstIndex(of: time), let y = headers.firstIndex(of: signal), t != y else {
-            throw NetworkError("Choose different existing columns for time and the signal.")
-        }
-        var times = [Double](), values = [Double]()
-        for (i,row) in rows.enumerated() {
-            guard row.count == headers.count, let x = Double(row[t]), let v = Double(row[y]) else {
-                throw NetworkError("Invalid time or signal on CSV row \(i+2).")
+    func suggestedSignal(excluding time: Int, unit: String) -> Int {
+        let possible = headers.indices.filter { i in
+            i != time && !rows.isEmpty && rows.allSatisfy { row in
+                row.indices.contains(i) && Double(row[i])?.isFinite == true
             }
-            times.append(x); values.append(v)
         }
-        let result = StudyCurve(time: times, value: values)
+        return possible.first(where: { headers[$0].contains("(\(unit))") }) ?? possible.first ?? (time == 0 ? 1 : 0)
+    }
+
+    func mapped(time: String, signal: String, zero: StudyTimeZero, file: String) throws -> (curve: StudyCurve, source: StudyTraceSource) {
+        guard time != signal else { throw NetworkError("Choose different time and signal columns.") }
+        let raw = try numericColumn(time), values = try numericColumn(signal)
+        let offset = zero == .firstReading ? (raw.first ?? 0) : 0
+        let result = StudyCurve(time: zero == .firstReading ? raw.map { $0 - offset } : raw, value: values)
         try result.validate()
-        return result
+        return (result, StudyTraceSource(file: file, sha256: sha256, timeColumn: time, signalColumn: signal,
+                                         timeOffset: offset, skippedReadings: 0))
+    }
+
+    func curve(time: String, signal: String) throws -> StudyCurve {
+        try mapped(time: time, signal: signal, zero: .recorded, file: "").curve
     }
 }
 
@@ -191,7 +231,7 @@ enum ThermalStepFit {
         return (model(one),model(two))
     }
 
-    static func make(raw: StudyCurve, file: String, signal: String, power: Double, cutoff: Double) throws -> DesignStudy {
+    static func make(raw: StudyCurve, file: String, signal: String, power: Double, cutoff: Double, clockOffset: Double = 0) throws -> DesignStudy {
         try raw.validate()
         guard power.isFinite, power > 0, cutoff.isFinite, cutoff > 0 else {
             throw NetworkError("Enter positive watts and a calibration cutoff in elapsed seconds.")
@@ -206,7 +246,7 @@ enum ThermalStepFit {
         var study = try DesignStudy.make(paired,channel:"sensor")
         study.version = 2
         study.evaluateLimit = false
-        study.thermalFit = ThermalFitRecord(source:file,signal:signal,timeOrigin:origin,trainingEnd:cutoff,power:power,
+        study.thermalFit = ThermalFitRecord(source:file,signal:signal,timeOrigin:origin + clockOffset,trainingEnd:cutoff,power:power,
             training:train,holdout:test,control:control,controlCurve:try ThermalFitRecord.predict(control))
         study.question = "How does thermal resistance change the final sensor temperature at \(duration) s?"
         return try study.execute()

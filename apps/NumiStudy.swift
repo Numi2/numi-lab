@@ -61,6 +61,9 @@ struct DesignStudy: Codable {
     var sweep: SweepParameter?
     var selectedSignals: [String]?
     var observations: [String:StudyCurve]?
+    var observationSources: [String:StudyTraceSource]?
+    var measurementSource: StudyTraceSource?
+    var referenceSource: StudyTraceSource?
     var commands: [String:TimedInput]?
     var settings: [Double] { [baseline] + variants }
 
@@ -119,6 +122,18 @@ struct DesignStudy: Codable {
         guard Set(requested).count==requested.count,requested.count<=64 else { throw NetworkError("Select up to 64 unique output channels.") }
         if network != nil {
             guard Set(requested).isSubset(of:Set(availableSignals().map(\.id))) else { throw NetworkError("Unknown network signal.") }
+        }
+        for (id, source) in observationSources ?? [:] {
+            guard let curve = observations?[id] else { throw NetworkError("Missing recorded channel for its source.") }
+            try source.validate(for: curve)
+        }
+        if let measurementSource {
+            guard let measurement else { throw NetworkError("Measured source metadata needs a baseline trace.") }
+            try measurementSource.validate(for: measurement)
+        }
+        if let referenceSource {
+            guard let externalReference else { throw NetworkError("Reference metadata needs a reference trace.") }
+            try referenceSource.validate(for: externalReference)
         }
         for (id,curve) in observations ?? [:] {
             guard version>=3,availableSignals().contains(where:{ $0.id==id }) else { throw NetworkError("Unknown measured output "+id) }
@@ -489,8 +504,8 @@ extension DesignStudy {
             }
             let url = URL(fileURLWithPath:args[1]), dest = URL(fileURLWithPath:args[6])
             guard url.resolvingSymlinksInPath() != dest.resolvingSymlinksInPath() else { throw NetworkError("Choose a separate output study.") }
-            let curve = try StudyCSV(url).curve(time:args[2],signal:args[3])
-            let study = try ThermalStepFit.make(raw:curve,file:url.lastPathComponent,signal:args[3],power:power,cutoff:cutoff)
+            let mapped = try StudyCSV(url).mapped(time:args[2],signal:args[3],zero:.firstReading,file:url.lastPathComponent)
+            let study = try ThermalStepFit.make(raw:mapped.curve,file:url.lastPathComponent,signal:args[3],power:power,cutoff:cutoff,clockOffset:mapped.source.timeOffset)
             try study.save(dest)
             return true
         }
@@ -525,8 +540,8 @@ extension DesignStudy {
             var s = try read(url(1))
             let curve = args.count == 6 ? try StudyCSV(url(2)).curve(time:args[4],signal:args[5]) :
                                          try StudyCurve.measured(url(2), unit:s.unit)
-            if op == "--study-reference" { s.externalReference = curve; s.referenceName = url(2).lastPathComponent }
-            else { s.measurement = curve; s.measurementName = url(2).lastPathComponent }
+            if op == "--study-reference" { s.externalReference = curve; s.referenceName = url(2).lastPathComponent; s.referenceSource=nil }
+            else { s.measurement = curve; s.measurementName = url(2).lastPathComponent; s.measurementSource=nil }
             try s.save(url(3))
         }
         print("Study check passed.")

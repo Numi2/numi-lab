@@ -88,6 +88,7 @@ struct StudyComparison: Identifiable {
     let prediction: StudyCurve
     let other: StudyCurve
     let policy: StudySamplingPolicy
+    let origin: StudyTraceSource?
     let loggerOrigin: Double?
     let loggerOffset: Int?
     var id: String { "\(run)/\(source.rawValue)/\(signal.id)" }
@@ -140,18 +141,19 @@ extension DesignStudy {
         var choices = [StudyComparison]()
         for (i, run) in runs.enumerated() {
             func add(_ source: StudyComparison.Source, _ other: StudyCurve?, _ name: String? = nil,
-                     signal: SignalSpec = primary, predicted: StudyCurve? = nil, loggerOffset: Int? = nil) {
+                     signal: SignalSpec = primary, predicted: StudyCurve? = nil, loggerOffset: Int? = nil, origin: StudyTraceSource? = nil) {
                 if let other {
                     choices.append(StudyComparison(run: i, setting: run.setting, signal: signal, source: source,
-                                                   sourceName: name ?? source.rawValue,
+                                                   sourceName: origin.map { $0.file + " · " + $0.signalColumn } ?? name ?? source.rawValue,
                                                    prediction: predicted ?? run.curve, other: other, policy: samplingPolicy(for: signal.id),
-                                                   loggerOrigin: loggerOffset == nil ? nil : thermalFit?.timeOrigin, loggerOffset: loggerOffset))
+                                                   origin: origin, loggerOrigin: origin?.timeOffset ?? (loggerOffset == nil ? nil : thermalFit?.timeOrigin),
+                                                   loggerOffset: origin?.skippedReadings ?? loggerOffset))
                 }
             }
             if i == 0 {
-                add(.measured, measurement, measurementName)
-                add(.external, externalReference, referenceName)
-                add(.observed, observations?[primary.id])
+                add(.measured, measurement, measurementName, origin: measurementSource)
+                add(.external, externalReference, referenceName, origin: referenceSource)
+                add(.observed, observations?[primary.id], origin: observationSources?[primary.id])
                 add(.holdout, thermalFit?.holdout, thermalFit?.source, loggerOffset: thermalFit?.training.time.count)
                 add(.training, thermalFit?.training, thermalFit?.source, loggerOffset: 0)
             }
@@ -160,7 +162,7 @@ extension DesignStudy {
             for channel in run.signals ?? [] where channel.signal.id != primary.id {
                 let predicted = StudyCurve(time: run.curve.time, value: channel.values)
                 if i == 0 {
-                    add(.observed, observations?[channel.signal.id], signal: channel.signal, predicted: predicted)
+                    add(.observed, observations?[channel.signal.id], signal: channel.signal, predicted: predicted, origin: observationSources?[channel.signal.id])
                 }
                 if let refined = run.refined, let values = channel.refined {
                     add(.refined, StudyCurve(time: refined.time, value: values), signal: channel.signal, predicted: predicted)

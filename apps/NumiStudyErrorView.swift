@@ -49,6 +49,7 @@ struct StudyErrorView: View {
                     ForEach(options) { c in Text("\(c.signal.label) · \(c.source.rawValue)").tag(c.id) }
                 }
                 Text("\(selected.sourceName) · \(selected.policy.rawValue)").font(.caption).textSelection(.enabled)
+                    .help(selected.origin.map { "\($0.file) · \($0.timeColumn) and \($0.signalColumn)\nSHA-256 \($0.sha256)" } ?? selected.sourceName)
                 if let detail, loadedID == selected.id {
                     let index = min(cursor, detail.rows.count - 1)
                     let reading = detail.rows[index]

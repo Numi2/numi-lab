@@ -11,7 +11,10 @@ struct TimedInput: Codable, Equatable {
     var name: String
     var left: [Double]? = nil  // left limits for discontinuous piecewise-linear sources
 
+    var source: StudyTraceSource? = nil
+
     func validate() throws {
+        try source?.validate(for: .init(time:time, value:value))
         guard (1...10001).contains(time.count), time.count == value.count, gain.isFinite,
               time.allSatisfy({ $0.isFinite && $0 >= 0 }), value.allSatisfy({ ($0*gain).isFinite }),
               zip(time,time.dropFirst()).allSatisfy({ $0 < $1 }),
@@ -183,7 +186,7 @@ extension DesignStudy {
         let spec=availableSignals().first(where:{ $0.id==(network==nil ? "q:"+id:id) })
         guard let spec else { throw NetworkError("Unknown primary output.") }
         channel=id;unit=spec.unit
-        externalReference=nil;referenceName=nil;measurement=nil;measurementName=nil;thermalFit=nil;runs=[]
+        externalReference=nil;referenceName=nil;referenceSource=nil;measurement=nil;measurementName=nil;measurementSource=nil;thermalFit=nil;runs=[]
         question="How does \(parameter) affect \(spec.label)?"
     }
     func availableParameters() -> [SweepParameter] {
@@ -216,6 +219,7 @@ extension DesignStudy {
 }
 
 struct InputMapping: Codable {
+    var timeZero: StudyTimeZero? = nil
     let target: String
     let csv: String
     let time: String
@@ -224,6 +228,7 @@ struct InputMapping: Codable {
     let gain: Double?
 }
 struct ObservationMapping: Codable {
+    var timeZero: StudyTimeZero? = nil
     let target: String
     let csv: String
     let time: String
@@ -262,7 +267,7 @@ extension DesignStudy {
             copy.commands=map.isEmpty ? nil:map
         }
         copy.externalReference=nil;copy.referenceName=nil;copy.thermalFit=nil
-        copy.measurement=nil;copy.measurementName=nil;copy.observations=nil
+        copy.measurement=nil;copy.measurementName=nil;copy.measurementSource=nil;copy.referenceSource=nil;copy.observations=nil;copy.observationSources=nil
         if let selected=copy.sweep, !copy.availableParameters().contains(selected) {
             let compatible=copy.availableParameters().filter { $0.target==selected.target }
             guard let next=compatible.first(where:{ $0.kind == (wave == nil ? .source:.inputGain) }) ?? compatible.first else {
@@ -286,19 +291,24 @@ extension DesignStudy {
         }
         for item in recipe.inputs ?? [] {
             let url=URL(fileURLWithPath:item.csv,relativeTo:recipeURL.deletingLastPathComponent()).standardizedFileURL
-            let c=try StudyCSV(url).curve(time:item.time,signal:item.signal)
-            try study.setInput(TimedInput(time:c.time,value:c.value,mode:item.mode,gain:item.gain ?? 1,name:url.lastPathComponent+" · "+item.signal),target:item.target)
+            let mapped=try StudyCSV(url).mapped(time:item.time,signal:item.signal,zero:item.timeZero ?? .recorded,file:url.lastPathComponent)
+            let c=mapped.curve
+            try study.setInput(TimedInput(time:c.time,value:c.value,mode:item.mode,gain:item.gain ?? 1,name:url.lastPathComponent+" · "+item.signal, source:mapped.source),target:item.target)
         }
         study=try study.configured(parameter:recipe.parameter,signals:recipe.outputs,alternatives:recipe.alternatives)
         if let primary=recipe.primary { try study.selectPrimary(primary) }
         for mapping in recipe.observations ?? [] {
             let file=URL(fileURLWithPath:mapping.csv,relativeTo:recipeURL.deletingLastPathComponent()).standardizedFileURL
-            let source=try StudyCSV(file).curve(time:mapping.time,signal:mapping.signal)
+            let mapped=try StudyCSV(file).mapped(time:mapping.time,signal:mapping.signal,zero:mapping.timeZero ?? .recorded,file:file.lastPathComponent)
+            let source=mapped.curve
             let indices=source.time.indices.filter { source.time[$0] >= (mapping.fromTime ?? 0) }
             let curve=StudyCurve(time:indices.map{ source.time[$0] },value:indices.map{ source.value[$0] })
             try curve.validate()
             if study.observations==nil { study.observations=[:] }
             study.observations?[mapping.target]=curve
+            var origin=mapped.source; origin.skippedReadings=indices.first ?? 0
+            if study.observationSources == nil { study.observationSources=[:] }
+            study.observationSources?[mapping.target]=origin
         }
         try study.execute().save(out)
         return true

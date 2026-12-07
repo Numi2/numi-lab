@@ -10,18 +10,22 @@ import UniformTypeIdentifiers
         let csv=try StudyCSV(url), a=NSAlert(), time=NSPopUpButton(), signal=NSPopUpButton(), mode=NSPopUpButton(), gain=NSTextField(string:"1")
         for menu in [time,signal] { menu.addItems(withTitles:csv.headers) }
         let ti=csv.headers.firstIndex { ["time","time (s)","time_s","t","seconds"].contains($0.lowercased()) } ?? 0
-        time.selectItem(at:ti);signal.selectItem(at:ti==0 ? 1:0)
+        time.selectItem(at:ti);signal.selectItem(at:csv.suggestedSignal(excluding:ti,unit:unit))
+        let origin = NSPopUpButton()
+        origin.addItems(withTitles:["Use recorded seconds", "Start at the first reading"])
+        if (try? csv.numericColumn(csv.headers[ti]).first).map({ $0 < 0 }) == true { origin.selectItem(at:1) }
         mode.addItems(withTitles:["Hold until next sample","Linear interpolation"])
         a.messageText="Map recorded commands to "+target
         a.informativeText="Use seconds from the start of the run. Multiply the recorded values by the gain to obtain \(unit)."
         let grid=NSGridView(views:[[NSTextField(labelWithString:"Time (s)"),time],[NSTextField(labelWithString:"Command column"),signal],
-            [NSTextField(labelWithString:"Between samples"),mode],[NSTextField(labelWithString:"Gain to \(unit)"),gain]])
+            [NSTextField(labelWithString:"Time origin"),origin], [NSTextField(labelWithString:"Between samples"),mode],[NSTextField(labelWithString:"Gain to \(unit)"),gain]])
         grid.column(at:1).width=195;grid.frame.size=grid.fittingSize;a.accessoryView=grid
         a.addButton(withTitle:"Use input");a.addButton(withTitle:"Cancel")
         guard a.runModal() == .alertFirstButtonReturn else { return nil }
         guard let multiplier=Double(gain.stringValue),multiplier.isFinite,let t=time.titleOfSelectedItem,let y=signal.titleOfSelectedItem else { throw NetworkError("Enter a finite input gain.") }
-        let c=try csv.curve(time:t,signal:y)
-        let input=TimedInput(time:c.time,value:c.value,mode:mode.indexOfSelectedItem==0 ? .hold:.linear,gain:multiplier,name:url.lastPathComponent+" · "+y)
+        let mapped=try csv.mapped(time:t,signal:y,zero:origin.indexOfSelectedItem == 1 ? .firstReading:.recorded,file:url.lastPathComponent)
+        let c=mapped.curve
+        let input=TimedInput(time:c.time,value:c.value,mode:mode.indexOfSelectedItem==0 ? .hold:.linear,gain:multiplier,name:url.lastPathComponent+" · "+y,source:mapped.source)
         try input.validate();return input
     }
 }
@@ -196,7 +200,7 @@ struct ExperimentSetupView:View {
                             }))
                             Spacer()
                             if working.observations?[spec.id] != nil {
-                                Button("Remove data") { working.observations?.removeValue(forKey:spec.id) }
+                                Button("Remove data") { working.observations?.removeValue(forKey:spec.id); working.observationSources?.removeValue(forKey:spec.id) }
                             }
                             Button("Add measured CSV…") { addMeasurement(spec) }
                         }
@@ -223,9 +227,11 @@ struct ExperimentSetupView:View {
             guard open.runModal() == .OK,let file=open.url else { return }
             let csv=try StudyCSV(file)
             guard let fields=try StudyCSVSelection.choose(csv,unit:spec.unit,fit:false) else { return }
-            let curve=try csv.curve(time:fields.time,signal:fields.signal)
+            let mapped=try csv.mapped(time:fields.time,signal:fields.signal,zero:fields.zero,file:file.lastPathComponent)
             if working.observations==nil { working.observations=[:] }
-            working.observations?[spec.id]=curve
+            working.observations?[spec.id]=mapped.curve
+            if working.observationSources == nil { working.observationSources=[:] }
+            working.observationSources?[spec.id]=mapped.source
             selected.insert(spec.id)
             error=""
         } catch { self.error=error.localizedDescription }

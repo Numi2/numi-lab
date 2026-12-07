@@ -373,6 +373,8 @@ In a design study, choose **Compare traces → Inspect errors**. Select a design
 
 Continuous signals use linear interpolation at the comparison times. Recorded robot commands apply through the interval ending at the recorded frame. Switched fixed network boundaries and per-step contact peaks use coincident recorded times. The sample count shows how much of the source trace contributed. Fitted heater studies also retain the original logger reading number and time.
 
+When importing oscilloscope data, select the time and signal columns. Blank spreadsheet headings receive unique column labels. Choose **Start at the first reading** for a trace with samples before its trigger. Use the same setting for the source waveform and the observation. The inspector and CSV retain the logger clock and reading number. Saved mappings retain the file name, source columns and SHA-256 of the imported bytes. In a study recipe, set the optional timeZero field to firstReading on the input and observation mappings.
+
 **Export these errors** writes the selected comparison. To export every available comparison from a saved study, run
 
 ```sh

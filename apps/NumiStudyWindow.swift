@@ -118,15 +118,19 @@ private final class StudySession: ObservableObject {
         do {
             var updated = try inputs()
             let csv = try StudyCSV(url)
-            let curve: StudyCurve
-            if csv.headers == ["time (s)","value (\(study.unit))"] {
-                curve = try csv.curve(time:csv.headers[0],signal:csv.headers[1])
+            let mapped: (curve: StudyCurve, source: StudyTraceSource)
+            if csv.headers == ["time (s)","value (\(study.unit))"],
+               (try csv.numericColumn(csv.headers[0]).first ?? -1) >= 0 {
+                mapped = try csv.mapped(time:csv.headers[0],signal:csv.headers[1],zero:.recorded,file:url.lastPathComponent)
             } else {
                 guard let fields = try StudyCSVSelection.choose(csv,unit:study.unit,fit:false) else { return }
-                curve = try csv.curve(time:fields.time,signal:fields.signal)
+                mapped = try csv.mapped(time:fields.time,signal:fields.signal,zero:fields.zero,file:url.lastPathComponent)
             }
-            if reference { updated.externalReference = curve; updated.referenceName = url.lastPathComponent }
-            else { updated.measurement = curve; updated.measurementName = url.lastPathComponent }
+            if reference {
+                updated.externalReference=mapped.curve; updated.referenceName=url.lastPathComponent; updated.referenceSource=mapped.source
+            } else {
+                updated.measurement=mapped.curve; updated.measurementName=url.lastPathComponent; updated.measurementSource=mapped.source
+            }
             try updated.validate()
             study = updated; dirty = true; message = "Added \(url.lastPathComponent)."
         } catch { message = error.localizedDescription }
@@ -364,7 +368,9 @@ final class NumiStudyWindow: NSObject, NSWindowDelegate {
                     if couldJump { button.performClick(nil) }
                     for _ in 0..<30 where button.isEnabled { try? await Task.sleep(for:.milliseconds(40)) }
                     sheetsVisible = sheetsVisible && sheet.isVisible && !button.isEnabled && (couldJump || detail.worst == 0)
-                    if session.study.thermalFit != nil, let path = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_STUDY_IMAGE"],
+                    if let expected = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_PROJECT"],
+                       documentURL?.standardizedFileURL == URL(fileURLWithPath:expected).standardizedFileURL,
+                       let path = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_STUDY_IMAGE"],
                        let view = sheet.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                         view.layoutSubtreeIfNeeded(); view.cacheDisplay(in: view.bounds, to: bitmap)
                         try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path),options:.atomic)
@@ -490,6 +496,7 @@ struct StudyCSVSelection {
     let signal: String
     let power: Double?
     let cutoff: Double?
+    let zero: StudyTimeZero
 
     static func choose(_ csv: StudyCSV, unit: String, fit: Bool) throws -> Self? {
         let alert = NSAlert()
@@ -501,12 +508,18 @@ struct StudyCSVSelection {
         for picker in [time,signal] { picker.addItems(withTitles:csv.headers) }
         let timeIndex = csv.headers.firstIndex { ["time","time (s)","time_s","t","seconds"].contains($0.lowercased()) } ?? 0
         time.selectItem(at:timeIndex)
-        let outputIndex = csv.headers.firstIndex(of:"value (\(unit))") ?? (timeIndex == 0 ? 1 : 0)
+        let outputIndex = csv.headers.firstIndex(of:"value (\(unit))") ?? csv.suggestedSignal(excluding: timeIndex, unit: unit)
         signal.selectItem(at:outputIndex)
         let power = NSTextField(string:""), cutoff = NSTextField(string:"")
         power.placeholderString = "Applied power"; cutoff.placeholderString = "Elapsed seconds"
         func row(_ name: String, _ field: NSView) -> [NSView] { [NSTextField(labelWithString:name),field] }
         var rows = [row("Time (s)",time), row("Signal (\(unit))",signal)]
+        let origin = NSPopUpButton()
+        origin.addItems(withTitles:["Use recorded seconds", "Start at the first reading"])
+        if !fit {
+            if (try? csv.numericColumn(csv.headers[timeIndex]).first).map({ $0 < 0 }) == true { origin.selectItem(at:1) }
+            rows.append(row("Time origin",origin))
+        }
         if fit { rows.append(row("Power step (W)",power)); rows.append(row("Fit through (s)",cutoff)) }
         let grid = NSGridView(views:rows)
         grid.column(at:1).width = 175
@@ -522,7 +535,7 @@ struct StudyCSVSelection {
         if fit, !(watts.map { $0.isFinite && $0 > 0 } == true && end.map { $0.isFinite && $0 > 0 } == true) {
             throw NetworkError("Enter a positive heater power and calibration cutoff in seconds.")
         }
-        return Self(time:t,signal:y,power:watts,cutoff:end)
+        return Self(time:t,signal:y,power:watts,cutoff:end,zero:origin.indexOfSelectedItem == 1 ? .firstReading : .recorded)
     }
 
     static func openThermalFit(present: @escaping (DesignStudy) -> Void, failure: @escaping (String) -> Void) {
@@ -534,8 +547,8 @@ struct StudyCSVSelection {
                 let csv = try await Task.detached(priority:.userInitiated) { try StudyCSV(url) }.value
                 guard let fields = try choose(csv,unit:"°C",fit:true), let power = fields.power, let end = fields.cutoff else { return }
                 let study = try await Task.detached(priority:.userInitiated) {
-                    let data = try csv.curve(time:fields.time,signal:fields.signal)
-                    return try ThermalStepFit.make(raw:data,file:url.lastPathComponent,signal:fields.signal,power:power,cutoff:end)
+                    let data = try csv.mapped(time:fields.time,signal:fields.signal,zero:.firstReading,file:url.lastPathComponent)
+                    return try ThermalStepFit.make(raw:data.curve,file:url.lastPathComponent,signal:fields.signal,power:power,cutoff:end,clockOffset:data.source.timeOffset)
                 }.value
                 present(study)
             } catch { failure(error.localizedDescription) }
