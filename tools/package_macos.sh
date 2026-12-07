@@ -33,27 +33,15 @@ cmake --install "$build" --prefix "$stage" --component NumiLabMac
 
 app="$stage/Numi Lab.app"
 library="$app/Contents/Frameworks/libmetalrobo.dylib"
-catalog_compiler="$app/Contents/Helpers/metalrobo_numi_window_catalog_compile"
 xattr -cr "$app"
 [ "$(lipo -archs "$app/Contents/MacOS/metalrobo_task_rollout")" = arm64 ]
 [ "$(lipo -archs "$library")" = arm64 ]
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
 name="Numi-Lab-$version-macOS-arm64"
-if [ -n "$identity" ]; then
-    codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/Frameworks/libmujoco.4.1.0.dylib"
-    codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/Helpers/metalrobo_mechanism"
-    codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/Frameworks/libmujoco.4.0.1.dylib"
-    codesign --force --options runtime --timestamp --sign "$identity" "$library"
-    codesign --force --options runtime --timestamp --sign "$identity" "$catalog_compiler"
-    codesign --force --options runtime --timestamp --sign "$identity" "$app"
-else
+if [ -z "$identity" ]; then
     name="$name-local-preview"
-    codesign --force --sign - "$app/Contents/Helpers/metalrobo_mechanism"
-    codesign --force --sign - "$library"
-    codesign --force --sign - "$catalog_compiler"
-    codesign --force --sign - "$app"
 fi
-codesign --verify --deep --strict "$app"
+"$repo/tools/sign_macos_app.sh" "$app" "${identity:--}"
 "$repo/tests/numi_mac_workbench_test.sh" "$app"
 archive="$stage/$name.zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"

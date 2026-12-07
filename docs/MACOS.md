@@ -236,6 +236,13 @@ set `NUMI_MAC_SIGN_IDENTITY` to a Developer ID Application identity and
 `NUMI_MAC_NOTARY_PROFILE` to a configured `notarytool` Keychain profile.
 The packaging tool submits, staples, and verifies that build.
 
+For a separate signing Mac, copy the staged app there and run
+`tools/sign_macos_app.sh "/path/to/Numi Lab.app" "$NUMI_MAC_SIGN_IDENTITY"`
+on the copy. This signs the helper executables, dynamic libraries and app
+with the signing Mac's certificate. Submit the signed app to Apple, staple
+the accepted ticket and verify the copy extracted from the final ZIP with
+`xcrun stapler validate` and `spctl --assess --type execute -vvv`.
+
 After extracting the archive, run the native smoke check from a path outside
 the checkout. It requires a logged-in macOS desktop and uses real Metal
 simulation and presentation.

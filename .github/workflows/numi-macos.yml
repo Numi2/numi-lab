@@ -26,6 +26,8 @@ jobs:
           cmake --version
           ninja --version
           xcrun --sdk macosx metal --version
+      - name: Check nested Mac code signing
+        run: tests/numi_mac_signing_test.sh
       - name: Check solver loops and helper completion
         run: |
           python3 tests/numi_solver_work_guard.py
