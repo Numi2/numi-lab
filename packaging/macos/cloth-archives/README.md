@@ -1,6 +1,6 @@
 # Precompiled cloth pipelines
 
-The experimental Mac cloth workbench ships 69 solver and five fingertip pipelines for Apple M4 Pro (G16S) and M6 (G18G). Both GPU slices use the descriptors in the pinned solver. Each three-line SHA-256 receipt identifies the input shader library, the descriptor header and the combined archive in that order. CMake checks the receipt against the actual build. If the inputs differ, the build tries the local GPU. A Mac without a compatible slice can compile from the bundled shader library at run time.
+The experimental Mac cloth workbench ships 71 solver and five fingertip pipelines for Apple M4 Pro (G16S) and M6 (G18G). Both GPU slices use the descriptors in the pinned solver. Each three-line SHA-256 receipt identifies the input shader library, the descriptor header and the combined archive in that order. CMake checks the receipt against the actual build. If the inputs differ, the build tries the local GPU. A Mac without a compatible slice can compile from the bundled shader library at run time.
 
 To refresh both captures, build the `numi-cloth-bake` target on the build Mac. Run the resulting executable once per shader library on each test Mac using exactly the libraries from the candidate app. Supply the input metallib and a new output archive as its two arguments. Extract the G16S GPU slice from the M4 Pro archive and combine it with the M6 capture, which also carries the intermediate representation. Repeat for `NumiNeuralCloth` and `NumiPandaCloth`.
 

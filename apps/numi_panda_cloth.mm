@@ -272,6 +272,7 @@ static int simulate(int argc, char **argv) {
                 throw std::runtime_error("Unknown cloth optimizer");
             ClothSolver cloth(gpu, mesh, (root / "NeuralCloth/nedo-fp32.bin").string(), iters, dt, 96,
                               mode == "tangent" ? ProposalMode::fixedTangent : ProposalMode::configurable);
+            cloth.usePooledPairBudget();
             if (const char *v = std::getenv("NUMI_TOWEL_NEWTON"))
                 cloth.newtonEnabled = std::string(v) != "0";
             if (const char *v = std::getenv("NUMI_TOWEL_LEARNED_ITERATIONS"))
