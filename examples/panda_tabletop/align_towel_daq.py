@@ -8,25 +8,80 @@ from pathlib import Path
 from capture_towel_daq import SIDES, ensure, file_id
 
 
-def table(path, columns):
+def control_times(path):
+    with path.open(newline="") as stream:
+        reader = csv.DictReader(stream)
+        ensure(reader.fieldnames and {"index", "t_s"}.issubset(reader.fieldnames),
+               "Expected index and t_s in control acknowledgements: " + str(path))
+        times = []
+        for index, row in enumerate(reader):
+            time = float(row["t_s"])
+            ensure(int(row["index"]) == index and math.isfinite(time)
+                   and (not times or time > times[-1]),
+                   f"Invalid control acknowledgement {index} in {path}")
+            times.append(time)
+    ensure(len(times) == 350, "Expected all 350 control acknowledgements in " + str(path))
+    return times
+
+
+def fit_pose_clock(controller_events, daq_events, max_residual_s, max_drift_ppm):
+    controller = control_times(controller_events)
+    daq = control_times(daq_events)
+    # Fit elapsed seconds so large controller epochs do not dominate the fit.
+    x = [t - controller[0] for t in controller]
+    y = [t - daq[0] for t in daq]
+    x_mean, y_mean = math.fsum(x) / len(x), math.fsum(y) / len(y)
+    variance = math.fsum((t - x_mean)**2 for t in x)
+    ensure(variance > 0 and math.isfinite(variance), "Invalid controller clock span")
+    slope = math.fsum((a - x_mean)*(b - y_mean) for a, b in zip(x, y)) / variance
+    intercept = daq[0] + y_mean - slope*x_mean
+    drift = (slope - 1)*1e6
+    ensure(math.isfinite(drift) and abs(drift) <= max_drift_ppm,
+           f"Controller clock drift {drift:.3f} ppm exceeds {max_drift_ppm:g} ppm in {controller_events}")
+    residuals = [intercept + slope*t - observed for t, observed in zip(x, daq)]
+    worst = max(range(len(residuals)), key=lambda i: abs(residuals[i]))
+    residual = abs(residuals[worst])
+    ensure(residual <= max_residual_s,
+           f"Control {worst} clock residual {residual*1000:.3f} ms exceeds {max_residual_s*1000:g} ms in {controller_events}")
+    return dict(mode="paired_acknowledgements", controls=len(controller), controller_origin_s=controller[0],
+                daq_at_controller_origin_s=intercept, daq_seconds_per_controller_second=slope,
+                drift_ppm=drift, max_residual_s=residual, worst_control_index=worst,
+                rms_residual_s=math.sqrt(math.fsum(v*v for v in residuals)/len(residuals)),
+                max_allowed_residual_s=max_residual_s, max_allowed_drift_ppm=max_drift_ppm,
+                controller_events_sha256=file_id(controller_events), daq_events_sha256=file_id(daq_events))
+
+
+def table(path, columns, clock=None, max_gap_s=.00505):
     with path.open(newline="") as f:
         data = csv.DictReader(f)
         ensure(all(k in (data.fieldnames or []) for k in ["t_s", *columns]), "Missing channels in " + str(path))
         times, rows = [], []
         for row in data:
             t = float(row["t_s"])
+            if clock:
+                t = clock["daq_at_controller_origin_s"] + (t - clock["controller_origin_s"])*clock["daq_seconds_per_controller_second"]
             values = [float(row[k]) for k in columns]
             ensure(math.isfinite(t) and (not times or t > times[-1]) and all(map(math.isfinite, values)),
                    "Invalid timestamp or channel in " + str(path))
             times.append(t)
             rows.append(values)
-    ensure(len(times)>1 and times[0]<=0 and times[-1]>=7, "Incomplete measured trajectory")
+    ensure(len(times)>1 and times[0]<=0 and times[-1]>=7,
+           f"{path} must cover the full 0–7 s fold in acquisition time; retain pose samples before and after the fold")
+    for start, end in zip(times, times[1:]):
+        if end > 0 and start < 7:
+            ensure(end-start <= max_gap_s,
+                   f"Missing measurement interval in {path} from {start:.6f} to {end:.6f} s")
     return times, rows
 
 
 def bracket(times, t):
     i = max(0, min(len(times)-2, bisect.bisect_right(times, t)-1))
-    ensure(times[i] <= t <= times[i+1] and times[i+1]-times[i] <= .00505, "Missing measurement interval")
+    if t == times[i]:
+        return i, 0.
+    if t == times[i+1]:
+        return i, 1.
+    ensure(times[i] <= t <= times[i+1] and times[i+1]-times[i] <= .00505,
+           f"Missing measurement interval at {t:.6f} s (available {times[i]:.6f}–{times[i+1]:.6f} s)")
     return i, (t-times[i])/(times[i+1]-times[i])
 
 
@@ -57,7 +112,8 @@ def rotate(q, v):
     return [a+w*h+y*l-z*k,b+w*k+z*h-x*l,c+w*l+x*k-y*h]
 
 
-def align(loaded, empty, loaded_poses, empty_poses, out, max_m, max_deg):
+def align(loaded, empty, loaded_poses, empty_poses, out, max_m, max_deg, *,
+          loaded_pose_events=None, unloaded_pose_events=None, max_clock_residual_s=None, max_clock_drift_ppm=None):
     ensure(loaded.resolve()!=empty.resolve() and loaded_poses.resolve()!=empty_poses.resolve(),
            "Supply separately recorded loaded and unloaded runs")
     ensure(math.isfinite(max_m) and max_m>0 and math.isfinite(max_deg) and 0<max_deg<180,
@@ -71,8 +127,25 @@ def align(loaded, empty, loaded_poses, empty_poses, out, max_m, max_deg):
                file_id(directory/"control-events.csv")==receipt["events_sha256"], "Decoded capture changed")
     force_cols = [f"{s}_{a}_N" for s in SIDES for a in "xyz"]
     pose_cols = [f"{s}_{key}" for s in SIDES for key in ("x_m","y_m","z_m","qx","qy","qz","qw")]
-    (lt, lf), (et, ef) = (table(d/"sensor-forces.csv", force_cols) for d in dirs)
-    poses = [table(p,pose_cols) for p in (loaded_poses,empty_poses)]
+    force_series = []
+    for d, receipt in zip(dirs, receipts):
+        period = receipt["time_resolution_s"]
+        ensure(math.isfinite(period) and 0 < period <= .0005, "Invalid decoded force sampling period")
+        force_series.append(table(d/"sensor-forces.csv", force_cols, max_gap_s=1.01*period))
+    (lt, lf), (et, ef) = force_series
+    event_paths = (loaded_pose_events, unloaded_pose_events)
+    if any(event_paths):
+        ensure(max_clock_residual_s is not None and math.isfinite(max_clock_residual_s)
+               and 0 < max_clock_residual_s <= .0025,
+               "Choose a positive maximum clock residual up to half a physics interval (0.0025 s)")
+        ensure(max_clock_drift_ppm is not None and math.isfinite(max_clock_drift_ppm)
+               and 0 < max_clock_drift_ppm < 1e6, "Choose a positive clock drift limit below 1000000 ppm")
+    else:
+        ensure(max_clock_residual_s is None and max_clock_drift_ppm is None,
+               "Clock limits require controller acknowledgement files")
+    clocks = [fit_pose_clock(events, d/"control-events.csv", max_clock_residual_s, max_clock_drift_ppm)
+              if events else None for events, d in zip(event_paths, dirs)]
+    poses = [table(p, pose_cols, clock) for p, clock in zip((loaded_poses, empty_poses), clocks)]
     times = [0.0, *(t for t in lt if 0<t<7), 7.0]
     result = []
     max_pos = max_angle = 0.
@@ -100,6 +173,7 @@ def align(loaded, empty, loaded_poses, empty_poses, out, max_m, max_deg):
     (out/"control-events.csv").write_bytes((loaded/"control-events.csv").read_bytes())
     evidence=dict(source=[r["source"] for r in receipts],raw_sha256=[r["raw_sha256"] for r in receipts],
                   poses_sha256=list(map(file_id,(loaded_poses,empty_poses))),rig_sha256=receipts[0]["rig_sha256"],
+                  pose_clocks={k: c or {"mode": "supplied_in_daq_time"} for k, c in zip(("loaded", "unloaded"), clocks)},
                   pose_limits=[max_m,max_deg],worst_baseline_position_m=max_pos,worst_baseline_angle_deg=max_angle,
                   bilateral_sha256=file_id(out/"bilateral.csv"),control_events_sha256=file_id(out/"control-events.csv"))
     (out/"alignment.json").write_text(json.dumps(evidence,indent=2)+"\n")
@@ -112,6 +186,12 @@ if __name__ == "__main__":
         p.add_argument(key,type=Path)
     p.add_argument("--max-baseline-position-m",required=True,type=float)
     p.add_argument("--max-baseline-angle-deg",required=True,type=float)
+    p.add_argument("--loaded-pose-events", type=Path, help="350 indexed control acknowledgements on the loaded pose clock")
+    p.add_argument("--unloaded-pose-events", type=Path, help="350 indexed control acknowledgements on the unloaded pose clock")
+    p.add_argument("--max-clock-residual-s", type=float, help="Maximum allowed event timing error in seconds")
+    p.add_argument("--max-clock-drift-ppm", type=float, help="Maximum allowed absolute clock rate correction in ppm")
     a=p.parse_args()
     print(json.dumps(align(a.loaded,a.unloaded,a.loaded_poses,a.unloaded_poses,a.output,
-                           a.max_baseline_position_m,a.max_baseline_angle_deg)))
+                           a.max_baseline_position_m,a.max_baseline_angle_deg,
+                           loaded_pose_events=a.loaded_pose_events, unloaded_pose_events=a.unloaded_pose_events,
+                           max_clock_residual_s=a.max_clock_residual_s, max_clock_drift_ppm=a.max_clock_drift_ppm)))

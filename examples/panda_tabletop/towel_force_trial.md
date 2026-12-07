@@ -78,6 +78,19 @@ python3 capture_towel_daq.py decode unloaded unloaded-decoded
 python3 align_towel_daq.py loaded-decoded unloaded-decoded loaded-poses.csv unloaded-poses.csv aligned --max-baseline-position-m "$POSITION_LIMIT" --max-baseline-angle-deg "$ANGLE_LIMIT"
 ```
 
+If the pose logger and DAQ have separate clocks, keep the raw pose timestamps in seconds. For each run, export an additional CSV with `index,t_s` for all 350 applied-control acknowledgements on the pose logger's clock. Pair the timestamp of the same physical acknowledgement edge on both systems. Recording a requested command or the host arrival time adds an unknown delay. The control index comes from the executed sequence. Keep pose samples before the first acknowledgement and after the end of the seven-second fold.
+
+For two independent pose clocks, use the following command. When one run is already in DAQ time, omit its pose-event option. Set the timing budget in seconds and rate budget in parts per million from the acquisition setup before inspecting the trial. Half a physics step (2.5 ms) is the maximum supported timing budget.
+
+```sh
+python3 align_towel_daq.py loaded-decoded unloaded-decoded loaded-poses.csv unloaded-poses.csv aligned \
+  --max-baseline-position-m "$POSITION_LIMIT" --max-baseline-angle-deg "$ANGLE_LIMIT" \
+  --loaded-pose-events loaded-controller-events.csv --unloaded-pose-events unloaded-controller-events.csv \
+  --max-clock-residual-s "$CLOCK_ERROR_LIMIT_S" --max-clock-drift-ppm "$CLOCK_DRIFT_LIMIT_PPM"
+```
+
+The alignment fits one offset and rate per run to its 350 indexed pairs. Every acknowledgement must fall within the declared timing budget. A missing control, a clock that jumps, excessive drift, or a gap in the measured trajectory can invalidate the comparison. The alignment receipt saves the clock parameters, largest error and associated control index, RMS timing error and event-file hashes for each run. A run already logged on the DAQ clock uses the original timestamps. The fitted residual measures agreement between acknowledgements; separately account for any fixed encoder latency or delay between the edge and the pose measurement.
+
 Set those two limits from the mounted fixture's repeatability before exposing the contact trial. The alignment subtracts the unloaded fixture trace in each sensor's local axes, then rotates the difference to the world frame. It checks measured path agreement and stops on missing or clipped samples, duplicate channels, unexpected command timing or changed inputs. Match repeat speed and acceleration as well as positions, verify the unloaded subtraction on a second empty run, and include residual fixture inertia and drift in the uncertainty budget. A baseline run with the towel already pinched would remove part of the contact force.
 
 Use the resulting `aligned/bilateral.csv` and `aligned/control-events.csv` in the trial manifest above, with `trigger_s` set to zero. Use the loaded run's independent executed control log for `applied_controls`; encoder tracking and the measured jaw path still have to pass. Preserve the raw captures, mounted calibration check and blank-run residual with the score. Completion requires a physical trial.

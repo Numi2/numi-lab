@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from capture_towel_daq import FIELDS, SIDES, decode, file_id, read_config
-from align_towel_daq import align
+from align_towel_daq import align, fit_pose_clock, table
 
 def exercise(out):
     rate=2000
@@ -43,6 +43,39 @@ def exercise(out):
     for r in rows:
         expected=(0,.4,0,0,-.6,0)
         assert max(abs(float(r[f"{s}_{a}_N"])-v) for (s,a),v in zip(((s,a) for s in SIDES for a in "xyz"),expected))<1e-12
+    epochs = (1_700_000_000., 517.)
+    slopes = (1.00012, .99992)
+    events, poses = [], []
+    for name, epoch, slope in zip(("loaded", "empty"), epochs, slopes):
+        events_path, poses_path = out/(name+"-acks.csv"), out/(name+"-clock-poses.csv")
+        with events_path.open("w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["index", "t_s"])
+            for i in range(350):
+                jitter = .00006 if i == 173 else 0.
+                w.writerow([i, epoch + (i*.02 + jitter)/slope])
+        with (out/name/"poses.csv").open(newline="") as src, poses_path.open("w", newline="") as dst:
+            reader, writer = csv.reader(src), csv.writer(dst)
+            writer.writerow(next(reader))
+            for t, *values in reader:
+                writer.writerow([epoch + float(t)/slope, *values])
+        events.append(events_path)
+        poses.append(poses_path)
+    mapped = out/"mapped"
+    receipt = align(out/"loaded-decoded", out/"empty-decoded", *poses, mapped, 1e-6, .01,
+                    loaded_pose_events=events[0], unloaded_pose_events=events[1],
+                    max_clock_residual_s=.0002, max_clock_drift_ppm=200)
+    for side, drift in (("loaded", 120), ("unloaded", -80)):
+        clock = receipt["pose_clocks"][side]
+        assert clock["controls"] == 350 and clock["worst_control_index"] == 173
+        assert abs(clock["drift_ppm"]-drift) < .05
+    with (mapped/"bilateral.csv").open(newline="") as f:
+        mapped_rows = list(csv.DictReader(f))
+    assert len(mapped_rows) == len(rows)
+    for original, recovered in zip(rows, mapped_rows):
+        for field in original:
+            tolerance = 1e-7 if field.endswith("_m") else 1e-12
+            assert abs(float(original[field])-float(recovered[field])) < tolerance, field
     def rejects(fn,text):
         try: fn()
         except ValueError as exc:
@@ -66,6 +99,61 @@ def exercise(out):
 
 
 class BilateralForceTest(unittest.TestCase):
+    def test_clock_fit_uses_every_acknowledgement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            daq, controller = root / "daq.csv", root / "controller.csv"
+
+            def write(path, rows):
+                with path.open("w", newline="") as f:
+                    writer = csv.writer(f)
+                    writer.writerow(["index", "t_s"])
+                    writer.writerows(rows)
+
+            seconds = [i*.02 for i in range(350)]
+            write(daq, enumerate(seconds))
+            epoch, slope = 1_700_000_000., 1.00012
+            times = [epoch + t/slope for t in seconds]
+            write(controller, enumerate(times))
+            fit = fit_pose_clock(controller, daq, .0002, 200)
+            self.assertEqual(fit["controls"], 350)
+            self.assertAlmostEqual(fit["drift_ppm"], 120, delta=.02)
+            self.assertLess(fit["max_residual_s"], 2e-7)
+            self.assertEqual(fit["controller_events_sha256"], file_id(controller))
+            with self.assertRaisesRegex(ValueError, "drift"):
+                fit_pose_clock(controller, daq, .0002, 100)
+            times[173] += .001
+            write(controller, enumerate(times))
+            with self.assertRaisesRegex(ValueError, "Control 173 clock residual"):
+                fit_pose_clock(controller, daq, .0002, 200)
+            write(controller, ((i, t) for i, t in enumerate(times) if i != 173))
+            with self.assertRaisesRegex(ValueError, "acknowledgement 173"):
+                fit_pose_clock(controller, daq, .0002, 200)
+            write(controller, enumerate(times[:-1]))
+            with self.assertRaisesRegex(ValueError, "350"):
+                fit_pose_clock(controller, daq, .0002, 200)
+            times[173] = times[172]
+            write(controller, enumerate(times))
+            with self.assertRaisesRegex(ValueError, "acknowledgement 173"):
+                fit_pose_clock(controller, daq, .0002, 200)
+
+    def test_force_gap_inside_fold_and_unused_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "force.csv"
+            period = .0005
+            def samples(skip=None):
+                with path.open("w", newline="") as f:
+                    writer = csv.writer(f)
+                    writer.writerow(["t_s", "f"])
+                    writer.writerows((k/2000, 42) for k in range(14001) if k != skip)
+                    writer.writerow((8, 42))
+            samples()
+            times, _ = table(path, ["f"], max_gap_s=1.01*period)
+            self.assertEqual(times[-2], 7)
+            samples(skip=327)
+            with self.assertRaisesRegex(ValueError, "0.163000 to 0.164000"):
+                table(path, ["f"], max_gap_s=1.01*period)
+
     def test_alignment_and_capture_guards(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(exercise(Path(tmp)), 84006)
