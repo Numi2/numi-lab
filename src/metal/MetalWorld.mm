@@ -329,6 +329,7 @@ struct MetalWorldContextState {
 
     MetalWorldConfig config;
     mutable std::mutex mutex;
+    bool preloadProgramResidency = false;
     bool initialized = false;
     bool inFlight = false;
     // Stateful mechanics programs own accepted/candidate data outside this
@@ -581,6 +582,10 @@ struct MetalWorldResidentReservation {
 };
 
 struct MetalWorldSubmissionState {
+    bool deferred = false;
+    std::size_t actionCount = 0;
+    std::size_t maskCount = 0;
+
     void finishResident(const bool commandCompleted) noexcept {
         if (resident == nullptr) {
             return;
@@ -617,19 +622,19 @@ struct MetalWorldSubmissionState {
         if (!ownsInFlight || context == nullptr) {
             return;
         }
-        @autoreleasepool {
-            [commandBuffer waitUntilCompleted];
+        if (deferred) {
+            const std::lock_guard lock(resident->mutex);
+            resident->pending = false;
+        } else {
+            @autoreleasepool { [commandBuffer waitUntilCompleted]; }
+            finishResident(commandBuffer.status == MTLCommandBufferStatusCompleted);
         }
-        finishResident(
-            commandBuffer.status ==
-                MTLCommandBufferStatusCompleted
-        );
         try {
             const std::lock_guard lock(context->mutex);
             context->inFlight = false;
             context->inFlightDeviceMechanicsContext = nullptr;
             context->stats.hasInFlightSubmission = false;
-            ++context->stats.completedSubmissionCount;
+            if (!deferred) ++context->stats.completedSubmissionCount;
         } catch (...) {
             // Destruction cannot throw. Completion makes the shared arena
             // safe even if platform locking itself were to fail.
@@ -4817,11 +4822,21 @@ MetalWorldDiagnostics initializeContext(
         archive = [device newBinaryArchiveWithDescriptor:descriptor error:nil];
     }
 
+    id<MTLResidencySet> programs = nil;
+    if (@available(macOS 15.0,iOS 18.0,*)) {
+        if (context.preloadProgramResidency && [device supportsFamily:MTLGPUFamilyApple6]) {
+            auto info = [MTLResidencySetDescriptor new];
+            info.label = @"Compiled world programs";
+            programs = [device newResidencySetWithDescriptor:info error:nil];
+        }
+    }
     unsigned archiveHits = 0;
     auto createPipeline = [&](NSString* functionName) {
         error = nil;
-        return makePipeline(device, library, functionName, &error, archive,
+        auto compiled = makePipeline(device, library, functionName, &error, archive,
                             &archiveHits);
+        if (@available(macOS 15.0,iOS 18.0,*)) { if (compiled) [programs addAllocation:compiled]; }
+        return compiled;
     };
 
     id<MTLComputePipelineState> aba = createPipeline(@"mr_articulated_aba_step");
@@ -5573,6 +5588,9 @@ MetalWorldDiagnostics initializeContext(
     }
 
     context.device = device;
+    if (@available(macOS 15.0,iOS 18.0,*)) {
+        if (programs) { [programs commit]; [programs requestResidency]; [queue addResidencySet:programs]; }
+    }
     context.queue = queue;
     context.library = library;
     context.abaPipeline = aba;
@@ -16494,9 +16512,28 @@ bool MetalWorldSubmission::valid() const noexcept {
     return state_ != nullptr;
 }
 
+MetalWorldDiagnostics MetalWorldSubmission::startPreparedControl(
+    std::span<const float> actions, std::span<const std::uint32_t> masks, std::uint64_t revision) {
+    if (!state_ || !state_->deferred || actions.size() != state_->actionCount ||
+        masks.size() != state_->maskCount || revision != state_->policyRevision || !finiteFloats(actions) ||
+        std::any_of(masks.begin(), masks.end(), [](auto mask) { return mask > 1; }))
+        return reject({}, MetalWorldHostStatus::invalidDimensions, "invalid inputs for prepared control");
+    auto& pending = *state_;
+    const std::lock_guard lock(pending.context->mutex);
+    std::memcpy(pending.context->buffers[kTaskActions].contents, actions.data(), actions.size_bytes());
+    std::memcpy(pending.context->buffers[kResetMasks].contents, masks.data(), masks.size_bytes());
+    pending.start = std::chrono::steady_clock::now();
+    pending.deferred = false;
+    ++pending.context->stats.submissionCount;
+    [pending.commandBuffer commit];
+    return pending.diagnostics;
+}
+
 MetalWorldDiagnostics MetalWorldSubmission::wait(
     MetalWorldResult& result
 ) {
+    if (state_ && state_->deferred) return reject({}, MetalWorldHostStatus::invalidDimensions,
+                                                "prepared control is waiting for input");
     if (state_ == nullptr) {
         return reject(
             {},
@@ -16917,6 +16954,7 @@ MetalWorldContext::MetalWorldContext(MetalWorldConfig config)
 MetalWorldDiagnostics MetalWorldContext::preparePrograms() {
     auto &slot = *pool_->slots.front();
     const std::lock_guard lock(slot.mutex);
+    slot.preloadProgramResidency = true;
     @autoreleasepool {
         return initializeContext(slot, {});
     }
@@ -16992,13 +17030,22 @@ MetalWorldDiagnostics MetalWorldContext::submitResident(
     );
 }
 
+MetalWorldDiagnostics MetalWorldContext::prepareControl(
+    const CompiledWorld& world, const MetalWorldBatch& shape, const MetalWorldStepConfig& config,
+    MetalWorldResidentState& state, MetalWorldSubmission& submission) {
+    if (!config.deviceMechanicsProgram.valid() || config.policyProgram.valid() ||
+        shape.controlStepCount != 1 || shape.actions.empty() || shape.resetMasks.empty())
+        return reject({}, MetalWorldHostStatus::invalidDimensions, "expected one live mechanics control tick");
+    return submitImpl(world, shape, config, &state, false, submission, false, true);
+}
+
 MetalWorldDiagnostics MetalWorldContext::submitImpl(
     const CompiledWorld& world,
     const MetalWorldBatch& batch,
     const MetalWorldStepConfig& config,
     MetalWorldResidentState* residentState,
     const bool initializeResidentState,
-    MetalWorldSubmission& submission, const bool prepareOnly
+    MetalWorldSubmission& submission, const bool prepareOnly, const bool deferControl
 ) {
     MetalWorldDiagnostics diagnostics{};
     if (pool_ == nullptr) {
@@ -18320,8 +18367,14 @@ MetalWorldDiagnostics MetalWorldContext::submitImpl(
                 residentData->stateArenaGeneration =
                     selectedState->stateArenaGeneration;
             }
-            ++selectedState->stats.submissionCount;
-            [commandBuffer commit];
+            if (deferControl) {
+                pending->deferred = true;
+                pending->actionCount = batch.actions.size();
+                pending->maskCount = batch.resetMasks.size();
+            } else {
+                ++selectedState->stats.submissionCount;
+                [commandBuffer commit];
+            }
             submission.state_ = std::move(pending);
             if (initializeResidentState) {
                 residentState->state_ = residentData;

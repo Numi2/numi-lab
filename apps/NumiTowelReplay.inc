@@ -23,8 +23,15 @@ static int replayPanda(char **argv) {
     auto world = digestFile(project / "towel.worldpack"),
          shader = digestFile(root / "NeuralCloth/NumiNeuralCloth.metallib");
     auto rig = rigIdentity(root, project);
-    if (![d[@"rigAssetsSHA256"] isEqual:@(rig.c_str())] || ![d[@"solverCodeSHA256"] isEqual:@NUMI_CLOTH_CODE_ID] ||
-        ![d[@"worldSHA256"] isEqual:@(world.c_str())] || ![d[@"shaderSHA256"] isEqual:@(shader.c_str())] ||
+    const bool sameRuntime = [d[@"rigAssetsSHA256"] isEqual:@(rig.c_str())] &&
+        [d[@"solverCodeSHA256"] isEqual:@NUMI_CLOTH_CODE_ID] && [d[@"shaderSHA256"] isEqual:@(shader.c_str())];
+    // Build 35 used the same physical model. Verify its original asset binding
+    // and require every physical frame to match when replaying with this solver.
+    const bool previousRuntime = !sameRuntime &&
+        [d[@"solverCodeSHA256"] isEqual:@"e5fc31e89324ef08e012176799fbdc323f3812544f2bd5a78d8e8c41bc2a079f"] &&
+        [d[@"shaderSHA256"] isEqual:@"f94e65c1b07db065bc6fafcd0c820554de5e471d6e4a104a1f6858c3da7cb4f5"] &&
+        [d[@"rigAssetsSHA256"] isEqual:@(rigIdentity(root, project, "e8e16674722ff24e0074270a94ea3b74997bbd80f3446934c7c6c18646000ee4").c_str())];
+    if ((!sameRuntime && !previousRuntime) || ![d[@"worldSHA256"] isEqual:@(world.c_str())] ||
         ![d[@"optimizerWeightsSHA256"]
             isEqual:@"80f49305b15da996d877e91044f1c01e92ffbd6b28ee97b0fa3d757a4d63e582"])
         throw std::runtime_error("Replaying this file requires its recorded world, shader and checkpoint");
@@ -156,6 +163,8 @@ static int replayPanda(char **argv) {
             bImpulse[j] += dt * mag(v);
         }
     }
+    if (previousRuntime && ![frames isEqualToArray:other])
+        throw std::runtime_error("Build 35 replay differs from the recorded physical frames");
     double force = 0;
     for (unsigned j = 0; j < 2; ++j) {
         double load = std::max(aImpulse[j], bImpulse[j]);

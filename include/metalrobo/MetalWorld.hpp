@@ -816,6 +816,8 @@ public:
     ) = delete;
 
     [[nodiscard]] bool valid() const noexcept;
+    [[nodiscard]] MetalWorldDiagnostics startPreparedControl(
+        std::span<const float> actions, std::span<const std::uint32_t> resetMasks, std::uint64_t revision);
     [[nodiscard]] MetalWorldDiagnostics wait(
         MetalWorldResult& result
     );
@@ -856,6 +858,10 @@ public:
         const CompiledWorld& world, const MetalWorldBatch& initial,
         const MetalWorldStepConfig& config, MetalWorldResidentState& state);
 
+    // Encode a control tick without committing it. The caller supplies live inputs at start.
+    [[nodiscard]] MetalWorldDiagnostics prepareControl(
+        const CompiledWorld& world, const MetalWorldBatch& shape, const MetalWorldStepConfig& config,
+        MetalWorldResidentState& state, MetalWorldSubmission& submission);
     // Seeds a new resident state from the full host-authored batch. The batch
     // also establishes the reset-state contract retained by the session.
     [[nodiscard]] MetalWorldDiagnostics initializeResidentState(
@@ -901,7 +907,7 @@ private:
         const MetalWorldStepConfig& config,
         MetalWorldResidentState* residentState,
         bool initializeResidentState,
-        MetalWorldSubmission& submission, bool prepareOnly = false
+        MetalWorldSubmission& submission, bool prepareOnly = false, bool deferControl = false
     );
 
     std::shared_ptr<detail::MetalWorldContextPool> pool_;

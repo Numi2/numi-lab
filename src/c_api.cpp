@@ -116,6 +116,7 @@ struct MRTaskRolloutHandle {
     const metalrobo::CompiledTaskProgram& taskProgram;
     metalrobo::MetalWorldContext context;
     metalrobo::MetalWorldResidentState residentState;
+    metalrobo::MetalWorldSubmission preparedControl;
     metalrobo::MetalWorldStepConfig stepConfig;
     std::vector<MRBodyStateGPU> defaultSceneBodies;
     std::vector<float> resetQ;
@@ -2896,6 +2897,16 @@ MetalWorldDiagnostics prepareTaskMechanicsState(MRTaskRolloutHandle *handle) {
         .initialSceneBodies=handle->resetSceneBodies};
     return handle->context.prepareMechanicsState(handle->world, initial, handle->stepConfig, handle->residentState);
 }
+MetalWorldDiagnostics prepareFirstTaskControl(MRTaskRolloutHandle *handle, std::uint64_t revision) {
+    if (!handle || handle->submissionCount != 0) throw std::invalid_argument("expected a new task rollout");
+    std::vector<float> actions(handle->environmentCount * handle->taskProgram.layout().actionCount);
+    std::vector<uint32_t> masks(handle->environmentCount);
+    const MetalWorldBatch shape{.environmentCount=handle->environmentCount, .controlStepCount=1,
+        .actions=actions, .policyRevision=revision, .resetMasks=masks};
+    handle->stepConfig.evaluateFinalPolicy = false;
+    return handle->context.prepareControl(handle->world, shape, handle->stepConfig, handle->residentState,
+                                          handle->preparedControl);
+}
 MetalWorldDiagnostics prepareTaskPrograms(MRTaskRolloutHandle *handle) {
     if (!handle) throw std::invalid_argument("missing task rollout");
     return handle->context.preparePrograms();
@@ -4473,6 +4484,12 @@ int mr_task_rollout_advance(
             }
             *handle->serialArm = trial;
         } else {
+            if (handle->preparedControl.valid()) {
+                if (control_step_count != 1 || evaluate_final_policy)
+                    throw std::invalid_argument("prepared control expects one external action tick");
+                diagnostics = handle->preparedControl.startPreparedControl(batch.actions, batch.resetMasks, policy_revision);
+                if (diagnostics.succeeded()) submission = std::move(handle->preparedControl);
+            } else {
             diagnostics = initializeResidentState
             ? handle->context.initializeResidentState(
                 handle->world,
@@ -4488,6 +4505,7 @@ int mr_task_rollout_advance(
                 handle->residentState,
                 submission
             );
+            }
             if (diagnostics.succeeded()) diagnostics = submission.wait(published);
         }
         handle->usedCompactTaskGraph = diagnostics.published && diagnostics.usedCompactTaskGraph;

@@ -52,3 +52,30 @@ python3 towel_force_trial.py compare fold.json trial.json
 ```
 
 The tool reports each finger separately. It compares pad centres at recorded simulation times and integrates signed measured force by trapezoidal quadrature over each accepted substep. Peak values are the maximum magnitudes of these interval-average forces. RMS and impulse include all 1,400 intervals. A sensor mounted at the wrist measures the combined wrench and cannot resolve this bilateral comparison.
+
+## Acquiring a new bilateral trial
+
+A concrete configuration uses one ATI Nano17 SI-12-0.12 transducer in the load path behind each removable pad, one matched ATI DAQ conditioner per sensor, and one NI PXIe-6368 in a supported PXI acquisition computer. Keep the 6.5 mm spherical pad centres and the opening measured at the contact surfaces. Survey the adapters, pad centres and sensor-to-world rotations. The transducer and its cable must have no parallel load path around the sensing element. Before mounting, establish that the adapters clear the other jaw and table through the entire recorded motion. These are proposed parts. The acquisition scripts have been checked with generated voltages on both Macs.
+
+The Nano17 calibration lists 0.003125 N typical force resolution. The predicted peaks are about 0.7 N. Calibrate the installed fixture against independently known loads spanning that range, include both normal and tangential directions, check the unloaded jaw while loading its neighbour, and retain the measured noise, drift and cross-axis error. The vendor resolution alone cannot establish the uncertainty of this experiment. [ATI calibration data](https://www.ati-ia.com/pt-BR/products/ft/ft_models.aspx?id=Nano17)
+
+The NI module has 16 differential inputs that sample simultaneously. Connect six conditioned bridge voltages per sensor and a third, electrically compatible input carrying a pulse when the controller actually applies each of the 350 control rows. Use a separate rising-edge hardware arm pulse about 250 ms before the first acknowledged control. At 2 kHz, a pulse at least 1.5 ms wide is visible across several samples. Record all channels for eight seconds on one clock. The first acknowledged row defines time zero. [NI input specifications](https://www.ni.com/docs/en-US/bundle/pxie-6368-specs/page/specs.html) · [NI sample clock](https://www.ni.com/docs/en-US/bundle/pxie-6368/page/ai-sample-clock-signal.html)
+
+The DAQ computer runs NI-DAQmx, its Python package and NumPy. The Mac analysis needs only Python. Create `rig.json` from the installed transducers' certificates and conditioning settings. It contains:
+
+- `device` (for example `PXI1Slot2`), `rate_Hz` (2000 or more), `start_trigger` (for example `/PXI1Slot2/PFI0`) and `ack_channel` (for example `PXI1Slot2/ai12`).
+- `left` and `right`, each with its own `serial`, `calibration_id`, six ordered `channels`, a 3-by-6 `force_N_per_V` matrix and `force_sign` (+1 or −1). Convert the actual certificate and amplifier gain to newtons per conditioned volt. Establish sign using the mounted known-load test. Use the optional six-element `bridge_limit_V` field to reject voltages at the conditioning amplifier’s linear range when it is narrower than the ADC range. Preserve the original calibration and the gain and temperature-compensation configuration. The decoder supports linear calibration at the qualified temperature.
+
+For both the loaded fold and a separate empty-gripper repeat, capture the actual pad centres and sensor orientations in the Numi world frame, and the actuator commands accepted by the physical controller. Use a read-only encoder or optical pose logger on the same clock, or map the controller timestamps to the acquisition clock using the recorded acknowledgements. Keep the trigger and original timestamps. Pose CSV columns are `t_s`, followed for each side by `left_x_m,left_y_m,left_z_m,left_qx,left_qy,left_qz,left_qw` and the equivalent right-side columns. Quaternions rotate sensor axes to world axes. Supply pose samples at least every 5 ms. The acquisition program reads inputs. The rig's existing control system executes the fold.
+
+```sh
+python3 capture_towel_daq.py record rig.json loaded
+python3 capture_towel_daq.py record rig.json unloaded
+python3 capture_towel_daq.py decode loaded loaded-decoded
+python3 capture_towel_daq.py decode unloaded unloaded-decoded
+python3 align_towel_daq.py loaded-decoded unloaded-decoded loaded-poses.csv unloaded-poses.csv aligned --max-baseline-position-m "$POSITION_LIMIT" --max-baseline-angle-deg "$ANGLE_LIMIT"
+```
+
+Set those two limits from the mounted fixture's repeatability before exposing the contact trial. The alignment subtracts the unloaded fixture trace in each sensor's local axes, then rotates the difference to the world frame. It checks measured path agreement and stops on missing or clipped samples, duplicate channels, unexpected command timing or changed inputs. Match repeat speed and acceleration as well as positions, verify the unloaded subtraction on a second empty run, and include residual fixture inertia and drift in the uncertainty budget. A baseline run with the towel already pinched would remove part of the contact force.
+
+Use the resulting `aligned/bilateral.csv` and `aligned/control-events.csv` in the trial manifest above, with `trigger_s` set to zero. Use the loaded run's independent executed control log for `applied_controls`; encoder tracking and the measured jaw path still have to pass. Preserve the raw captures, mounted calibration check and blank-run residual with the score. Completion requires a physical trial.

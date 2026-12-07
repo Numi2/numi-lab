@@ -150,8 +150,8 @@ static std::string digestFile(const fs::path &p) {
         out << std::setw(2) << unsigned(v);
     return out.str();
 }
-static std::string rigIdentity(const fs::path &root, const fs::path &proj) {
-    std::string refs = NUMI_PANDA_CLOTH_ID;
+static std::string rigIdentity(const fs::path &root, const fs::path &proj,
+                               std::string refs = NUMI_PANDA_CLOTH_ID) {
     for (const auto &p :
          {root / "NeuralCloth/NumiPandaCloth.metallib", root / "MetalRobo.metallib", proj / "tabletop.taskpack",
           proj / "tabletop.actuators", proj / "tabletop.sensors", proj / "tabletop.reality"})
@@ -293,6 +293,7 @@ static int simulate(int argc, char **argv) {
             cloth.assembled = mode != "vbd";
             cloth.newtonFirst = mode == "tangent";
             cloth.vertexOnly = mode == "vbd";
+            if (mode == "tangent") cloth.useFixedTangentMode();
             if (const char *value = std::getenv("NUMI_TOWEL_REPAIR_SWEEPS"))
                 cloth.repairSweeps = integer(value, 128);
             auto layout = mr_task_rollout_layout(h);
@@ -310,6 +311,17 @@ static int simulate(int argc, char **argv) {
                 auto ready = programs.get();
                 return ready.succeeded() ? prepareTaskMechanicsState(h) : ready;
             });
+            clothPrograms.get();
+            auto queue = [native newCommandQueue];
+            auto prepared = [queue commandBuffer];
+            t.initialContacts = cloth.prepareContacts(prepared);
+            if (@available(macOS 15.0,iOS 18.0,*)) {
+                for (Device *owner : {&gpu, &adapter}) {
+                    [owner->residency commit];
+                    [owner->residency requestResidency];
+                }
+            }
+            [prepared commit];
             std::vector<float> clip;
             if (argc > 10) {
                 fs::path path = argv[10];
@@ -338,13 +350,10 @@ static int simulate(int argc, char **argv) {
                             cloth.newtonEnabled, cloth.learnedIterations, hashes[2]);
             Buffer initialX=gpu.allocate(cloth.positions.length,mesh.rest.data());
             Buffer initialReceipt=gpu.allocate(cloth.receipt.length),initialReactions=gpu.allocate(cloth.reactions.length);
-            clothPrograms.get();
             auto ready = scenePreparation.get();
             if (!ready.succeeded()) throw std::runtime_error(ready.message);
-            auto queue = [native newCommandQueue];
-            auto prepared = [queue commandBuffer];
-            t.initialContacts = cloth.prepareContacts(prepared);
-            [prepared commit];
+            auto firstGraph = prepareFirstTaskControl(h, 1);
+            if (!firstGraph.succeeded()) throw std::runtime_error(firstGraph.message);
             [prepared waitUntilCompleted];
             if (prepared.status != MTLCommandBufferStatusCompleted)
                 throw std::runtime_error("Initial cloth contact graph failed");
