@@ -29,7 +29,7 @@ for target in "${targets[@]}"; do
   esac
   diagnostic=$(sed -n 's/.*reason="\([^"]*\)".*/\1/p' "$current")
   case "$diagnostic" in
-    *"failed to create "*"pipeline:"*|*"failed to create "*"pipelines:"*|*"unified quality SIMD32 pipeline is unsupported:"*) ;;
+    *"failed to create mr_"*": "*|*"failed to create "*"pipeline:"*|*"failed to create "*"pipelines:"*|*"unified quality SIMD32 pipeline is unsupported:"*) ;;
     *) exit 1 ;;
   esac
   if [[ ! -d "$baseline_source" ]]; then
@@ -45,6 +45,26 @@ for target in "${targets[@]}"; do
     exit 1
   fi
   cat "$previous"
-  grep -Fq "reason=\"$diagnostic\"" "$previous" || exit 1
+  if ! grep -Fq "reason=\"$diagnostic\"" "$previous"; then
+    # Old world loaders reported a group error. Run the current diagnostic
+    # against the released metallib and require the same named kernel failure.
+    case "$target:$diagnostic" in
+      metalrobo_metal_world_contact_probe:"failed to create mr_"*": "*) ;;
+      *) exit 1 ;;
+    esac
+    grep -Eq 'reason="failed to create .*pipeline(s)?:' "$previous" || exit 1
+    check_dir=$(mktemp -d "$RUNNER_TEMP/numi-compare-shaders.XXXXXX")
+    mkdir -p "$check_dir/metalrobo"
+    cp "$build/lib/libmetalrobo.dylib" "$check_dir/"
+    ln -s "$baseline_build/shaders/MetalRobo.metallib" "$check_dir/metalrobo/MetalRobo.metallib"
+    test -r "$check_dir/metalrobo/MetalRobo.metallib"
+    comparison="$RUNNER_TEMP/$target-released-shaders.log"
+    if DYLD_LIBRARY_PATH="$check_dir" "$build/bin/$target" >"$comparison" 2>&1; then
+      echo "The released shaders passed with the current loader."
+      exit 1
+    fi
+    cat "$comparison"
+    grep -Fq "reason=\"$diagnostic\"" "$comparison" || exit 1
+  fi
   echo "::notice::$target cannot run on $device. Released and candidate engines failed compiling the same pipeline."
 done
