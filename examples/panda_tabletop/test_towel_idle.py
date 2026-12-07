@@ -23,7 +23,7 @@ class IdleFoldCheck(unittest.TestCase):
                 path.parent.mkdir(parents=True)
                 path.write_bytes(b"test")
             (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleVersion": "test"}))
-            expected = json.dumps({"frames": [0] * 1401}).encode()
+            expected = json.dumps({"scene": "panda-fold", "frames": [0] * 1401}).encode()
             reference = root / "reference.numicloth"
             reference.write_bytes(expected)
             trials = iter([(19, expected), (20, expected), (10, expected.replace(b"0", b"1", 1))])
@@ -54,6 +54,25 @@ class IdleFoldCheck(unittest.TestCase):
             self.assertEqual(interrupted["interruptedRound"]["returnCode"], -11)
             self.assertEqual(interrupted["interruptedRound"]["stderr"], "pipeline setup")
             self.assertEqual(interrupted["runs"], [])
+
+    def test_incompatible_reference_never_starts_a_timed_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            reference = root / "reference.numicloth"
+            default = {"scene": "panda-fold", "controlSubsteps": 4, "frames": [0] * 1401}
+            for change, explanation in [
+                ({"frictionLaw": "fixed-speed"}, "fixed-distance friction"),
+                ({"scene": "panda-open"}, "Panda fold recording"),
+                ({"controlSubsteps": 8}, "four steps"),
+                ({"frames": [0] * 5}, "complete 350-control fold"),
+            ]:
+                with self.subTest(change=list(change)), patch("verify_towel_idle.run") as launch:
+                    reference.write_text(json.dumps(dict(default, **change)))
+                    with self.assertRaisesRegex(ValueError, explanation):
+                        verify(root / "App", root / "result.json", 8, 0, 20, reference)
+                    launch.assert_not_called()
+                    self.assertFalse((root / "result.json").exists())
+
     def test_startup_stress_keeps_crashes_and_replay_mismatches(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)

@@ -13,11 +13,27 @@ import time
 from benchmark_towel_cold import run
 
 
+def reference_digest(path):
+    data = path.read_bytes()
+    recording = json.loads(data)
+    if not isinstance(recording, dict) or recording.get("scene") != "panda-fold":
+        raise ValueError("Choose a Panda fold recording for the idle benchmark")
+    # The benchmark always runs the default fold and clears towel-setting overrides.
+    # Older fixed-distance recordings omit the friction law and sometimes the step count.
+    if recording.get("frictionLaw", "fixed-distance") != "fixed-distance":
+        raise ValueError("The idle benchmark uses fixed-distance friction. Choose the original fold reference.")
+    frames = recording.get("frames")
+    if (recording.get("controlSubsteps", 4) != 4 or not isinstance(frames, list)
+            or len(frames) != 1401):
+        raise ValueError("The idle benchmark needs the complete 350-control fold with four steps per control")
+    return hashlib.sha256(data).hexdigest()
+
+
 def verify(app, output, rounds, idle_seconds, target_ms, reference=None, require_world_archive=False,
            require_cloth_archive=False):
     if reference and output.resolve() == reference.resolve():
         raise ValueError("Use a separate path for the timing report")
-    expected = hashlib.sha256(reference.read_bytes()).hexdigest() if reference else None
+    expected = reference_digest(reference) if reference else None
     report = dict(status="running", workload="Panda towel fold", controls=350, substeps=4,
                   idleSeconds=idle_seconds, plannedRounds=rounds, thresholdMs=target_ms, runs=[])
     def save():
