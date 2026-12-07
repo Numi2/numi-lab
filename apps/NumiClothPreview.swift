@@ -93,8 +93,9 @@ func checkLiveTowel(_ resources: URL, _ reference: URL) throws {
         }
     }
     var runs = [[String:Any]]()
-    for cancel in [true, false] {
-        if cancel { session.install(expected) }
+    // First exercise Run from the empty viewer. Then cancel a second simulation
+    // and check that the preceding complete recording is still the document.
+    for cancel in [false, true] {
         var steps = [Int]()
         var first: Double?
         var firstDisplay: Double?
@@ -104,9 +105,10 @@ func checkLiveTowel(_ resources: URL, _ reference: URL) throws {
         while session.running && ProcessInfo.processInfo.systemUptime - start < 90 {
             RunLoop.current.run(until: Date().addingTimeInterval(0.01))
             guard let snapshot = session.liveFrame, let frame = snapshot.frames.first else { continue }
+            let observedMs = (ProcessInfo.processInfo.systemUptime - start) * 1000
             if !displayed.contains(frame.steps), matchesDisplay(snapshot,frame) {
                 displayed.insert(frame.steps)
-                if firstDisplay == nil { firstDisplay = (ProcessInfo.processInfo.systemUptime - start) * 1000 }
+                if firstDisplay == nil { firstDisplay = observedMs }
             }
             if cancel && first != nil && firstDisplay != nil { session.stop(); continue }
             guard steps.last != frame.steps else { continue }
@@ -115,7 +117,7 @@ func checkLiveTowel(_ resources: URL, _ reference: URL) throws {
                         snapshot.triangles == expected.recording.triangles,
                         "A live frame differs from the corresponding reference state.")
             try require(steps.last.map { frame.steps > $0 } ?? true, "Live frames moved backwards.")
-            if first == nil { first = (ProcessInfo.processInfo.systemUptime - start) * 1000 }
+            if first == nil { first = observedMs }
             steps.append(frame.steps)
             if cancel && firstDisplay != nil { session.stop() }
         }
