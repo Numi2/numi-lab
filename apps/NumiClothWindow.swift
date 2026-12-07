@@ -407,9 +407,9 @@ private struct TerryCompressionView: View {
         tool.arguments = ["--platen", folder.appendingPathComponent("NumiNeuralCloth.metallib").path,
                           folder.appendingPathComponent("terry-6883.tsv").path, "0.0254"] + samples.map { String($0.0) }
         tool.standardOutput = output
-        try tool.run()
+        let child = try NumiChildProcess(launching: tool)
         let data = output.fileHandleForReading.readDataToEndOfFile()
-        tool.waitUntilExit()
+        child.wait()
         guard tool.terminationStatus == 0 else { throw CocoaError(.executableRuntimeMismatch) }
         let loads = try JSONDecoder().decode(LoadReport.self, from: data).loadsN
         guard loads.count == samples.count, !loads.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
