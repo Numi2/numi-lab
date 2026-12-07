@@ -369,6 +369,16 @@ Build 25 includes the complete Panda tabletop experiment and a measured Panda to
 "$APP/Contents/MacOS/metalrobo_task_rollout" --export-results "Experiment.numistudy" "Results.csv"
 ```
 
+In a design study, choose **Compare traces → Inspect errors**. Select a design and a signal, then choose **Largest error** to jump to the reading with the greatest absolute discrepancy. The inspector shows the signed difference (prediction minus comparison), units, time, and bracketing solver frames. The slider and chart select individual readings. Imported baseline measurements, held-out readings, model references, and half-step solutions appear under their own names.
+
+Continuous signals use linear interpolation at the comparison times. Recorded robot commands apply through the interval ending at the recorded frame. Switched fixed network boundaries and per-step contact peaks use coincident recorded times. The sample count shows how much of the source trace contributed. Fitted heater studies also retain the original logger reading number and time.
+
+**Export these errors** writes the selected comparison. To export every available comparison from a saved study, run
+
+```sh
+"$APP/Contents/MacOS/metalrobo_task_rollout" --export-study-errors "Experiment.numistudy" "Errors.csv"
+```
+
 ### Compare measured joint effort
 
 Choose **File → Compare Joint Effort…**, select a cooked fixed-base arm and its state CSV, and optionally add a payload and measured CSV. Enter the payload offset in metres from the selected body's center of mass, in body axes. Save the comparison and inspect the model and sensor traces with the shared time cursor. Each measured channel shows its RMS error. **Replay from model** recomputes the effort from the world and state samples embedded in the document. Double-click the saved `.numieffort` to open it on another Mac with build 21 or later.

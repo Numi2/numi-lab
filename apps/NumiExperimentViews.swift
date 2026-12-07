@@ -43,6 +43,7 @@ struct SynchronizedPlots: View {
     let signals:[RecordedSignal]
     @Binding var sample:Int
     var observations:[String:StudyCurve]=[:]
+    var policy: (String) -> StudySamplingPolicy = { _ in .linear }
     private var index:Int { min(max(0,sample),time.count-1) }
 
     var body:some View {
@@ -68,7 +69,7 @@ struct SynchronizedPlots: View {
                                     }
                                     RuleMark(x:.value("Cursor",time[index])).lineStyle(StrokeStyle(dash:[3])).foregroundStyle(.secondary)
                                 }.chartXScale(domain:time[0]...time[time.count-1]).chartXAxisLabel("Time (s)").frame(height:112)
-                                if let observed,let error=try? StudyCurve(time:time,value:y).difference(from:observed) {
+                                if let observed,let error=try? StudyCurve(time:time,value:y).aligned(to:observed, using:policy(series.signal.id), visit:{ _ in }) {
                                     Text("Orange points · \(error.count) observations · RMS \(error.rms.formatted()) \(series.signal.unit) · maximum \(error.maximum.formatted()) \(series.signal.unit)").font(.caption)
                                 }
                             }
@@ -115,7 +116,7 @@ struct StudyRunInspector: View {
             if study.runs.indices.contains(run) {
                 let result=study.runs[run]
                 let primary=RecordedSignal(signal:.init(id:study.network == nil ? "q:"+study.channel:study.channel,label:study.channel,unit:study.unit),values:result.curve.value)
-                SynchronizedPlots(time:result.curve.time,signals:[primary]+(result.signals ?? []).filter { $0.signal.id != study.channel && $0.signal.id != "q:"+study.channel },sample:$sample,observations:study.observations ?? [:])
+                SynchronizedPlots(time:result.curve.time,signals:[primary]+(result.signals ?? []).filter { $0.signal.id != study.channel && $0.signal.id != "q:"+study.channel },sample:$sample,observations:run == 0 ? (study.observations ?? [:]) : [:], policy:study.samplingPolicy(for:))
                 Text(result.diagnostics?.summary ?? result.solver).textSelection(.enabled)
                 if let fine=result.refined,let change=try? fine.difference(from:result.curve) {
                     Text("Half-step maximum change · \(change.maximum.formatted()) \(study.unit)").font(.caption)

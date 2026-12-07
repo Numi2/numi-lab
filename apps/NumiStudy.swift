@@ -13,23 +13,8 @@ struct StudyCurve: Codable {
         }
     }
 
-    // Compare only observed times within the simulated interval. Never extrapolate.
-    func difference(from observation: Self) throws -> (count: Int, rms: Double, maximum: Double) {
-        try validate()
-        try observation.validate()
-        var j = 0, count = 0
-        var norm = 0.0, maximum = 0.0
-        for (t,y) in zip(observation.time, observation.value) where t >= time[0] && t <= time.last! {
-            while j + 2 < time.count && time[j + 1] < t { j += 1 }
-            let weight = (t - time[j]) / (time[j + 1] - time[j])
-            let error = abs(value[j] + weight * (value[j+1] - value[j]) - y)
-            maximum = max(maximum, error)
-            norm = hypot(norm,error)
-            count += 1
-        }
-        guard count >= 2 else { throw NetworkError("At least two reference samples must overlap the simulated interval.") }
-        guard norm.isFinite else { throw NetworkError("Trace difference exceeds the numerical range.") }
-        return (count, norm / sqrt(Double(count)), maximum)
+    func difference(from observation: Self) throws -> StudyErrorSummary {
+        try aligned(to: observation) { _ in }
     }
 
     static func measured(_ url: URL, unit: String) throws -> Self {
@@ -507,6 +492,12 @@ extension DesignStudy {
             let curve = try StudyCSV(url).curve(time:args[2],signal:args[3])
             let study = try ThermalStepFit.make(raw:curve,file:url.lastPathComponent,signal:args[3],power:power,cutoff:cutoff)
             try study.save(dest)
+            return true
+        }
+        if args.first == "--export-study-errors" {
+            guard args.count == 3 else { throw NetworkError("--export-study-errors STUDY OUTPUT.csv") }
+            let study = try DesignStudy.read(URL(fileURLWithPath: args[1]))
+            try NumiResultsCSV.exportComparisons(study.comparisons(), to: URL(fileURLWithPath: args[2]))
             return true
         }
         guard let op = args.first, ["--make-study","--verify-study","--study-measurement","--study-reference"].contains(op) else { return false }

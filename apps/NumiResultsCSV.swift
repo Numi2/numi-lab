@@ -25,37 +25,70 @@ enum NumiResultsCSV {
         "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
-    private static func write(_ traces: [ResultTrace], to url: URL) throws {
-        guard url.pathExtension.lowercased() == "csv", !traces.isEmpty else {
-            throw NetworkError("Run the comparison and choose a .csv output file.")
-        }
+    private static func write(to url: URL, header: String,
+                              rows: (_ append: (String) throws -> Void) throws -> Void) throws {
+        guard url.pathExtension.lowercased() == "csv" else { throw NetworkError("Choose a .csv output file.") }
         let files = FileManager.default
         let temp = url.deletingLastPathComponent().appending(path: "." + UUID().uuidString)
         defer { try? files.removeItem(at: temp) }
-        try Data("run,parameter_value,source,signal,unit,time_s,value\n".utf8).write(to: temp)
+        try Data((header + "\n").utf8).write(to: temp)
         let handle = try FileHandle(forWritingTo: temp)
-        try handle.seekToEnd()
-        var buffer = Data()
-        for trace in traces {
-            try trace.curve.validate()
-            let prefix = [field(trace.run), trace.setting.map { String($0) } ?? "", field(trace.source),
-                          field(trace.signal), field(trace.unit)].joined(separator: ",") + ","
-            for (time, value) in zip(trace.curve.time, trace.curve.value) {
-                buffer.append(contentsOf: "\(prefix)\(time),\(value)\n".utf8)
+        do {
+            try handle.seekToEnd()
+            var buffer = Data()
+            try rows { line in
+                buffer.append(contentsOf: line.utf8)
                 if buffer.count >= 65536 {
                     try handle.write(contentsOf: buffer)
                     buffer.removeAll(keepingCapacity: true)
                 }
             }
+            try handle.write(contentsOf: buffer)
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
         }
-        try handle.write(contentsOf: buffer)
-        try handle.close()
         if files.fileExists(atPath: url.path) {
             let info = try url.resourceValues(forKeys: [.isRegularFileKey])
             guard info.isRegularFile == true else { throw NetworkError("Choose a regular CSV file.") }
             _ = try files.replaceItemAt(url, withItemAt: temp)
         } else {
             try files.moveItem(at: temp, to: url)
+        }
+    }
+
+    private static func write(_ traces: [ResultTrace], to url: URL) throws {
+        guard !traces.isEmpty else { throw NetworkError("Run the comparison before exporting.") }
+        try write(to: url, header: "run,parameter_value,source,signal,unit,time_s,value") { append in
+            for trace in traces {
+                try trace.curve.validate()
+                let prefix = [field(trace.run), trace.setting.map { String($0) } ?? "", field(trace.source),
+                              field(trace.signal), field(trace.unit)].joined(separator: ",") + ","
+                for (time, value) in zip(trace.curve.time, trace.curve.value) {
+                    try append("\(prefix)\(time),\(value)\n")
+                }
+            }
+        }
+    }
+
+    static func exportComparisons(_ comparisons: [StudyComparison], to url: URL) throws {
+        guard !comparisons.isEmpty else { throw NetworkError("Run the study and add a measurement or reference trace.") }
+        let header = "run,parameter_value,signal,unit,comparison,source_name,sampling,trace_reading,logger_reading,logger_time_s,time_s,prediction,comparison_value,prediction_minus_comparison,lower_frame,upper_frame"
+        try write(to: url, header: header) { append in
+            for comparison in comparisons {
+                let prefix = [field(comparison.designName), String(comparison.setting), field(comparison.signal.id),
+                              field(comparison.signal.unit), field(comparison.source.rawValue),
+                              field(comparison.sourceName), field(comparison.policy.rawValue)].joined(separator: ",") + ","
+                _ = try comparison.prediction.aligned(to: comparison.other, using: comparison.policy) { sample in
+                    let loggerReading = comparison.loggerOffset.map { String($0 + sample.observationIndex + 1) } ?? ""
+                    let loggerTime = comparison.loggerOrigin.map { String($0 + sample.time) } ?? ""
+                    let row = [String(sample.observationIndex + 1), loggerReading, loggerTime, String(sample.time), String(sample.prediction),
+                               String(sample.observation), String(sample.error), String(sample.lowerFrame),
+                               String(sample.upperFrame)].joined(separator: ",")
+                    try append(prefix + row + "\n")
+                }
+            }
         }
     }
 

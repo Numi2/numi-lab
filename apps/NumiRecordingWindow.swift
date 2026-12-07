@@ -204,7 +204,9 @@ struct RecordingSheet: View {
     }.padding(20).frame(minWidth: 650, idealWidth: 730, minHeight: 400, idealHeight: 540)
   }
 }
-private struct InspectPeakButton: NSViewRepresentable {
+struct InspectPeakButton: NSViewRepresentable {
+  var identifier = "recording.inspectPeak"
+  var explanation = "Show the joint and active contact at the largest error (⇧⌘E)"
   let title: String
   let action: () -> Void
   final class Coordinator: NSObject {
@@ -217,14 +219,16 @@ private struct InspectPeakButton: NSViewRepresentable {
     let button = NSButton(
       title: title, target: context.coordinator, action: #selector(Coordinator.inspect))
     button.bezelStyle = .rounded
-    button.identifier = .init("recording.inspectPeak")
-    button.setAccessibilityIdentifier("recording.inspectPeak")
+    button.identifier = .init(identifier)
+    button.setAccessibilityIdentifier(identifier)
     button.keyEquivalent = "e"
     button.keyEquivalentModifierMask = [.command, .shift]
-    button.toolTip = "Show the joint and active contact at the largest error (⇧⌘E)"
+    button.toolTip = explanation
     return button
   }
   func updateNSView(_ button: NSButton, context: Context) {
+    button.isEnabled = context.environment.isEnabled
+    button.toolTip = explanation
     context.coordinator.action = action
     button.title = title
   }

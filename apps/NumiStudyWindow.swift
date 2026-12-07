@@ -32,6 +32,7 @@ private final class StudySession: ObservableObject {
     var setupDraft:DesignStudy?
     @Published var setup = false
     @Published var inspector = false
+    @Published var comparing = false
     @Published var busy = false
     @Published var message = ""
     @Published var dirty = false
@@ -183,7 +184,9 @@ private struct StudyWorkbench: View {
                 Spacer()
                 Button("Configure…") { Task { await session.openSetup() } }
                 Button("Inspect run…") { session.inspector=true }.disabled(s.runs.isEmpty)
-                Menu("Add baseline data") {
+                Menu("Compare traces") {
+                    Button("Inspect errors…") { session.comparing = true }.disabled(s.runs.isEmpty)
+                    Divider()
                     Button("Measured CSV…") { session.measure() }
                     Button("Reference CSV…") { session.measure(reference:true) }
                 }
@@ -271,10 +274,10 @@ private struct StudyWorkbench: View {
                         Text("\(second.count) later readings · single-node RMS \(number(first.rms)) °C · two-node RMS \(number(second.rms)) °C · two-node max \(number(second.maximum)) °C")
                     }.font(.callout).textSelection(.enabled)
                 }
-                if let reference = s.externalReference, let run = s.runs.first, let diff = try? run.curve.difference(from: reference) {
+                if let reference = s.externalReference, let run = s.runs.first, let diff = try? run.curve.aligned(to: reference, using:s.samplingPolicy(for: s.primarySignalID), visit:{ _ in }) {
                     Text("\(s.referenceName ?? "Imported reference") · \(diff.count) reference samples · RMS \(number(diff.rms)) \(s.unit) · max \(number(diff.maximum)) \(s.unit)")
                 }
-                if let measured = s.measurement, let run = s.runs.first, let diff = try? run.curve.difference(from: measured) {
+                if let measured = s.measurement, let run = s.runs.first, let diff = try? run.curve.aligned(to: measured, using:s.samplingPolicy(for: s.primarySignalID), visit:{ _ in }) {
                     Text("\(s.measurementName ?? "Measured baseline") · \(diff.count) overlapping samples · RMS \(number(diff.rms)) \(s.unit) · max \(number(diff.maximum)) \(s.unit)")
                 }
             } else {
@@ -286,6 +289,7 @@ private struct StudyWorkbench: View {
         }.padding(18).frame(minWidth: 800,minHeight: 510).disabled(session.busy)
         .sheet(isPresented:$session.setup) { ExperimentSetupView(session.setupDraft ?? s) { session.configure($0) } }
         .sheet(isPresented:$session.inspector) { StudyRunInspector(study:s) }
+        .sheet(isPresented:$session.comparing) { StudyErrorView(comparisons: s.comparisons()) }
     }
     private func delta(_ coarse: StudyCurve, _ other: StudyCurve?) -> String {
         guard let other, let d = try? other.difference(from: coarse) else { return "Unavailable" }
@@ -342,6 +346,37 @@ final class NumiStudyWindow: NSObject, NSWindowDelegate {
                     sheetsVisible = sheetsVisible && window.attachedSheet==nil
                 }
                 if sheetsVisible { FileHandle.standardError.write(Data("Experiment setup and synchronized signal inspector displayed and dismissed\n".utf8)) }
+            }
+            if let comparison = session.study.comparisons().first {
+                session.comparing = true
+                var button: NSButton?
+                for _ in 0..<60 {
+                    var views = [window.attachedSheet?.contentView].compactMap { $0 }
+                    while let node = views.popLast() {
+                        if node.identifier?.rawValue == "study.worstError" { button = node as? NSButton; break }
+                        views.append(contentsOf: node.subviews)
+                    }
+                    if button != nil { break }
+                    try? await Task.sleep(for: .milliseconds(80))
+                }
+                if let button, let detail = try? comparison.detail(), let sheet = window.attachedSheet {
+                    let couldJump = button.isEnabled
+                    if couldJump { button.performClick(nil) }
+                    for _ in 0..<30 where button.isEnabled { try? await Task.sleep(for:.milliseconds(40)) }
+                    sheetsVisible = sheetsVisible && sheet.isVisible && !button.isEnabled && (couldJump || detail.worst == 0)
+                    if session.study.thermalFit != nil, let path = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_STUDY_IMAGE"],
+                       let view = sheet.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                        view.layoutSubtreeIfNeeded(); view.cacheDisplay(in: view.bounds, to: bitmap)
+                        try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path),options:.atomic)
+                    }
+                    if sheetsVisible {
+                        let t = detail.rows[detail.worst].time
+                        FileHandle.standardError.write(Data("Inspected \(comparison.source.rawValue) at \(t) s in the comparison sheet.\n".utf8))
+                    }
+                } else { sheetsVisible = false }
+                session.comparing = false
+                for _ in 0..<50 where window.attachedSheet != nil { try? await Task.sleep(for:.milliseconds(80)) }
+                sheetsVisible = sheetsVisible && window.attachedSheet == nil
             }
             let passed = sheetsVisible && visible && session.study.runs.count == session.study.settings.count && session.message.hasPrefix("Reproduced all")
             session.dirty = false
