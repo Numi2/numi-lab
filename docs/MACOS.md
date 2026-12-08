@@ -5,6 +5,8 @@ ZIP and open **Numi Lab.app**. The app starts a PX4 X500 flight demo
 with the bundled native engine, Metal shaders, and scene assets. The
 preparation indicator stays visible while Metal initializes.
 
+[Verified Mac progress through build 82](MAC_PROGRESS_2026-12-08.md) covers the Panda fold, measured engineering workflows, release timing and open hardware comparisons.
+
 | Control | Action |
 | --- | --- |
 | Pause / Resume or Space | Hold the current frame and pause physics, or continue the run. |

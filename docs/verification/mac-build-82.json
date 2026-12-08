@@ -1,0 +1,138 @@
+{
+  "product": "Numi Lab for Mac",
+  "version": "0.5.7",
+  "build": 82,
+  "source": "19abe1a78c3f550c3da3349baa42601a6052827d",
+  "buildHost": "Apple M4 Pro",
+  "validationHost": "Apple M6",
+  "hostedChecks": "https://github.com/Numi2/numi-lab/actions/runs/47956075720",
+  "signing": "Developer ID, Apple notarized and stapled, Gatekeeper accepted on both Macs",
+  "idleFirstRecordedControl": {
+    "30": {
+      "summary": {
+        "launches": 8,
+        "under20": 8,
+        "medianMs": 16.9622,
+        "maxMs": 19.1638,
+        "medianStartupThroughFirstMs": 56.40335
+      },
+      "firstControlMs": [
+        17.1194,
+        19.1638,
+        15.1862,
+        18.3536,
+        17.8152,
+        16.805,
+        14.1964,
+        14.2762
+      ]
+    },
+    "60": {
+      "summary": {
+        "launches": 8,
+        "under20": 8,
+        "medianMs": 16.11125,
+        "maxMs": 18.4528,
+        "medianStartupThroughFirstMs": 55.975300000000004
+      },
+      "firstControlMs": [
+        15.3351,
+        16.1543,
+        16.0682,
+        18.2184,
+        15.2043,
+        17.7236,
+        18.4528,
+        14.9826
+      ]
+    }
+  },
+  "replay": {
+    "frames": 1401,
+    "substeps": 1400,
+    "recordingSHA256": "7f181d4f263a0a5e40f69b4983500d1b8c1a8289a4e9c3b511ab32a2ef99f9f7",
+    "byteIdenticalInBothDirections": true
+  },
+  "reportScoring": {
+    "M4": {
+      "pairs": 8,
+      "medianSeconds": {
+        "81": 0.7564219999999997,
+        "82": 0.5656486665000002
+      },
+      "medianPairedPercentReduction": 25.401016747486704,
+      "reportSHA256": "3942c09dab9e919e82bb09e8195638af50c7e4ca5a5d7ae2b1dea985faaa0355"
+    },
+    "M6": {
+      "pairs": 8,
+      "medianSeconds": {
+        "81": 0.6693287085000001,
+        "82": 0.501060437
+      },
+      "medianPairedPercentReduction": 25.418159418006404,
+      "reportSHA256": "3942c09dab9e919e82bb09e8195638af50c7e4ca5a5d7ae2b1dea985faaa0355"
+    }
+  },
+  "fullRawComparisonM6": {
+    "input": "three generated 80,000-sample acquisitions and 12 mounted calibration checks, raw trial entry through final report",
+    "medianPairedPercentFaster": 2.601868941567714,
+    "mediansSeconds": {
+      "81": 7.668570291499998,
+      "82": 7.481081437499998
+    },
+    "pairedSeconds": [
+      {
+        "81": 7.819138333,
+        "82": 7.452659625000001
+      },
+      {
+        "81": 7.6764910409999985,
+        "82": 7.591469291999999
+      },
+      {
+        "81": 7.664747207999998,
+        "82": 7.518944167000001
+      },
+      {
+        "81": 7.672393374999999,
+        "82": 7.419090625000003
+      },
+      {
+        "81": 7.5360165829999985,
+        "82": 7.5095032499999945
+      },
+      {
+        "81": 7.608571957999999,
+        "82": 7.345525332999998
+      }
+    ],
+    "reportSHA256": "e2a110f2349899ee5d62df6c405e184093b943ba37933f1ec7dd199a17fa8fe1"
+  },
+  "irregularIntegration": {
+    "components": 8400,
+    "maximumAbsoluteErrorN": 2.3925306180672123e-14,
+    "source": "analytic generated force"
+  },
+  "portablePractice": {
+    "trialKind": "synthetic_fixture",
+    "reference": "7f181d4f263a0a5e40f69b4983500d1b8c1a8289a4e9c3b511ab32a2ef99f9f7",
+    "mountedChallenges": 12,
+    "rawRows": {
+      "baseline": 80000,
+      "blank": 80000,
+      "loaded": 80000
+    },
+    "durationS": 7,
+    "comparison": "a1eb2fa5fae30863b095d62909d96fe54cd6b988c19a4c7cb2afbe83b7043a03",
+    "benchSource": "generated",
+    "timingPassed": true,
+    "combinedPassed": false
+  },
+  "sha256": {
+    "Numi-Lab-0.5.7-82-macOS-arm64.zip": "10786e2ea196c281fcb4bc25f33e1a5934ee227f6223980dda443771334c06b6",
+    "Panda timing practice.zip": "983af77c0ce123c6598d14df5b1f483b7802cd867545a18044a9988b94605598",
+    "Original fold measurement kit.zip": "6fb373d353136212815776ecd5cb16ae72c2f04127f969f489ba9b5f15731256",
+    "Stock hand measurement kit.zip": "497ff69dddc0a883b52c437f6fcd0cac5169c8a040eb5f6baf209aa1157ad3bf"
+  },
+  "physicalTowelForces": "Same-fold physical recordings of both fingertip forces remain outstanding."
+}
