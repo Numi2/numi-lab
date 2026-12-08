@@ -138,6 +138,38 @@ struct TowelTrialMetrics: Decodable {
     let impulse_vector_error_Ns: Double
     var values: [Double] { [max_pad_position_error_m,force_vector_rms_error_N,peak_magnitude_error_N,impulse_vector_error_Ns] }
 }
+struct TowelBenchTiming: Decodable {
+    struct Pair: Decodable {
+        let pulse: Int
+        let edge: String
+        let maxAbsSkewUs: Double
+    }
+    static let pairs = ["trigger_V to left_V", "trigger_V to right_V", "left_V to right_V"]
+    let inputSHA256, source: String
+    let pulseCount: Int
+    let budgetUs, largestSampleGapUs: Double
+    let withinBudget: Bool
+    let comparisons: [String: Pair]
+
+    var worstSeparation: Double { comparisons.values.map(\.maxAbsSkewUs).max() ?? 0 }
+    var valid: Bool {
+        ["generated", "measured"].contains(source) && inputSHA256.utf8.count == 64 && inputSHA256.allSatisfy(\.isHexDigit) &&
+        Set(comparisons.keys) == Set(Self.pairs) && pulseCount > 0 &&
+        budgetUs.isFinite && budgetUs > 0 && largestSampleGapUs.isFinite && largestSampleGapUs > 0 &&
+        comparisons.values.allSatisfy { $0.pulse >= 1 && $0.pulse <= pulseCount &&
+            ["rising", "falling"].contains($0.edge) && $0.maxAbsSkewUs.isFinite && $0.maxAbsSkewUs >= 0 } &&
+        withinBudget == (max(worstSeparation, largestSampleGapUs) <= budgetUs)
+    }
+    var summary: String {
+        String(format: "%@ bench timing %@ %.4g µs budget", source == "generated" ? "Generated" : "Measured",
+               withinBudget ? "within" : "outside", budgetUs)
+    }
+    var detail: String {
+        String(format: "Worst edge separation %.4g µs · largest sample gap %.4g µs · %d pulses",
+               worstSeparation, largestSampleGapUs, pulseCount)
+    }
+}
+
 private struct TrialTraceFile: Decodable {
     struct Jaw: Decodable {
         let pad_positions_m: [[Double]]
@@ -145,6 +177,7 @@ private struct TrialTraceFile: Decodable {
     }
     let format: String, reference_sha256: String, trial_id: String, trial_kind: String
     let traces: [String: Jaw]
+    let timing_check: TowelBenchTiming?
     struct SamplePeak: Decodable {
         let time_s: Double, vector_N: [Double], magnitude_N: Double
     }
@@ -178,6 +211,8 @@ struct TowelTrialComparison {
     let name: String, source: String
     let limits: TowelTrialMetrics
     let fingers: [Finger]
+    let timing: TowelBenchTiming?
+    var timingStatus: String { timing?.summary ?? "Bench timing unmeasured" }
 
     var bilateralStatus: String {
         let outside = TowelFinger.allCases.filter { finger in
@@ -211,6 +246,9 @@ struct TowelTrialComparison {
             return SIMD3(values[0], values[1], values[2])
         }
         guard file.limits.values.allSatisfy({ $0.isFinite && $0>0 }) else { throw reportError("Invalid trial limits.") }
+        guard file.timing_check?.valid != false,
+              file.trial_kind != "hardware" || file.timing_check?.source != "generated" else { throw reportError("The bench timing result is inconsistent.") }
+        timing = file.timing_check
         self.limits = file.limits
         self.name = file.trial_id
         self.source = file.trial_kind == "hardware" ? "Reported hardware trial" :
@@ -333,6 +371,12 @@ struct TowelFingerInspector: View {
                         session.inspectFinger(at:trial.worstPositionFrame)
                     }
                 }.font(.caption)
+                HStack {
+                    Text(report.timingStatus).fontWeight(.medium)
+                    if let timing = report.timing {
+                        Text(timing.detail)
+                    }
+                }.font(.caption).textSelection(.enabled)
             }
             if let event = trial?.samplePeak, let trial {
                 HStack(spacing: 10) {
@@ -582,7 +626,7 @@ enum PandaMeasurementKit {
     try csv.write(to:image.deletingPathExtension().appendingPathExtension("csv"), atomically:true, encoding:.utf8)
     session.install(loaded)
     guard session.comparison == nil && !session.focusFinger && session.frame==0 else { throw CocoaError(.fileReadCorruptFile) }
-    let output:[String:Any]=["trial":report.name,"source":report.source,"bilateralStatus":report.bilateralStatus,"frames":loaded.recording.frames.count,
+    let output:[String:Any]=["trial":report.name,"source":report.source,"bilateralStatus":report.bilateralStatus,"benchTiming":report.timingStatus,"frames":loaded.recording.frames.count,
                               "fingers":rows,"clearedOnNewRecording":true]
     print(String(decoding:try JSONSerialization.data(withJSONObject:output),as:UTF8.self))
 }

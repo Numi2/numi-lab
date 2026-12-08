@@ -215,7 +215,9 @@ final class ClothSession: ObservableObject {
                 guard operation == token else { return }
                 try importComparison(bytes)
                 rawTrialFolder = folder
-                message = "Saved " + folder.lastPathComponent + " · " + (comparison?.bilateralStatus ?? "")
+                if let comparison {
+                    message = "Saved " + folder.lastPathComponent + " · " + comparison.bilateralStatus + " · " + comparison.timingStatus
+                }
             } catch { if operation == token { message = error.localizedDescription } }
         }
     }

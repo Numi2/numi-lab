@@ -40,7 +40,8 @@ if(NUMI_MAC_EXPERIMENTAL_CLOTH)
     set(trial_tools "${CMAKE_CURRENT_SOURCE_DIR}/examples/panda_tabletop")
     foreach(file IN ITEMS capture_towel_daq.py align_towel_daq.py check_towel_mount.py towel_force_trial.py
             towel_daq.template.json towel_mount.template.json towel_force_trial.md
-            finish_daq_fold.py fold-trial.template.json towel_marker_survey.template.json)
+            finish_daq_fold.py fold-trial.template.json towel_marker_survey.template.json
+            check_clock_alignment.py example-generated-scope.csv)
         install(FILES "${trial_tools}/${file}" DESTINATION "${cloth_resources}/Measurement"
             COMPONENT NumiLabMac EXCLUDE_FROM_ALL)
     endforeach()

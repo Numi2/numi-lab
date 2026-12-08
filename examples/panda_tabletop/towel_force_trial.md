@@ -57,6 +57,30 @@ Each finger’s JSON result includes the largest measured force magnitude in the
 
 In the Mac fingertip inspector, select **Sample peak** to see the frame containing the highest individual sample, or **Interval peak** to see the largest interval average. An upward purple marker places an off-scale sample at its acquisition time. Select **Include sample peak in scale** to see its height. **Export CSV** preserves the sample’s time and signed vector once, on the row for its frame.
 
+## Check the timing of both force channels
+
+The exported rig template samples both fingertips and the controller acknowledgement together at 10 kHz. Before the loaded fold, apply a common timing stimulus through the two conditioning chains and the controller witness. On one independent clock, record CSV columns `t_s,trigger_V,left_V,right_V`. Include the whole pulse train, starting and ending with all three channels low. Use a capture rate fine enough to resolve your declared budget. Save the rig identity, filter settings and where the witness was injected with the setup record. Account separately for mechanical sensor response and the mapping to the pose logger.
+
+To include the electrical check, replace `"timing_check": null` in the exported fold trial plan with your measured capture and declared limits. This example uses 350 pulses, three 1.65 V crossing thresholds ordered trigger, left, right, and a 160 µs budget. Set all of these for your own equipment.
+
+```json
+"timing_check": {
+  "capture": "bench/scope.csv",
+  "source": "measured",
+  "pulses": 350,
+  "thresholds_V": [1.65, 1.65, 1.65],
+  "budget_us": 160
+}
+```
+
+Use **Measurement → Compare raw trial**. The inspector reports the largest possible edge separation across all three pairs and the largest sampling gap. A declared timing failure makes the combined result fall outside limits, and the individual force scores remain available. Opening a report without this capture shows **Bench timing unmeasured**. The result folder preserves the analyzed CSV and its checksum.
+
+For practice, the included `example-generated-scope.csv` contains three generated pulses. Run the command below in the measurement folder. For a generated trial plan set the timing source to `generated`. Use an independently captured waveform for a physical trial.
+
+```sh
+python3 check_clock_alignment.py example-generated-scope.csv --pulses 3 --thresholds-v 1.65 1.65 1.65 --budget-us 160
+```
+
 ## Comparing a raw trial in Numi Lab
 
 Choose **Measurement → Prepare measurement folder…** from the complete fold. The exported `fold-trial.template.json` identifies that exact recording. Copy the template into your acquisition folder, fill in the rig and specimen identifiers, measured poses, mounted checks, setup record and executed controls. Declare the accuracy limits before the loaded trial. Paths are relative to the plan file. Keep the three independent raw captures together with the acquisition records.

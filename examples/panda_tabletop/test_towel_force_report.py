@@ -90,6 +90,59 @@ class TowelReportTest(unittest.TestCase):
                 self.assertEqual(len(report["traces"][side]["pad_positions_m"]),1401)
             self.assertAlmostEqual(report["traces"]["left"]["interval_forces_N"][1][0],1)
             self.assertAlmostEqual(report["traces"]["right"]["interval_forces_N"][4][1],-3)
+            self.assertNotIn("timing_check", report)
+            capture = root / "scope.csv"
+            capture.write_bytes(Path(__file__).with_name("example-generated-scope.csv").read_bytes())
+            timing = dict(**artifact("scope.csv"), pulses=3, thresholds_V=[1.65]*3,
+                          budget_us=160, source="generated")
+            manifest.update(timing_check=timing, trial_kind="synthetic_fixture",
+                            limits=dict.fromkeys(limits, 100))
+            path.write_text(json.dumps(manifest))
+            accepted = score(reference, path)
+            self.assertTrue(accepted["within_limits"])
+            self.assertEqual(len(accepted["timing_check"]["comparisons"]), 3)
+            self.assertAlmostEqual(accepted["timing_check"]["comparisons"]["trigger_V to right_V"]["maxAbsSkewUs"], 60)
+            timing["budget_us"] = 60
+            path.write_text(json.dumps(manifest))
+            self.assertTrue(score(reference, path)["within_limits"])
+            timing["budget_us"] = 40
+            path.write_text(json.dumps(manifest))
+            late = score(reference, path)
+            self.assertFalse(late["within_limits"])
+            self.assertTrue(all(jaw["within_limits"] for jaw in late["fingers"].values()))
+            self.assertEqual(late["fingers"], accepted["fingers"])
+            manifest["trial_kind"] = "hardware"
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "measured bench capture"):
+                score(reference, path)
+            manifest["trial_kind"] = "synthetic_fixture"
+            timing["sha256"] = "0"*64
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "capture checksum"):
+                score(reference, path)
+            timing["pulses"] = 4
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "pulse"):
+                score(reference, path)
+
+
+    def test_timing_requires_complete_and_sufficiently_sampled_witness(self):
+        from check_clock_alignment import check
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scope.csv"
+            header = "t_s,trigger_V,left_V,right_V\n"
+            rows = "0,0,0,0\n0.00001,3,3,3\n0.00002,0,0,0\n0.001,0,0,0\n"
+            path.write_text(header + rows)
+            result = check(path, [1.65]*3, 1, 160)
+            self.assertFalse(result["withinBudget"])
+            self.assertEqual(result["largestSampleGapUs"], 980)
+            self.assertEqual(result["comparisons"]["left_V to right_V"]["maxAbsSkewUs"], 10)
+            path.write_text(header + rows.replace("0.00002,0,0,0","0.00002,0,0,3").replace("0.001,0,0,0","0.001,0,0,3"))
+            with self.assertRaisesRegex(ValueError, "ending low"):
+                check(path, [1.65]*3, 1, 160)
+            path.write_text(header.replace("left_V", "left_V,left_V") + rows)
+            with self.assertRaisesRegex(ValueError, "Expected t_s"):
+                check(path, [1.65]*3, 1, 160)
 
 
 if __name__ == "__main__":

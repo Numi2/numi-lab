@@ -107,6 +107,12 @@ def finish(fold, plan_path, destination, synthetic=None):
                         samples=artifact(result/"aligned/bilateral.csv"), control_events=artifact(result/"aligned/control-events.csv"),
                         applied_controls=artifact(controls), limits=plan["limits"],
                         sensors={s:{k:rig[s][k] for k in ("serial","calibration_id")} for s in SIDES})
+        if plan.get("timing_check") is not None:
+            timing = plan["timing_check"]
+            raw_timing = result / "bench-timing.csv"
+            shutil.copyfile(base / timing["capture"], raw_timing)
+            manifest["timing_check"] = {**artifact(raw_timing), "source": timing["source"], "budget_us": timing["budget_us"],
+                                        "thresholds_V": timing["thresholds_V"], "pulses": timing["pulses"]}
         write(result / "trial.json", manifest)
         report = score(fold, result / "trial.json", include_trace=True)
         write(result / "Fingertip comparison.json", report)

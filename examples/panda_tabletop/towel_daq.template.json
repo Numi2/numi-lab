@@ -1,6 +1,6 @@
 {
   "device": "PXI1Slot2",
-  "rate_Hz": 2000,
+  "rate_Hz": 10000,
   "start_trigger": "/PXI1Slot2/PFI0",
   "ack_channel": "PXI1Slot2/ai12",
   "left": {

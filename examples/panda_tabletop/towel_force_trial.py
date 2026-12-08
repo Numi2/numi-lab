@@ -9,6 +9,8 @@ import math
 import struct
 from pathlib import Path
 
+from check_clock_alignment import check as check_timing
+
 SIDES = ("left", "right")
 AXES = "xyz"
 
@@ -139,6 +141,15 @@ def score(recording, manifest_path, *, include_trace=False):
             "Missing samples in the fold or sample rate below the simulation rate")
     result = {"trial_id": manifest["trial_id"], "reference_sha256": source,
               "samples_sha256": manifest["samples"]["sha256"], "fingers": {}}
+    if manifest.get("timing_check") is not None:
+        timing = manifest["timing_check"]
+        require(timing["source"] in ("measured", "generated") and
+                (manifest.get("trial_kind") != "hardware" or timing["source"] == "measured"),
+                "Identify a measured bench capture for a hardware trial")
+        check = check_timing(manifest_path.parent / timing["path"], timing["thresholds_V"],
+                             timing["pulses"], timing["budget_us"])
+        require(check["inputSHA256"] == timing["sha256"], "Bench timing capture checksum differs")
+        result["timing_check"] = dict(check, source=timing["source"])
     limits = manifest["limits"]
     metrics = ("max_pad_position_error_m", "force_vector_rms_error_N", "peak_magnitude_error_N",
                "impulse_vector_error_Ns")
@@ -170,11 +181,15 @@ def score(recording, manifest_path, *, include_trace=False):
                 continue
             # Integrate measured signed force over each accepted solver interval.
             last = (i-1)*dt
-            knots = [last, *times[bisect.bisect_right(times,last):bisect.bisect_left(times,t)], t]
+            begin, end = bisect.bisect_right(times, last), bisect.bisect_left(times, t)
+            interior = rows[begin:end]
+            knots = [last, *times[begin:end], t]
             mean = []
             for a in AXES:
                 column = f"{side}_{a}_N"
-                f = [linear(times, rows, u, column) for u in knots]
+                # Interior knots are the original ADC readings. Only interpolate the two solver boundaries.
+                f = [linear(times, rows, last, column), *(row[column] for row in interior),
+                     linear(times, rows, t, column)]
                 mean.append(sum((b-a)*(x+y)*0.5 for a,b,x,y in zip(knots,knots[1:],f,f[1:]))/dt)
             if include_trace:
                 trace["interval_forces_N"].append(mean)
@@ -190,6 +205,8 @@ def score(recording, manifest_path, *, include_trace=False):
                                        simulated_peak_N=sim_peak, signed_impulse_error_Ns=impulse,
                                        within_limits=all(values[k] <= limits[k] for k in metrics))
     result["within_limits"] = all(v["within_limits"] for v in result["fingers"].values())
+    if "timing_check" in result:
+        result["within_limits"] = result["within_limits"] and result["timing_check"]["withinBudget"]
     return result
 
 

@@ -5,6 +5,7 @@
   "robot_serial": null,
   "specimen_id": null,
   "sync_trigger_id": null,
+  "timing_check": null,
   "mount_plan": "mount-plan.json",
   "setup_record": "setup.pdf",
   "executed_controls": "controller/executed.f32",

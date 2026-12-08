@@ -3,6 +3,7 @@ import argparse
 import csv
 import json
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -27,6 +28,14 @@ def verify(app, recording, work):
     survey = json.loads((native / "towel_marker_survey.template.json").read_bytes())
     if survey["format"] != "numi.marker-survey.v1":
         raise ValueError("The marker survey template is missing")
+    config = json.loads((native / "towel_daq.template.json").read_bytes())
+    if config["rate_Hz"] != 10000 or plan.get("timing_check") is not None:
+        raise ValueError("Expected a 10 kHz rig and an optional bench check")
+    check = subprocess.run([sys.executable, native / "check_clock_alignment.py", native / "example-generated-scope.csv",
+                            "--pulses", "3", "--thresholds-v", "1.65", "1.65", "1.65", "--budget-us", "60"],
+                           capture_output=True, text=True, check=True)
+    if not json.loads(check.stdout)["withinBudget"]:
+        raise ValueError("The supplied timing example failed its expected 60 µs bound")
     independent = work / "Independent reference"
     export(recording, independent)
     ref = native / "reference"
