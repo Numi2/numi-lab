@@ -10,6 +10,7 @@ struct StudyErrorView: View {
     @State private var run: Int
     @State private var choice: String
     @State private var cursor = 0
+    @State private var includeLimit = false
     @State private var detail: StudyComparison.Detail?
     @State private var chartPoints: [Int] = []
     @State private var loadedID: String?
@@ -60,9 +61,21 @@ struct StudyErrorView: View {
                 if let detail, loadedID == selected.id {
                     let index = min(cursor, detail.rows.count - 1)
                     let reading = detail.rows[index]
+                    let peak = detail.summary.maximum
+                    let limit = errorLimits[selected.signal.id]?.maximum ?? 0
+                    let showLimit = limit > 0 && (includeLimit || limit <= peak || peak == 0)
+                    let scale = max(peak, showLimit ? limit : 0)
+                    let extent = scale > 0 ? min(scale * 1.08, Double.greatestFiniteMagnitude) : 1
                     HStack {
                         Text("RMS \(format(detail.summary.rms)) \(selected.signal.unit)")
                         Spacer()
+                        if limit > peak, peak > 0 {
+                            InspectPeakButton(identifier: "study.errorScale", usePeakShortcut: false,
+                                              explanation: "Change the vertical scale without changing the saved limit.",
+                                              title: includeLimit ? "Fit errors" : "Show ±\(format(limit)) \(selected.signal.unit)") {
+                                includeLimit.toggle()
+                            }.fixedSize()
+                        }
                         InspectPeakButton(identifier: "study.worstError",
                                           explanation: "Show the largest absolute error (⇧⌘E) · " + selected.designName + " · " + selected.signal.label,
                                           title: "Largest error · \(format(detail.summary.maximum)) \(selected.signal.unit)") {
@@ -72,11 +85,11 @@ struct StudyErrorView: View {
                     StudyToleranceControls(comparison: selected, detail: detail, limits: $errorLimits, cursor: $cursor)
                         .id(selected.id)
                     Chart {
-                        if let limit = errorLimits[selected.signal.id]?.maximum, limit > 0, limit <= detail.summary.maximum {
+                        if showLimit {
                             RuleMark(y: .value("Upper error limit", limit)).foregroundStyle(.red).lineStyle(.init(dash:[4, 4]))
                             RuleMark(y: .value("Lower error limit", -limit)).foregroundStyle(.red).lineStyle(.init(dash:[4, 4]))
                         }
-                        RuleMark(y: .value("Zero error", 0)).foregroundStyle(.secondary)
+                        RuleMark(y: .value("Zero error", 0.0)).foregroundStyle(.secondary)
                         ForEach(chartPoints, id: \.self) { i in
                             let p = detail.rows[i]
                             PointMark(x: .value("Time", p.time), y: .value("Signed error", p.error))
@@ -87,6 +100,16 @@ struct StudyErrorView: View {
                             .foregroundStyle(.orange).symbolSize(56)
                     }
                     .chartXScale(domain: detail.rows[0].time...detail.rows[detail.rows.count-1].time)
+                    .chartYScale(domain: -extent...extent)
+                    .chartYAxis {
+                        AxisMarks(position: .trailing, values: .automatic(desiredCount: 5)) { tick in
+                            AxisGridLine()
+                            AxisTick()
+                            AxisValueLabel {
+                                if let value = tick.as(Double.self) { Text(String(format: "%.3g", value)) }
+                            }
+                        }
+                    }
                     .chartXAxisLabel("Time (s)").chartYAxisLabel("Error (\(selected.signal.unit))")
                     .chartXSelection(value: Binding<Double?>(get: { reading.time }, set: {
                         if let t = $0 { cursor = detail.nearest(t) }
@@ -115,6 +138,7 @@ struct StudyErrorView: View {
         .padding(20).frame(minWidth: 620, idealWidth: 700, minHeight: 475)
         .background(Color(nsColor: .windowBackgroundColor))
         .task(id: current?.id) {
+            includeLimit = false
             guard let selected = current else { return }
             message = ""; detail = nil; loadedID = nil
             do {

@@ -454,6 +454,36 @@ final class NumiStudyWindow: NSObject, NSWindowDelegate {
         guard try DesignStudy.read(output).errorTolerances?[signal.id] == rule else { throw NetworkError("The saved limit changed.") }
         FileHandle.standardError.write(Data("Edited, inspected, undid, redid and reopened the limit at \(detail.rows[first].time) s.\n".utf8))
     }
+    private func captureStudySheet(_ sheet: NSWindow, to path: String) throws {
+        guard let view = sheet.contentView else { throw NetworkError("Missing comparison sheet.") }
+        view.layoutSubtreeIfNeeded()
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw NetworkError("Cannot capture the comparison sheet.") }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { throw NetworkError("Cannot encode the comparison sheet.") }
+        try png.write(to: URL(fileURLWithPath: path), options: .atomic)
+    }
+
+    private func checkErrorScale(in sheet: NSWindow, image: String) async throws {
+        var views = [sheet.contentView].compactMap { $0 }
+        while let node = views.popLast() {
+            guard node.identifier?.rawValue == "study.errorScale", let button = node as? NSButton else {
+                views.append(contentsOf: node.subviews)
+                continue
+            }
+            let initial = button.title
+            guard initial.hasPrefix("Show ±") else { throw NetworkError("Expected a limit outside the error range.") }
+            button.performClick(nil)
+            for _ in 0..<50 where button.title != "Fit errors" { try await Task.sleep(for: .milliseconds(50)) }
+            guard button.title == "Fit errors" else { throw NetworkError("The chart did not include the limit.") }
+            try captureStudySheet(sheet, to: image)
+            button.performClick(nil)
+            for _ in 0..<50 where button.title != initial { try await Task.sleep(for: .milliseconds(50)) }
+            guard button.title == initial else { throw NetworkError("The chart did not return to the measured error range.") }
+            return
+        }
+        throw NetworkError("Missing chart scale button.")
+    }
+
     func check(_ completion: @escaping (Bool) -> Void) {
         Task { @MainActor in
             window.displayIfNeeded()
@@ -490,18 +520,22 @@ final class NumiStudyWindow: NSObject, NSWindowDelegate {
                     if couldJump { button.performClick(nil) }
                     for _ in 0..<30 where button.isEnabled { try? await Task.sleep(for:.milliseconds(40)) }
                     sheetsVisible = sheetsVisible && sheet.isVisible && !button.isEnabled && (couldJump || detail.worst == 0)
-                    if let expected = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_PROJECT"],
-                       documentURL?.standardizedFileURL == URL(fileURLWithPath: expected).standardizedFileURL,
-                       let output = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_TOLERANCE_OUTPUT"] {
-                        do { try await checkTolerance(in: sheet, comparison: comparison, detail: detail, output: URL(fileURLWithPath: output)) }
-                        catch { sheetsVisible = false; FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)) }
-                    }
-                    if let expected = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_PROJECT"],
-                       documentURL?.standardizedFileURL == URL(fileURLWithPath:expected).standardizedFileURL,
-                       let path = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_STUDY_IMAGE"],
-                       let view = sheet.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
-                        view.layoutSubtreeIfNeeded(); view.cacheDisplay(in: view.bounds, to: bitmap)
-                        try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path),options:.atomic)
+                    let expected = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_PROJECT"].map { URL(fileURLWithPath:$0).standardizedFileURL }
+                    if let expected, documentURL?.standardizedFileURL == expected {
+                        do {
+                            if let output = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_TOLERANCE_OUTPUT"] {
+                                try await checkTolerance(in: sheet, comparison: comparison, detail: detail, output: URL(fileURLWithPath: output))
+                            }
+                            if let path = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_STUDY_IMAGE"] {
+                                try captureStudySheet(sheet, to: path)
+                            }
+                            if let path = ProcessInfo.processInfo.environment["NUMI_WINDOW_CHECK_LIMIT_IMAGE"] {
+                                try await checkErrorScale(in: sheet, image: path)
+                            }
+                        } catch {
+                            sheetsVisible = false
+                            FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                        }
                     }
                     if sheetsVisible {
                         let t = detail.rows[detail.worst].time
