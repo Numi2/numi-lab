@@ -348,33 +348,10 @@ struct StudyRobot: Codable {
         actions = try Data(contentsOf: clip)
         try validate()
     }
-    private func makeWorkingDirectory() throws -> URL {
-        let manager = FileManager.default
-        if let document = workingDocument {
-            let parent = document.deletingLastPathComponent()
-            if let folder = try? manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
-                                            appropriateFor: parent, create: true) {
-                return folder
-            }
-            // Some writable external volumes do not provide a replacement directory.
-            let sibling = parent.appendingPathComponent(".numi-study-" + UUID().uuidString, isDirectory: true)
-            do {
-                try manager.createDirectory(at: sibling, withIntermediateDirectories: false,
-                                            attributes: [.posixPermissions: 0o700])
-                return sibling
-            } catch {
-                // Read-only study media can still run using the user's temporary directory.
-            }
-        }
-        let folder = manager.temporaryDirectory.appendingPathComponent("numi-study-" + UUID().uuidString, isDirectory: true)
-        try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        return folder
-    }
-
     private func withModel<T>(using override:NumiRobotProject?=nil, studyControlSteps:Int?=nil, _ work: (NumiWindowSceneChoice, NumiRobotProject, URL) throws -> T) throws -> T {
         try validate()
         guard let resources = numiWindowAppResources() else { throw NetworkError("Run mechanical studies in the Numi Lab app bundle.") }
-        let root = try makeWorkingDirectory()
+        let root = try numiDocumentWorkspace(near: workingDocument)
         defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appending(path: "source")
         for (path,data) in files {
@@ -696,4 +673,27 @@ extension DesignStudy {
         print("Study check passed.")
         return true
     }
+}
+
+func numiDocumentWorkspace(near document: URL?) throws -> URL {
+    let manager = FileManager.default
+    if let document {
+        let parent = document.deletingLastPathComponent()
+        if let folder = try? manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                        appropriateFor: parent, create: true) {
+            return folder
+        }
+        // Some writable external volumes do not provide a replacement directory.
+        let sibling = parent.appendingPathComponent(".numi-study-" + UUID().uuidString, isDirectory: true)
+        do {
+            try manager.createDirectory(at: sibling, withIntermediateDirectories: false,
+                                        attributes: [.posixPermissions: 0o700])
+            return sibling
+        } catch {
+            // Read-only study media can still run using the user's temporary directory.
+        }
+    }
+    let folder = manager.temporaryDirectory.appendingPathComponent("numi-study-" + UUID().uuidString, isDirectory: true)
+    try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    return folder
 }

@@ -506,7 +506,7 @@ int numiMechanism(int argc, const char *const *argv) {
     mj_saveModel(frozen.get(), argv[3], nullptr, 0);
     if (frozen->opt.noslip_iterations > 0)
       std::cout << "requires_mujoco_noslip\n";
-    if (frozen->na || frozen->nflex || frozen->nmocap || frozen->opt.cone == mjCONE_ELLIPTIC ||
+    if (frozen->na || frozen->nflex || frozen->nmocap ||
         (frozen->opt.integrator != mjINT_RK4 && frozen->opt.integrator != mjINT_EULER &&
          frozen->opt.integrator != mjINT_IMPLICITFAST))
       std::cout << "requires_mujoco_dynamics\n";
@@ -618,7 +618,8 @@ int numiMechanism(int argc, const char *const *argv) {
   const int stride = std::max(1, (steps + 99) / 100);
   Diagnostics stats;
   stats.recording = recording != nullptr;
-  stats.independent = backend == "active-set" || backend == "active-set-v3";
+  stats.independent = backend == "active-set" || backend == "active-set-v3" ||
+                      (revision4 && m->opt.cone == mjCONE_ELLIPTIC);
   stats.revision3 = revision4 || backend == "projected-v3" || backend == "active-set-v3";
   stats.compatibleRotation = (revision4 || backend == "projected-v3") && m->opt.integrator == mjINT_RK4 &&
       std::any_of(m->jnt_type, m->jnt_type + m->njnt, [](int type) {

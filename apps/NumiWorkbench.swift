@@ -4,6 +4,13 @@ struct MechanismRecord: Codable {
   var name: String
   var packed: Data
   var inventory: String
+  // Filesystem context belongs to the open document, never to its portable data.
+  var workingDocument: URL?
+  enum CodingKeys: String, CodingKey {
+    case name, packed, inventory, rangeEdits, steps, drive, body, massScale, backend
+    case requiresReferenceDynamics, requiresNoSlip, solverRevision, recording, inspection
+    case referenceTrace, poses, trace, diagnostics
+  }
   var rangeEdits: String?
   var steps = 100
   var drive = 0.08
@@ -40,9 +47,8 @@ struct MechanismRecord: Codable {
       return usedSharedConstraints ? "Numi + MuJoCo constraints" : "Numi active-set"
     }
   }
-  static func scratch<T>(_ action: (URL) throws -> T) throws -> T {
-    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  static func scratch<T>(near document: URL?, _ action: (URL) throws -> T) throws -> T {
+    let dir = try numiDocumentWorkspace(near: document)
     defer { try? FileManager.default.removeItem(at: dir) }
     return try action(dir)
   }
@@ -68,8 +74,9 @@ struct MechanismRecord: Codable {
     }
     return text
   }
-  static func load(_ xml: URL) throws -> Self {
-    try scratch { dir in
+  static func load(_ xml: URL, workingDocument: URL? = nil) throws -> Self {
+    let location = workingDocument ?? xml
+    return try scratch(near: location) { dir in
       let model = dir.appending(path: "model.mjb")
       let inventory = dir.appending(path: "inventory.tsv")
       let capabilities = try helper(
@@ -79,21 +86,21 @@ struct MechanismRecord: Codable {
         ],
         dir, workingDirectory: xml.deletingLastPathComponent())
       let info = try String(contentsOf: inventory, encoding: .utf8)
-      guard let size = try model.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 48 << 20
-      else { throw NetworkError("Embedded model exceeds 48 MiB.") }
+      guard let size = try model.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= BenchArchive.modelLimit
+      else { throw NetworkError("Packed mechanism exceeds 1 GiB.") }
       let noSlip = capabilities.split(whereSeparator: \.isNewline).contains(
         "requires_mujoco_noslip")
       let reference = capabilities.split(whereSeparator: \.isNewline).contains(
         "requires_mujoco_dynamics")
       return Self(
-        name: xml.lastPathComponent, packed: try Data(contentsOf: model), inventory: info,
+        name: xml.lastPathComponent, packed: try Data(contentsOf: model, options: .alwaysMapped), inventory: info, workingDocument: location,
         backend: noSlip || reference ? "mujoco" : "projected",
         requiresReferenceDynamics: reference ? true : nil, requiresNoSlip: noSlip ? true : nil,
         solverRevision: 4)
     }
   }
   func channelCatalog() throws -> String {
-    try Self.scratch { dir in
+    try Self.scratch(near: workingDocument) { dir in
       let model = dir.appending(path: "model.mjb")
       try packed.write(to: model)
       return try Self.helper(["--channel-catalog", model.path], dir)
@@ -105,10 +112,10 @@ struct MechanismRecord: Codable {
     }
     let plan = try recording?.prepare(inventory: inventory)
     if let plan { steps = plan.steps }
-    guard packed.count <= 48 << 20, ["projected", "active-set", "mujoco"].contains(backend),
+    guard packed.count <= BenchArchive.modelLimit, ["projected", "active-set", "mujoco"].contains(backend),
       (1...10000).contains(steps), abs(drive) <= 1, massScale >= 0.05, massScale <= 20
     else { throw NetworkError("Invalid mechanism run settings.") }
-    let output = try Self.scratch { dir in
+    let output = try Self.scratch(near: workingDocument) { dir in
       let model = dir.appending(path: "model.mjb")
       let file = dir.appending(path: "trace.csv")
       try packed.write(to: model)
@@ -270,9 +277,8 @@ struct BenchProject: Codable {
     try mechanism?.verify()
   }
   static func read(_ url: URL) throws -> Self {
-    guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 128 << 20
-    else { throw NetworkError("Workbench file exceeds 128 MiB.") }
-    var doc = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    var doc = try BenchArchive.read(url)
+    doc.mechanism?.workingDocument = url
     try doc.check()
     if let lift = doc.lift {
       try lift.parameters.validate()
@@ -284,13 +290,9 @@ struct BenchProject: Codable {
     return doc
   }
   func write(_ url: URL) throws {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
     var saved = self
     saved.version = lift?.currentResponse?.stopForecast == nil ? 1 : 2
-    let data = try encoder.encode(saved)
-    guard data.count <= 128 << 20 else { throw NetworkError("Workbench file exceeds 128 MiB.") }
-    try data.write(to: url, options: .atomic)
+    try BenchArchive.write(saved, to: url)
   }
   static func command(_ args: [String]) throws -> Bool {
     guard let op = args.first else { return false }
@@ -375,7 +377,7 @@ struct BenchProject: Codable {
       guard args.count == 3 else {
         throw NetworkError("--make-mechanism MODEL.xml OUTPUT.numibench")
       }
-      var doc = Self(mechanism: try MechanismRecord.load(url(1)))
+      var doc = Self(mechanism: try MechanismRecord.load(url(1), workingDocument: url(2)))
       try doc.run()
       try doc.write(url(2))
     case "--run-bench", "--verify-bench", "--export-bench":

@@ -1,7 +1,8 @@
-// Numerical solver for rigid, pyramid-cone workbench models.
+// Numerical solver for rigid workbench models.
 // Each row force is the projection of (reference - J*a)/R onto its force
 // bounds.
 #pragma once
+#include "NumiEllipticContact.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -21,6 +22,7 @@ class MechanismSolver {
   std::array<double, maxRows> forces{};
   int previousRows = -1;
   bool sparse;
+  EllipticContactSolve elliptic;
 
   static double dot(const double *x, const double *y, int size) {
     double sum = 0;
@@ -103,7 +105,7 @@ public:
   int iterations = 0, fallbacks = 0, dampedSteps = 0;
   explicit MechanismSolver(const mjModel *model)
       : m(model), n(model->nv), mass(n * n), hessian(n * n), rhs(n),
-        response(n), sparse(mj_isSparse(model)) {}
+        response(n), sparse(mj_isSparse(model)), elliptic(n) {}
   // New runs safeguard cycling faces. Historical replays retain their iteration budget.
   bool solve(mjData *d, bool observe, double &normal, bool safeguard = false,
              bool exportContactForces = false) {
@@ -119,12 +121,16 @@ public:
       return true;
     }
     const double *J = rows(d);
-    for (int i = 0; i < count; ++i) {
-      if (d->efc_type[i] == mjCNSTR_CONTACT_ELLIPTIC)
-        throw std::runtime_error(
-            "Elliptic friction requires the MuJoCo reference solver.");
-    }
-    if (count == 1) {
+    const bool hasCone = m->opt.cone == mjCONE_ELLIPTIC &&
+        std::find(d->efc_type, d->efc_type + count, mjCNSTR_CONTACT_ELLIPTIC) != d->efc_type + count;
+    if (hasCone) {
+      mj_fullM(m, d, mass.data());
+      if (!elliptic.solve(d, J, mass.data(), hessian.data(), forces.data(), iterations)) {
+        previousRows = -1;
+        ++fallbacks;
+        return false;
+      }
+    } else if (count == 1) {
       mj_solveM(m, d, response.data(), J, 1);
       double raw = (d->efc_aref[0] - dot(J, d->qacc, n)) /
                    (d->efc_R[0] + dot(J, response.data(), n));
@@ -209,14 +215,14 @@ public:
         return false;
       }
     }
-    previousRows = count;
-    if (exportContactForces) std::copy_n(forces.data(), count, d->efc_force);
+    previousRows = hasCone ? -1 : count;
+    if (exportContactForces || hasCone) std::copy_n(forces.data(), count, d->efc_force);
     if (observe)
       for (int c = 0; c < d->ncon; ++c) {
         const auto &contact = d->contact[c];
         if (contact.efc_address < 0)
           continue;
-        int width = contact.dim == 1 ? 1 : 2 * (contact.dim - 1);
+        int width = contact.dim == 1 || m->opt.cone == mjCONE_ELLIPTIC ? 1 : 2 * (contact.dim - 1);
         for (int i = 0; i < width; ++i)
           normal += forces[contact.efc_address + i];
       }

@@ -23,8 +23,8 @@ struct MechanismMeshData {
       return fields.count > 4 && fields[0] == "geom" && fields[4] == "7"
     }
   }
-  static func load(_ packed: Data) throws -> Self {
-    try MechanismRecord.scratch { dir in
+  static func load(_ packed: Data, near document: URL?) throws -> Self {
+    try MechanismRecord.scratch(near: document) { dir in
       let input = dir.appending(path: "model.mjb")
       let output = dir.appending(path: "preview.bin")
       try packed.write(to: input)
@@ -149,9 +149,10 @@ struct MechanismPreview: View {
       message = ""
       guard MechanismMeshData.isNeeded(model.inventory) else { return }
       let packed = model.packed
+      let location = model.workingDocument
       message = "Loading mesh geometry…"
       do {
-        let data = try await Task.detached { try MechanismMeshData.load(packed) }.value
+        let data = try await Task.detached { try MechanismMeshData.load(packed, near: location) }.value
         try Task.checkCancellation()
         surfaces = MechanismSurfaces(data)
         message = ""
@@ -360,7 +361,7 @@ extension MechanismSceneView {
     }
     let surfaces =
       try MechanismMeshData.isNeeded(model.inventory)
-      ? MechanismSurfaces(MechanismMeshData.load(model.packed)) : nil
+      ? MechanismSurfaces(MechanismMeshData.load(model.packed, near: model.workingDocument ?? url)) : nil
     let preview = Self(model: model, fraction: fraction, focus: focus, surfaces: surfaces)
     let view = sceneView()
     preview.updateScene(view, Coordinator())

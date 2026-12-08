@@ -314,6 +314,7 @@ private struct BenchView: View {
           to: url, atomically: true, encoding: .utf8)
       } else {
         try doc.write(url)
+        doc.mechanism?.workingDocument = url
         NumiRecentDocuments.remember(url)
       }
       status = "Saved " + url.lastPathComponent
