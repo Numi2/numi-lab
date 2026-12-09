@@ -1,16 +1,18 @@
 import Foundation
 
 struct MechanismRecord: Codable {
+  var session = MechanismSession()
   var name: String
   var packed: Data
   var inventory: String
   // Filesystem context belongs to the open document, never to its portable data.
   var workingDocument: URL?
   enum CodingKeys: String, CodingKey {
-    case name, packed, inventory, rangeEdits, steps, drive, body, massScale, backend
+    case name, packed, inventory, sweep, rangeEdits, steps, drive, body, massScale, backend
     case requiresReferenceDynamics, requiresNoSlip, solverRevision, recording, inspection
     case referenceTrace, poses, trace, diagnostics
   }
+  var sweep: MechanismSweep?
   var rangeEdits: String?
   var steps = 100
   var drive = 0.08
@@ -107,10 +109,8 @@ struct MechanismRecord: Codable {
     }
   }
   func channelCatalog() throws -> String {
-    try Self.scratch(near: workingDocument) { dir in
-      let model = dir.appending(path: "model.mjb")
-      try packed.write(to: model)
-      return try Self.helper(["--channel-catalog", model.path], dir)
+    try session.perform(packed, inventory: inventory) { _, command in
+      try command(["--channel-catalog", "-"])
     }
   }
   mutating func run(recordPoses: Bool = true) throws {
@@ -122,14 +122,11 @@ struct MechanismRecord: Codable {
     guard packed.count <= BenchArchive.modelLimit, ["projected", "active-set", "mujoco"].contains(backend),
       (1...10000).contains(steps), abs(drive) <= 1, massScale >= 0.05, massScale <= 20
     else { throw NetworkError("Invalid mechanism run settings.") }
-    let output = try Self.scratch(near: workingDocument) { dir in
-      let model = dir.appending(path: "model.mjb")
+    let output = try session.perform(packed, inventory: inventory) { dir, command in
       let file = dir.appending(path: "trace.csv")
-      try packed.write(to: model)
-      let index = dir.appending(path: "inventory.tsv")
       let poseFile = dir.appending(path: "poses")
       var args = [
-        "--run-mechanism", model.path, file.path, executableBackend, String(steps), String(drive),
+        "--run-mechanism", "-", file.path, executableBackend, String(steps), String(drive),
         String(body), String(massScale), recordPoses ? poseFile.path : "-",
       ]
       if let edits = rangeEdits, !edits.isEmpty {
@@ -138,20 +135,16 @@ struct MechanismRecord: Codable {
         try edits.write(to: url, atomically: true, encoding: .utf8)
         args.append(url.path)
       }
-      args += ["--inventory-out", index.path]
       let req = dir.appending(path: "recording")
       if let plan {
         try plan.write(to: req)
         args += ["--recording-in", req.path]
       }
-      let message = try Self.helper(args, dir)
+      let message = try command(args)
       if let recording,
         try String(contentsOfFile: req.path + ".catalog", encoding: .utf8) != recording.catalog
       {
         throw NetworkError("Recorded actuator bindings differ from the compiled mechanism.")
-      }
-      guard try String(contentsOf: index, encoding: .utf8) == inventory else {
-        throw NetworkError("The embedded body and joint inventory changed.")
       }
       return (
         try String(contentsOf: file, encoding: .utf8), message,
@@ -159,6 +152,7 @@ struct MechanismRecord: Codable {
         plan != nil && recordPoses ? try LogInspection(request: req) : nil
       )
     }
+    sweep = nil
     trace = output.0
     diagnostics = output.1
     poses = output.2
@@ -199,6 +193,7 @@ struct MechanismRecord: Codable {
       }
       guard matches else { throw NetworkError("Mechanism replay changed preview geometry.") }
     }
+    try sweep?.verify(self)
     if let ref = referenceTrace {
       try new.compare()
       try Self.match(ref, new.referenceTrace!)
@@ -222,6 +217,40 @@ struct MechanismRecord: Codable {
           return abs(v - w) <= 1e-8 * max(1, abs(w))
         })
       else { throw NetworkError("Mechanism replay diverged from the saved trace.") }
+    }
+  }
+}
+
+
+struct MechanismSweep: Codable {
+  enum Parameter: String, Codable, CaseIterable { case drive, mass }
+  struct Trial: Codable { let setting: Double; let peakNormalN: Double }
+  var parameter: Parameter
+  var trials: [Trial]
+
+  static func run(_ model: MechanismRecord, parameter: Parameter, values: [Double]) throws -> Self {
+    guard (2...32).contains(values.count), Set(values).count == values.count,
+          values.allSatisfy({ $0.isFinite && (parameter == .drive ? (-1...1).contains($0) : (0.05...20).contains($0)) }),
+          parameter != .drive || model.recording == nil
+    else { throw NetworkError("Use 2–32 distinct valid settings. Recorded controls can be swept by body mass.") }
+    if parameter == .mass && model.body == 0 { throw NetworkError("Choose a moving body for a mass sweep.") }
+    let trials = try values.map { value in
+      var trial = model
+      if parameter == .drive { trial.drive = value } else { trial.massScale = value }
+      try trial.run(recordPoses: false)
+      guard let peak = trial.diagnostics.split(whereSeparator: \.isWhitespace)
+        .first(where: { $0.hasPrefix("peak_normal_N=") }).flatMap({ Double($0.dropFirst("peak_normal_N=".count)) }), peak.isFinite
+      else { throw NetworkError("Missing contact-force result for sweep trial.") }
+      return Trial(setting: value, peakNormalN: peak)
+    }
+    return Self(parameter: parameter, trials: trials)
+  }
+
+  func verify(_ model: MechanismRecord) throws {
+    let fresh = try Self.run(model, parameter: parameter, values: trials.map(\.setting))
+    for (a, b) in zip(trials, fresh.trials) {
+      guard a.peakNormalN.isFinite && abs(a.peakNormalN - b.peakNormalN) <= 1e-8 * max(1, abs(b.peakNormalN))
+      else { throw NetworkError("Replayed sweep force differs at setting \(a.setting).") }
     }
   }
 }
@@ -301,10 +330,27 @@ struct BenchProject: Codable {
     saved.version = lift?.currentResponse?.stopForecast == nil ? 1 : 2
     try BenchArchive.write(saved, to: url)
   }
+
+
   static func command(_ args: [String]) throws -> Bool {
     guard let op = args.first else { return false }
     func url(_ i: Int) -> URL { URL(fileURLWithPath: args[i]) }
     switch op {
+    case "--benchmark-workbench": try benchmarkMechanism(args)
+    case "--check-workbench-session": try checkMechanismSession(Array(args.dropFirst()))
+    case "--sweep-bench":
+      guard args.count >= 6, let parameter = MechanismSweep.Parameter(rawValue: args[3]) else {
+        throw NetworkError("Supply a workbench input, output, drive or mass and at least two settings.")
+      }
+      var doc = try read(url(1))
+      guard var m = doc.mechanism else { throw NetworkError("Select an imported mechanism.") }
+      let values = try args.dropFirst(4).map { text in
+        guard let number = Double(text) else { throw NetworkError("Invalid sweep setting.") }
+        return number
+      }
+      m.sweep = try MechanismSweep.run(m, parameter: parameter, values: values)
+      doc.mechanism = m
+      try doc.write(url(2))
     case "--suggest-controls", "--record-controls":
       guard args.count == 4 || (op == "--record-controls" && args.count == 5) else {
         throw NetworkError(

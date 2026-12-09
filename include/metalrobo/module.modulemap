@@ -1,4 +1,5 @@
 module MetalRoboC {
   header "c_api.h"
+  header "numi_model_memory.h"
   export *
 }

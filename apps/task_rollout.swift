@@ -3885,6 +3885,10 @@ private enum TaskRolloutMain {
                     args.count==4 ? URL(fileURLWithPath:args[3]):nil)}
                 return
             }
+            if args.first == "--benchmark-workbench-window" {
+                try MainActor.assumeIsolated { try benchmarkMechanismWindow(args) }
+                return
+            }
             if try BenchProject.command(args) { return }
             if try JointEffortRecord.command(args) { return }
             if args.first=="--joint-effort" {

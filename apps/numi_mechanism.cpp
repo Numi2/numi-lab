@@ -17,6 +17,12 @@
 #include <memory>
 #include <mujoco/mujoco.h>
 #include <numeric>
+#include <sstream>
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -483,7 +489,30 @@ void writeInventoryFile(const char *path, const mjModel *model) {
   out.close();
 }
 } // namespace
-int numiMechanism(int argc, const char *const *argv) {
+
+struct ResidentMechanism {
+  Model base{nullptr, mj_deleteModel};
+  Model edited{nullptr, mj_deleteModel};
+
+  mjModel *forRun(bool changes) {
+    if (!changes) return base.get();
+    if (!edited) {
+      edited.reset(mj_copyModel(nullptr, base.get()));
+      check(bool(edited), "Cannot allocate editable mechanism.");
+    } else {
+      // Only these authored fields can be edited. mj_setConst rebuilds derived
+      // quantities before every edited run. The pristine asset is never edited.
+      std::copy_n(base->body_mass, base->nbody, edited->body_mass);
+      std::copy_n(base->body_inertia, 3 * base->nbody, edited->body_inertia);
+      std::copy_n(base->jnt_limited, base->njnt, edited->jnt_limited);
+      std::copy_n(base->jnt_range, 2 * base->njnt, edited->jnt_range);
+      std::copy_n(base->actuator_ctrllimited, base->nu, edited->actuator_ctrllimited);
+      std::copy_n(base->actuator_ctrlrange, 2 * base->nu, edited->actuator_ctrlrange);
+    }
+    return edited.get();
+  }
+};
+int numiMechanism(int argc, const char *const *argv, ResidentMechanism *resident = nullptr, std::ostream &message = std::cout) {
   // Export the exact applied inputs for verification by external simulators.
   std::ofstream controls;
   if (argc >= 11 && std::string_view(argv[argc - 2]) == "--controls-out") {
@@ -513,11 +542,11 @@ int numiMechanism(int argc, const char *const *argv) {
     check(bool(frozen), error);
     mj_saveModel(frozen.get(), argv[3], nullptr, 0);
     if (frozen->opt.noslip_iterations > 0)
-      std::cout << "requires_mujoco_noslip\n";
+      message << "requires_mujoco_noslip\n";
     if (frozen->na || frozen->nflex || frozen->nmocap ||
         (frozen->opt.integrator != mjINT_RK4 && frozen->opt.integrator != mjINT_EULER &&
          frozen->opt.integrator != mjINT_IMPLICITFAST))
-      std::cout << "requires_mujoco_dynamics\n";
+      message << "requires_mujoco_dynamics\n";
     if (inventory)
       writeInventoryFile(inventory, frozen.get());
     check(std::filesystem::file_size(argv[3]) ==
@@ -529,19 +558,21 @@ int numiMechanism(int argc, const char *const *argv) {
   check((preview && argc == 4) || argc == 3 || argc == 9 || argc == 10 || argc == 11,
         "--inspect-mechanism MODEL.mjb or --run-mechanism MODEL.mjb TRACE.csv "
         "projected|mujoco STEPS DRIVE BODY MASS_SCALE");
-  Model m(mj_loadModel(argv[2], nullptr), mj_deleteModel);
+  Model owned(nullptr, mj_deleteModel);
+  if (!resident) owned.reset(mj_loadModel(argv[2], nullptr));
+  auto *m = resident ? resident->base.get() : owned.get();
   check(bool(m), "Cannot open this compiled mechanism.");
   check(!m->nplugin, "External plugins are unsupported.");
-  if (std::string_view(argv[1]) == "--channel-catalog") { numi::controlCatalog(m.get(), std::cout); return 0; }
+  if (std::string_view(argv[1]) == "--channel-catalog") { numi::controlCatalog(m, message); return 0; }
   if (preview) {
     check(argc == 4, "--preview-meshes MODEL.mjb OUTPUT.bin");
-    numi::writePreviewMeshes(argv[3], m.get());
+    numi::writePreviewMeshes(argv[3], m);
     return 0;
   }
   if (inventory)
-    writeInventoryFile(inventory, m.get());
+    writeInventoryFile(inventory, m);
   if (std::string(argv[1]) == "--inspect-mechanism") {
-    writeInventory(std::cout, m.get());
+    writeInventory(message, m);
     return 0;
   }
   check(argc == 9 || argc == 10 || argc == 11,
@@ -569,6 +600,7 @@ int numiMechanism(int argc, const char *const *argv) {
     check(m->opt.integrator == mjINT_RK4 || m->opt.integrator == mjINT_EULER ||
               m->opt.integrator == mjINT_IMPLICITFAST,
           "Projected solver supports Euler, RK4 and implicitfast.");
+  if (resident) m = resident->forRun(scale != 1 || argc == 11);
   if (argc == 11) {
     std::ifstream edits(argv[10]);
     check(bool(edits), "Cannot read mechanism edits.");
@@ -596,7 +628,7 @@ int numiMechanism(int argc, const char *const *argv) {
         throw std::runtime_error("Unknown range edit.");
     }
   }
-  State d(mj_makeData(m.get()), mj_deleteData);
+  State d(mj_makeData(m), mj_deleteData);
   check(bool(d), "Cannot allocate mechanism state.");
   if (scale != 1) {
     check(body > 0 && m->body_mass[body] > 0,
@@ -606,10 +638,10 @@ int numiMechanism(int argc, const char *const *argv) {
       m->body_inertia[3 * body + j] *= scale;
   }
   if (scale != 1 || argc == 11)
-    mj_setConst(m.get(), d.get());
-  mj_resetData(m.get(), d.get());
+    mj_setConst(m, d.get());
+  mj_resetData(m, d.get());
   if (m->nkey)
-    mj_resetDataKeyframe(m.get(), d.get(), 0);
+    mj_resetDataKeyframe(m, d.get(), 0);
   const bool stepOnly = std::string_view(argv[1]) == "--time-mechanism";
   std::ofstream out(argv[3]);
   out.exceptions(std::ios::badbit | std::ios::failbit);
@@ -637,35 +669,35 @@ int numiMechanism(int argc, const char *const *argv) {
       std::any_of(m->jnt_type, m->jnt_type + m->njnt, [](int type) {
         return type == mjJNT_FREE || type == mjJNT_BALL;
       });
-  if (revision4 && stats.compatibleRotation && m->ntree == 1 && !mj_isSparse(m.get()) &&
+  if (revision4 && stats.compatibleRotation && m->ntree == 1 && !mj_isSparse(m) &&
       m->opt.cone == mjCONE_PYRAMIDAL && m->opt.solver == mjSOL_NEWTON &&
       !(m->opt.enableflags & mjENBL_SLEEP)) {
-    stats.unilateral = std::make_unique<numi::UnilateralSolver>(m.get());
-    stats.planePairs = std::make_unique<numi::PlaneBroadphase>(m.get());
+    stats.unilateral = std::make_unique<numi::UnilateralSolver>(m);
+    stats.planePairs = std::make_unique<numi::PlaneBroadphase>(m);
   }
   std::unique_ptr<numi::RecordedMechanism> experiment;
   if (recording) {
     check(!stepOnly && (revision4 || !native), "Recorded controls require the current solver revision.");
-    experiment = std::make_unique<numi::RecordedMechanism>(m.get(),recording,steps);
+    experiment = std::make_unique<numi::RecordedMechanism>(m,recording,steps);
   }
   const double initialTime = d->time;
-  numi::MechanismSolver solver(m.get(), revision5);
-  double stepSeconds = 0;
+  numi::MechanismSolver solver(m, revision5);
+  double stepSeconds = 0, peakNormal = 0;
   const auto rolloutStart = std::chrono::steady_clock::now();
   for (int i = 0; i <= steps; ++i) {
     if (experiment) experiment->apply(d.get(),i,i<steps);
     if (!stepOnly || i == steps) {
       if (current)
-        acceleratedForward(m.get(), d.get(), solver, stats, true);
+        acceleratedForward(m, d.get(), solver, stats, true);
       else if (native) {
-        acceleration(m.get(), d.get(), stats);
+        acceleration(m, d.get(), stats);
       } else {
-        mj_forward(m.get(), d.get());
+        mj_forward(m, d.get());
         stats.normal = 0;
         stats.contacts = d->ncon;
         for (int c = 0; c < d->ncon; ++c) {
           double f[6]{};
-          mj_contactForce(m.get(), d.get(), c, f);
+          mj_contactForce(m, d.get(), c, f);
           stats.normal += f[0];
         }
       }
@@ -704,6 +736,7 @@ int numiMechanism(int argc, const char *const *argv) {
               "Unstable velocity.");
         field(d->qvel[j]);
       }
+      peakNormal = std::max(peakNormal, stats.normal);
       field(stats.normal);
       field(stats.contacts);
       cursor[-1] = '\n';
@@ -726,13 +759,13 @@ int numiMechanism(int argc, const char *const *argv) {
       controls.write(reinterpret_cast<const char *>(d->ctrl), m->nu * sizeof(mjtNum));
     auto start = std::chrono::steady_clock::now();
     if (current)
-      acceleratedStep(m.get(), d.get(), solver, stats,
+      acceleratedStep(m, d.get(), solver, stats,
                       revision5 && !stepOnly &&
                           !(m->opt.enableflags & mjENBL_SLEEP));
     else if (native)
-      legacyStep(m.get(), d.get(), stats);
+      legacyStep(m, d.get(), stats);
     else
-      mj_step(m.get(), d.get());
+      mj_step(m, d.get());
     stepSeconds +=
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
             .count();
@@ -741,7 +774,7 @@ int numiMechanism(int argc, const char *const *argv) {
   }
   if (experiment) experiment->finish();
   out.close();
-  std::cout << backend << " steps=" << steps
+  message << backend << " steps=" << steps
             << " step_ms=" << stepSeconds * 1000 << " rollout_ms="
             << std::chrono::duration<double, std::milli>(
                    std::chrono::steady_clock::now() - rolloutStart)
@@ -754,7 +787,7 @@ int numiMechanism(int argc, const char *const *argv) {
             << " damped_steps=" << solver.dampedSteps
             << " elliptic_retries=" << solver.coneRetries
             << " legacy_fallbacks=" << stats.legacyFallbacks
-            << " fallbacks=" << solver.fallbacks << "\n";
+            << " fallbacks=" << solver.fallbacks << " peak_normal_N=" << std::setprecision(17) << peakNormal << "\n";
   return 0;
 }
 
@@ -804,8 +837,89 @@ static int timeSuite(const char *program, const char *path) {
   return 0;
 }
 
+
+namespace {
+uint32_t readWord() {
+  uint32_t value;
+  check(bool(std::cin.read(reinterpret_cast<char *>(&value), sizeof(value))), "Incomplete session frame.");
+  return value;
+}
+void reply(int fd, uint32_t status, const std::string &text) {
+  check(text.size() <= 16u << 20, "Session response too large.");
+  const uint32_t header[2]{status, static_cast<uint32_t>(text.size())};
+  auto send = [fd](const char *p, size_t n) {
+    while (n) {
+      const auto written = write(fd, p, n);
+      if (written < 0 && errno == EINTR) continue;
+      check(written > 0, "Cannot deliver worker response.");
+      n -= written;
+      p += written;
+    }
+  };
+  send(reinterpret_cast<const char *>(header), sizeof(header));
+  send(text.data(), text.size());
+}
+int mechanismSession(const char *program, const char *shared, uint32_t size) {
+  ResidentMechanism session;
+  std::cin.tie(nullptr);
+  // Keep incidental library messages out of the binary response stream.
+  const int protocol = dup(STDOUT_FILENO);
+  check(protocol >= 0 && dup2(STDERR_FILENO, STDOUT_FILENO) >= 0, "Cannot open worker response channel.");
+  if (shared) {
+    check(size && size <= 1u << 30, "Invalid compiled model size.");
+    const int fd = shm_open(shared, O_RDONLY, 0);
+    check(fd >= 0, "Cannot open shared model.");
+    // The parent owns the shared memory name and unlinks it after the handshake.
+    struct stat meta{};
+    if (fstat(fd, &meta) != 0 || meta.st_size < size) { close(fd); throw std::runtime_error("Shared model size changed."); }
+    void *buffer = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    check(buffer != MAP_FAILED, "Cannot map compiled model.");
+    session.base.reset(mj_loadModelBuffer(buffer, size));
+    munmap(buffer, size);
+  } else {
+    size = readWord();
+    check(size && size <= 1u << 30, "Invalid compiled model size.");
+    std::vector<char> bytes(size);
+    check(bool(std::cin.read(bytes.data(), size)), "Incomplete compiled mechanism.");
+    session.base.reset(mj_loadModelBuffer(bytes.data(), size));
+  }
+  check(bool(session.base) && !session.base->nplugin, "Cannot open the embedded mechanism.");
+  std::ostringstream inventory;
+  writeInventory(inventory, session.base.get());
+  reply(protocol, 0, inventory.str());
+  while (std::cin.peek() != EOF) {
+    const uint32_t count = readWord();
+    check(count >= 2 && count <= 20, "Invalid session argument count.");
+    std::vector<std::string> values(count);
+    std::vector<const char *> args{program};
+    for (auto &arg : values) {
+      const uint32_t length = readWord();
+      check(length <= 65536, "Session argument too long.");
+      arg.resize(length);
+      check(bool(std::cin.read(arg.data(), length)) && arg.find('\0') == std::string::npos, "Invalid session argument.");
+      args.push_back(arg.c_str());
+    }
+    try {
+      check(values[0] == "--run-mechanism" || values[0] == "--channel-catalog" ||
+            values[0] == "--preview-meshes", "Unsupported session command.");
+      std::ostringstream output;
+      numiMechanism(static_cast<int>(args.size()), args.data(), &session, output);
+      reply(protocol, 0, output.str());
+    } catch (const std::exception &e) { reply(protocol, 1, e.what()); }
+  }
+  return 0;
+}
+} // namespace
+
 int main(int argc, const char *const *argv) {
   try {
+    if ((argc == 2 || argc == 4) && std::string_view(argv[1]) == "--model-session") {
+      if (argc == 2) return mechanismSession(argv[0], nullptr, 0);
+      const auto bytes = std::stoull(argv[3]);
+      check(bytes > 0 && bytes <= (1u << 30), "Invalid shared model size.");
+      return mechanismSession(argv[0], argv[2], static_cast<uint32_t>(bytes));
+    }
     if (argc == 3 && std::string_view(argv[1]) == "--time-suite")
       return timeSuite(argv[0], argv[2]);
     check(

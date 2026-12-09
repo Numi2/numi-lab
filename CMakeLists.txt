@@ -1109,7 +1109,10 @@ if(METALROBO_HAS_SWIFT)
         apps/NumiControlRecording.swift
         apps/NumiRecordingWindow.swift
         apps/NumiBenchArchive.swift
+        apps/NumiMechanismChecks.swift
+        apps/NumiMechanismSession.swift
         apps/NumiWorkbench.swift
+        apps/NumiMechanismPresentation.swift
         apps/NumiMechanismPreview.swift
         apps/NumiWorkbenchWindow.swift
         apps/NumiNetwork.swift
@@ -1152,7 +1155,10 @@ if(METALROBO_HAS_SWIFT)
         apps/NumiControlRecording.swift
         apps/NumiRecordingWindow.swift
         apps/NumiBenchArchive.swift
+        apps/NumiMechanismChecks.swift
+        apps/NumiMechanismSession.swift
         apps/NumiWorkbench.swift
+        apps/NumiMechanismPresentation.swift
         apps/NumiMechanismPreview.swift
         apps/NumiWorkbenchWindow.swift
         apps/NumiNetwork.swift
@@ -1234,7 +1240,10 @@ if(METALROBO_HAS_SWIFT)
         apps/NumiControlRecording.swift
         apps/NumiRecordingWindow.swift
         apps/NumiBenchArchive.swift
+        apps/NumiMechanismChecks.swift
+        apps/NumiMechanismSession.swift
         apps/NumiWorkbench.swift
+        apps/NumiMechanismPresentation.swift
         apps/NumiMechanismPreview.swift
         apps/NumiWorkbenchWindow.swift
         apps/NumiNetwork.swift

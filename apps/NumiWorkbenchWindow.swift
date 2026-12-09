@@ -9,7 +9,7 @@ final class BenchWindow: NSObject, NSWindowDelegate {
   let window: NSWindow
   var onClose: (() -> Void)?
   var check: (() -> Bool)?
-  init(_ doc: BenchProject, name: String) {
+  init(_ doc: BenchProject, name: String, probe: MechanismPresentationProbe? = nil) {
     window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 960, height: 710),
       styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
@@ -18,7 +18,7 @@ final class BenchWindow: NSObject, NSWindowDelegate {
     window.title = name
     window.isReleasedWhenClosed = false
     window.delegate = self
-    window.contentView = NSHostingView(rootView: BenchView(doc: doc))
+    window.contentView = NSHostingView(rootView: BenchView(doc: doc, probe: probe))
     window.center()
     check = { (try? doc.verify()) != nil }
   }
@@ -31,6 +31,11 @@ final class BenchWindow: NSObject, NSWindowDelegate {
     return nil
   }
 
+  func clickMechanismRun() -> Bool {
+    guard let button = identifiedView("mechanism.run") as? NSButton, button.isEnabled, !button.visibleRect.isEmpty else { return false }
+    button.performClick(nil)
+    return true
+  }
   func checkLiftReadings(_ lift: LiftRecord) async -> Bool {
     guard let trial = lift.trials.first, let peak = lift.score(0, 0)?.worstSample else { return false }
     let rows = trial.samples.indices.filter { trial.samples[$0].position != nil }
@@ -108,6 +113,13 @@ private struct PlotPoint: Identifiable {
 }
 private struct BenchView: View {
   @State var doc: BenchProject
+  let probe: MechanismPresentationProbe?
+  @State private var displayedRun = 0
+  @State private var forceSamples = [Double]()
+  @State private var signalNames = [String]()
+  @State private var bodyNames = [String]()
+  @State private var sweepParameter = MechanismSweep.Parameter.drive
+  @State private var sweepValues = "0.04, 0.08, 0.12"
   @State private var trial = 0
   @State private var channel = 0
   @State private var busy = false
@@ -144,6 +156,7 @@ private struct BenchView: View {
     focusedScore = nil
     playing = false
     if let m = doc.mechanism, m.recording != nil {
+      sweepParameter = .mass
       do { analysis = try LogAnalysis(m) } catch {
         analysis = nil
         status = error.localizedDescription
@@ -235,25 +248,34 @@ private struct BenchView: View {
       }
     } else if let mech = doc.mechanism {
       sparseMeasurements = false
-      for (source, text) in [
-        (mech.solverName, mech.trace), ("MuJoCo reference", mech.referenceTrace ?? ""),
-      ] {
-        let lines = text.split(separator: "\n").dropFirst()
-        for (i, l) in lines.enumerated()
-        where i % max(1, lines.count / 500) == 0 || i == lines.count - 1 {
-          let f = l.split(separator: ",")
-          if f.indices.contains(selectedQ + 1), let t = Double(f[0]),
-            let y = Double(f[selectedQ + 1])
-          {
+      // The CSV grammar is ASCII. Inspect just the plotted fields, once per
+      // result or signal change, without walking Unicode characters at every frame.
+      var normal = [Double]()
+      for (source, text, primary) in [(mech.solverName, mech.trace, true), ("MuJoCo reference", mech.referenceTrace ?? "", false)] {
+        guard !text.isEmpty else { continue }
+        let rows = text.utf8.split(separator: 10)
+        if primary, let first = rows.first {
+          signalNames = first.split(separator: 44).dropFirst().map { String(decoding: $0, as: UTF8.self) }
+        }
+        let samples = rows.dropFirst(), stride = max(1, samples.count / 500)
+        for (i, row) in samples.enumerated() {
+          if primary, let end = row.lastIndex(of: 44), let begin = row[..<end].lastIndex(of: 44),
+             let force = Double(String(decoding: row[row.index(after: begin)..<end], as: UTF8.self)) { normal.append(force) }
+          guard i % stride == 0 || i == samples.count - 1 else { continue }
+          let columns = row.split(separator: 44, maxSplits: selectedQ + 2, omittingEmptySubsequences: false)
+          if columns.count > selectedQ + 1,
+             let t = Double(String(decoding: columns[0], as: UTF8.self)),
+             let y = Double(String(decoding: columns[selectedQ + 1], as: UTF8.self)) {
             pts.append(.init(id: pts.count, time: t, value: y, series: source))
           }
         }
       }
+      forceSamples = normal
     }
     signalPoints = pts
   }
   private func execute(
-    _ proposed: BenchProject? = nil, selectingTrial: Int? = nil,
+    _ proposed: BenchProject? = nil, selectingTrial: Int? = nil, playbackTicket: Int? = nil,
     _ action: @escaping @Sendable (BenchProject) throws -> BenchProject
   ) {
     busy = true
@@ -261,17 +283,26 @@ private struct BenchView: View {
     Task {
       do {
         doc = try await Task.detached(priority: .userInitiated) { try action(input) }.value
+        if let playbackTicket { probe?.phase(playbackTicket, "result_ready_ms") }
         if let selectingTrial { trial = selectingTrial }
         if let p = doc.lift?.parameters { advanced = p }
         changed = false
         status = "Run complete"
         refreshRecording()
         refresh()
+        if let playbackTicket, doc.mechanism != nil {
+          displayedRun = playbackTicket
+          probe?.phase(playbackTicket, "plots_ready_ms")
+          let count = min(100, doc.mechanism?.steps ?? 100)
+          fraction = min(1, (1.0 / Double(max(1, count))).nextUp)
+          playing = fraction < 1
+        }
       } catch { status = error.localizedDescription }
       busy = false
     }
   }
   private func run(_ fitting: Bool = false, fitCurrent: Bool = false, fitStopCurrent: Bool = false, proposed: BenchProject? = nil, selectingTrial: Int? = nil) {
+    let ticket = doc.mechanism == nil ? nil : (probe?.begin() ?? displayedRun + 1)
     var saved = proposed ?? doc
     if var lift = saved.lift {
       guard let mass = Double(massText), mass > 0 else {
@@ -294,7 +325,7 @@ private struct BenchView: View {
       mech.steps = durationSteps
       saved.mechanism = mech
     }
-    execute(saved, selectingTrial: selectingTrial) { input in
+    execute(saved, selectingTrial: selectingTrial, playbackTicket: ticket) { input in
       var d = input
       if fitCurrent { d.lift!.currentResponse = try LiftCurrentResponse.fit(d.lift!) }
       if fitStopCurrent { try d.lift!.fitStopCurrent() }
@@ -625,6 +656,8 @@ private struct BenchView: View {
           } else if let mech = doc.mechanism {
             HStack {
               Text(mech.name).font(.title)
+              InspectPeakButton(identifier: "mechanism.run", usePeakShortcut: false,
+                explanation: "Run and play the mechanism", title: "Run") { run() }.fixedSize()
               Spacer()
               Button(mech.recording == nil ? "Import recording…" : "Replace recording…") {
                 chooseRecording()
@@ -640,8 +673,15 @@ private struct BenchView: View {
                 Button("Remove recording") { attach(nil) }.disabled(changed)
               }
             }
+            if !forceSamples.isEmpty {
+              HStack {
+                Text("Contact normal force").font(.caption)
+                MechanismForceStrip(samples: forceSamples, ticket: displayedRun, probe: probe).frame(height: 30)
+                Text("Peak " + (forceSamples.max() ?? 0).formatted(.number.precision(.significantDigits(1...4))) + " N").monospacedDigit()
+              }.accessibilityElement(children: .combine)
+            }
             if mech.poses != nil {
-              MechanismPreview(model: mech, fraction: fraction, focus: focus).frame(
+              MechanismPreview(model: mech, fraction: fraction, focus: focus, ticket: displayedRun, probe: probe).frame(
                 minHeight: 150, maxHeight: 250
               ).id("mechanism-preview")
               HStack {
@@ -694,13 +734,10 @@ private struct BenchView: View {
                 withAnimation { proxy.scrollTo("mechanism-preview", anchor: .top) }
               }
             }
-            let elements = mech.inventory.split(separator: "\n")
-            let bodies = elements.filter { $0.hasPrefix("body\t") }
             HStack {
               Picker("Body", selection: $bodyID) {
-                ForEach(Array(bodies.enumerated()), id: \.offset) { i, line in
-                  let f = line.components(separatedBy: "\t")
-                  Text(f.count > 2 && !f[2].isEmpty ? "\(i)  " + f[2] : "Body \(i)").tag(i)
+                ForEach(bodyNames.indices, id: \.self) { i in
+                  Text(bodyNames[i]).tag(i)
                 }
               }
               Text("Mass ×")
@@ -731,7 +768,6 @@ private struct BenchView: View {
               } else {
                 Text("\(mech.steps) recorded steps")
               }
-              Button("Run") { run() }
               Button("Compare MuJoCo") {
                 execute { input in
                   var d = input
@@ -740,10 +776,35 @@ private struct BenchView: View {
                 }
               }.disabled(changed || backend == "mujoco")
             }
-            if mech.recording == nil, let header = mech.trace.split(separator: "\n").first {
-              let columns = header.split(separator: ",").dropFirst().map(String.init)
+            DisclosureGroup("Parameter sweep") {
+              HStack {
+                Picker("Parameter", selection: $sweepParameter) {
+                  if mech.recording == nil { Text("Drive fraction").tag(MechanismSweep.Parameter.drive) }
+                  Text("Selected body mass ×").tag(MechanismSweep.Parameter.mass)
+                }
+                TextField("Comma-separated values", text: $sweepValues)
+                Button("Run sweep") {
+                  let fields = sweepValues.split(separator: ",", omittingEmptySubsequences: false)
+                  let values = fields.compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+                  guard fields.count == values.count else { status = "Enter comma-separated numbers."; return }
+                  let parameter = sweepParameter
+                  execute { input in
+                    var result = input
+                    result.mechanism!.sweep = try MechanismSweep.run(input.mechanism!, parameter: parameter, values: values)
+                    return result
+                  }
+                }.disabled(changed)
+              }
+              if let sweep = mech.sweep {
+                ForEach(sweep.trials.indices, id: \.self) { i in
+                  let t = sweep.trials[i]
+                  Text((sweep.parameter == .mass ? "Mass × " : "Drive ") + t.setting.formatted() + "   Peak normal force " + t.peakNormalN.formatted() + " N")
+                }
+              }
+            }
+            if mech.recording == nil, !signalNames.isEmpty {
               Picker("Signal", selection: $selectedQ) {
-                ForEach(Array(columns.enumerated()), id: \.offset) { i, n in Text(n).tag(i) }
+                ForEach(Array(signalNames.enumerated()), id: \.offset) { i, n in Text(n).tag(i) }
               }
             }
             if mech.recording == nil { plot() }
@@ -777,7 +838,7 @@ private struct BenchView: View {
         }.padding(22)
       }
     }.disabled(busy)
-      .task(id: playing) {
+      .task(id: "\(playing)-\(displayedRun)") {
         guard playing else { return }
         let length: Double
         if let l = doc.lift, l.trials.indices.contains(trial) {
@@ -802,13 +863,26 @@ private struct BenchView: View {
         }
       }.sheet(isPresented: $mapOpen) { mapSheet }
       .sheet(item: $draft) { d in RecordingSheet(d, apply: attach) }
+      .task(id: doc.mechanism?.packed) {
+        guard let model = doc.mechanism else { return }
+        do {
+          try await Task.detached(priority: .userInitiated) {
+            try model.session.perform(model.packed, inventory: model.inventory) { _, _ in () }
+          }.value
+        } catch { if !Task.isCancelled { status = error.localizedDescription } }
+      }
       .onAppear {
         rangeEdits = doc.mechanism?.rangeEdits ?? ""
         advanced = doc.lift?.parameters ?? LiftParameters()
         massText = String(doc.lift?.parameters.mass ?? doc.mechanism?.massScale ?? 1)
         driveText = String(doc.mechanism?.drive ?? 0)
         bodyID = doc.mechanism?.body ?? 0
+        bodyNames = doc.mechanism?.inventory.split(separator: "\n").filter { $0.hasPrefix("body\t") }.enumerated().map { i, row in
+          let fields = row.split(separator: "\t", omittingEmptySubsequences: false)
+          return fields.count > 2 && !fields[2].isEmpty ? "\(i)  " + fields[2] : "Body \(i)"
+        } ?? []
         backend = doc.mechanism?.backend ?? "projected"
+        sweepParameter = doc.mechanism?.sweep?.parameter ?? (doc.mechanism?.recording == nil ? .drive : .mass)
         refreshRecording()
         durationSteps = doc.mechanism?.steps ?? 100
         refresh()

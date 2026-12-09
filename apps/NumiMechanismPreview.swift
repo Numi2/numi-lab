@@ -23,13 +23,11 @@ struct MechanismMeshData {
       return fields.count > 4 && fields[0] == "geom" && fields[4] == "7"
     }
   }
-  static func load(_ packed: Data, near document: URL?) throws -> Self {
-    try MechanismRecord.scratch(near: document) { dir in
-      let input = dir.appending(path: "model.mjb")
+  static func load(_ model: MechanismRecord) throws -> Self {
+    try model.session.perform(model.packed, inventory: model.inventory) { dir, command in
       let output = dir.appending(path: "preview.bin")
-      try packed.write(to: input)
-      try MechanismRecord.helper(["--preview-meshes", input.path, output.path], dir)
-      return try Self(Data(contentsOf: output, options: .mappedIfSafe))
+      _ = try command(["--preview-meshes", "-", output.path])
+      return try Self(Data(contentsOf: output))
     }
   }
   init(_ data: Data) throws {
@@ -117,13 +115,15 @@ struct MechanismPreview: View {
   let model: MechanismRecord
   let fraction: Double
   var focus: LogFocus? = nil
+  var ticket = 0
+  var probe: MechanismPresentationProbe? = nil
   @State private var surfaces: MechanismSurfaces?
   @State private var message = ""
   @State private var showHiddenGroups = false
   @State private var capture = MechanismCapture()
   var body: some View {
     MechanismSceneView(
-      model: model, fraction: fraction, focus: focus, surfaces: surfaces,
+      model: model, fraction: fraction, focus: focus, ticket: ticket, probe: probe, surfaces: surfaces,
       showHiddenGroups: showHiddenGroups,
       capture: capture
     )
@@ -148,11 +148,10 @@ struct MechanismPreview: View {
       surfaces = nil
       message = ""
       guard MechanismMeshData.isNeeded(model.inventory) else { return }
-      let packed = model.packed
-      let location = model.workingDocument
+      let input = model
       message = "Loading mesh geometry…"
       do {
-        let data = try await Task.detached { try MechanismMeshData.load(packed, near: location) }.value
+        let data = try await Task.detached { try MechanismMeshData.load(input) }.value
         try Task.checkCancellation()
         surfaces = MechanismSurfaces(data)
         message = ""
@@ -167,6 +166,8 @@ struct MechanismSceneView: NSViewRepresentable {
   let model: MechanismRecord
   let fraction: Double
   var focus: LogFocus? = nil
+  var ticket = 0
+  var probe: MechanismPresentationProbe? = nil
   let surfaces: MechanismSurfaces?
   var showHiddenGroups = false
   var capture: MechanismCapture?
@@ -177,11 +178,17 @@ struct MechanismSceneView: NSViewRepresentable {
     var nodes = [SCNNode]()
     var inventory = ""
     var rows: [Substring] = []
+    var observer: MechanismFrameObserver?
     var initialized = false
   }
   func makeCoordinator() -> Coordinator { Coordinator() }
   func makeNSView(context: Context) -> SCNView {
     let view = Self.sceneView()
+    if let probe {
+      let observer = MechanismFrameObserver(probe)
+      context.coordinator.observer = observer
+      view.delegate = observer
+    }
     capture?.view = view
     return view
   }
@@ -264,6 +271,7 @@ struct MechanismSceneView: NSViewRepresentable {
     }
     let frame = min(
       frames.count / bytes - 1, Int(Double(frames.count / bytes - 1) * max(0, min(1, fraction))))
+    var moved = false
     frames.withUnsafeBytes { raw in
       func val(_ i: Int) -> Float {
         raw.loadUnaligned(fromByteOffset: frame * bytes + 4 * i, as: Float.self)
@@ -278,10 +286,21 @@ struct MechanismSceneView: NSViewRepresentable {
           highlighted && node.name != "ground-plane"
           ? NSColor.systemOrange.withAlphaComponent(0.65) : NSColor.black
         let i = 1 + g * 7
+        if c.observer != nil, ticket != 0, frame > 0, !moved, !node.isHidden, node.childNodes.first?.geometry != nil {
+          func initial(_ j: Int) -> Float { raw.loadUnaligned(fromByteOffset: 4 * j, as: Float.self) }
+          let delta = SIMD3(val(i)-initial(i), val(i+1)-initial(i+1), val(i+2)-initial(i+2))
+          let q = SIMD4(val(i+3),val(i+4),val(i+5),val(i+6))
+          let q0 = SIMD4(initial(i+3),initial(i+4),initial(i+5),initial(i+6))
+          moved = simd_length_squared(delta) > 1e-14 || min(simd_length_squared(q-q0),simd_length_squared(q+q0)) > 1e-14
+        }
         node.simdPosition = SIMD3(val(i), val(i + 1), val(i + 2))
         node.simdOrientation = simd_quatf(
           ix: val(i + 4), iy: val(i + 5), iz: val(i + 6), r: val(i + 3))
       }
+    }
+    if let observer = c.observer, v.window?.isVisible == true, !v.visibleRect.isEmpty,
+       surfaces != nil || !MechanismMeshData.isNeeded(model.inventory) {
+      observer.updated(ticket, moved: moved)
     }
     if !c.initialized {
       var low = SIMD3<Float>(repeating: .infinity)
@@ -361,7 +380,7 @@ extension MechanismSceneView {
     }
     let surfaces =
       try MechanismMeshData.isNeeded(model.inventory)
-      ? MechanismSurfaces(MechanismMeshData.load(model.packed, near: model.workingDocument ?? url)) : nil
+      ? MechanismSurfaces(MechanismMeshData.load(model)) : nil
     let preview = Self(model: model, fraction: fraction, focus: focus, surfaces: surfaces)
     let view = sceneView()
     preview.updateScene(view, Coordinator())
