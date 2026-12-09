@@ -5,7 +5,13 @@ import SwiftUI
 
 // The desktop probe stamps real draw callbacks. It never advances playback.
 final class MechanismPresentationProbe: @unchecked Sendable {
+  // Set only for an untimed calibration of the actual Metal drawable.
+  let captureFolder: URL?
+  init(captureFolder: URL? = nil) { self.captureFolder = captureFolder }
   private let lock = NSLock()
+  private var captured = Set<String>()
+  func savedFrame(_ name: String) { lock.withLock { _ = captured.insert(name) } }
+  var calibrationComplete: Bool { lock.withLock { captured == ["rest","rest-control","motion"] } }
   private var generation = 0
   private var start: UInt64 = 0
   private var motion: Double?, force: Double?
@@ -47,17 +53,51 @@ final class MechanismPresentationProbe: @unchecked Sendable {
 }
 
 final class MechanismFrameObserver: NSObject, SCNSceneRendererDelegate {
-  let probe: MechanismPresentationProbe
+  let probe: MechanismPresentationProbe?
+  weak var viewport: MechanismViewport?
   private let lock = NSLock()
-  private var pending: (Int,Bool)?
-  private var rendering: (Int,Bool)?
-  init(_ probe: MechanismPresentationProbe) { self.probe = probe }
-  func updated(_ ticket: Int, moved: Bool) { lock.withLock { pending = (ticket,moved) } }
+  private struct Frame {
+    var ticket: Int
+    var moved: Bool
+    var reveal: Int?
+  }
+  private var pending: Frame?
+  private var rendering: Frame?
+  init(_ probe: MechanismPresentationProbe?, viewport: MechanismViewport) {
+    self.probe = probe
+    self.viewport = viewport
+  }
+  func updated(_ ticket: Int, moved: Bool, reveal: Int? = nil) {
+    lock.withLock { pending = Frame(ticket: ticket, moved: moved, reveal: reveal) }
+  }
   func renderer(_ renderer: SCNSceneRenderer, willRenderScene scene: SCNScene, atTime time: TimeInterval) {
     lock.withLock { rendering = pending }
   }
   func renderer(_ renderer: SCNSceneRenderer, didRenderScene scene: SCNScene, atTime time: TimeInterval) {
-    if let current = lock.withLock({ rendering }) { probe.rendered(current.0, moved: current.1) }
+    guard let frame = lock.withLock({ rendering }) else { return }
+    if let id = frame.reveal {
+      DispatchQueue.main.async { [weak viewport] in viewport?.yieldToScene(id) }
+    } else {
+      probe?.rendered(frame.ticket, moved: frame.moved)
+    }
+  }
+}
+
+// The live preview belongs to the document window. Publishing a completed
+// run here lets AppKit draw it before SwiftUI lays out the inspector again.
+@MainActor final class MechanismDisplay {
+  var runPending = false
+  weak var strip: MechanismForceStrip.Strip?
+  weak var scene: MechanismSceneView.Coordinator?
+
+  func present(_ record: MechanismRecord, samples: [Double], fraction: Double, ticket: Int) {
+    if let strip, strip.window?.isVisible == true, !strip.visibleRect.isEmpty {
+      strip.samples = samples
+      strip.ticket = ticket
+      strip.needsDisplay = true
+      strip.displayIfNeeded()
+    }
+    scene?.drawRun?(record, fraction, ticket)
   }
 }
 
@@ -65,6 +105,7 @@ struct MechanismForceStrip: NSViewRepresentable {
   let samples: [Double]
   let ticket: Int
   let probe: MechanismPresentationProbe?
+  let display: MechanismDisplay
   final class Strip: NSView {
     var samples = [Double](), ticket = 0
     weak var probe: MechanismPresentationProbe?
@@ -89,13 +130,14 @@ struct MechanismForceStrip: NSViewRepresentable {
       view.samples = samples; view.ticket = ticket; view.needsDisplay = true
     }
     view.probe = probe
+    display.strip = view
   }
 }
 
 
 @MainActor
 func benchmarkMechanismWindow(_ args: [String]) throws {
-  guard args.count == 5, let pairs = Int(args[3]), (1...100).contains(pairs), var seed = UInt64(args[4]) else {
+  guard (args.count == 5 || (args.count == 6 && args[3] == "1")), let pairs = Int(args[3]), (1...100).contains(pairs), var seed = UInt64(args[4]) else {
     throw NetworkError("Expected document, result file, desktop pair count and seed.")
   }
   let document = try BenchProject.read(URL(fileURLWithPath: args[1]))
@@ -118,7 +160,9 @@ func benchmarkMechanismWindow(_ args: [String]) throws {
         var copy = document
         copy.mechanism!.backend = arm
         copy.mechanism!.solverRevision = 5
-        let probe = MechanismPresentationProbe()
+        let folder = args.count == 6 ? URL(fileURLWithPath: args[5]).appendingPathComponent(arm) : nil
+        if let folder { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let probe = MechanismPresentationProbe(captureFolder: folder)
         let editor = BenchWindow(copy, name: copy.mechanism!.name, probe: probe)
         windows[arm] = editor; probes[arm] = probe
         editor.present()
@@ -140,6 +184,9 @@ func benchmarkMechanismWindow(_ args: [String]) throws {
           for _ in 0..<250 {
             if probe.timings["first_motion_ms"] != nil && probe.timings["first_force_trace_ms"] != nil { break }
             try await Task.sleep(for: .milliseconds(12))
+          }
+          if block == 0, probe.captureFolder != nil, !probe.calibrationComplete {
+            throw NetworkError("Could not read all three calibration images from the Metal surface.")
           }
           var row: [String:Any] = probe.timings
           row["backend"] = arm; row["block"] = block

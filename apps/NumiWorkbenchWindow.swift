@@ -133,6 +133,7 @@ private func numiPlayTrajectory(from initial: Double, seconds: Double, update: (
 private struct MechanismPlayer: View {
   let model: MechanismRecord
   let playback: MechanismPlayback
+  let display: MechanismDisplay
   @Binding var focus: LogFocus?
   @Binding var focusedScore: ChannelScore?
   let ticket: Int
@@ -140,7 +141,7 @@ private struct MechanismPlayer: View {
 
   var body: some View {
     VStack {
-      MechanismPreview(model: model, fraction: playback.fraction, focus: focus, ticket: ticket, probe: probe).frame(
+      MechanismPreview(model: model, fraction: playback.fraction, focus: focus, ticket: ticket, probe: probe, display: display).frame(
         minHeight: 150, maxHeight: 250
       )
       HStack {
@@ -178,6 +179,7 @@ private struct MechanismPlayer: View {
 private struct BenchView: View {
   @State var doc: BenchProject
   let probe: MechanismPresentationProbe?
+  @State private var display = MechanismDisplay()
   @State private var displayedRun = 0
   @State private var forceSamples = [Double]()
   @State private var signalNames = [String]()
@@ -344,31 +346,54 @@ private struct BenchView: View {
     _ proposed: BenchProject? = nil, selectingTrial: Int? = nil, playbackTicket: Int? = nil,
     _ action: @escaping @Sendable (BenchProject) throws -> BenchProject
   ) {
+    guard !busy, !display.runPending else { return }
     let input = proposed ?? doc
-    let work = Task.detached(priority: .userInitiated) { try action(input) }
-    busy = true
-    Task {
+    func finish(_ result: Result<BenchProject, Error>) {
       do {
-        doc = try await work.value
+        let completed = try result.get()
         if let playbackTicket { probe?.phase(playbackTicket, "result_ready_ms") }
+        doc = completed
         if let selectingTrial { trial = selectingTrial }
         if let p = doc.lift?.parameters { advanced = p }
         changed = false
         status = "Run complete"
+        let editedSteps = durationSteps
         refreshRecording()
+        if playbackTicket != nil, editedSteps != input.mechanism?.steps { durationSteps = editedSteps }
         refresh()
-        if let playbackTicket, doc.mechanism != nil {
+        if let playbackTicket, let model = completed.mechanism {
           displayedRun = playbackTicket
           probe?.phase(playbackTicket, "plots_ready_ms")
-          let count = min(100, doc.mechanism?.steps ?? 100)
-          mechanismPlayback.fraction = min(1, (1.0 / Double(max(1, count))).nextUp)
-          mechanismPlayback.playing = mechanismPlayback.fraction < 1
+          let count = min(100, model.steps)
+          let first = min(1, (1.0 / Double(max(1, count))).nextUp)
+          display.present(model, samples: forceSamples, fraction: first, ticket: playbackTicket)
+          mechanismPlayback.fraction = first
+          mechanismPlayback.playing = first < 1
+          updateDirty()
         }
       } catch { status = error.localizedDescription }
       busy = false
     }
+    let work = Task.detached(priority: .userInitiated) { Result { try action(input) } }
+    var progress: Task<Void, Never>?
+    if playbackTicket != nil {
+      display.runPending = true
+      // Fast actions can publish straight into the two native views. Show
+      // progress only when there is time for the user to see it.
+      progress = Task {
+        do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+        busy = true
+      }
+    } else { busy = true }
+    Task {
+      let result = await work.value
+      progress?.cancel()
+      display.runPending = false
+      finish(result)
+    }
   }
   private func run(_ fitting: Bool = false, fitCurrent: Bool = false, fitStopCurrent: Bool = false, proposed: BenchProject? = nil, selectingTrial: Int? = nil) {
+    guard !busy, !display.runPending else { return }
     let ticket = doc.mechanism == nil ? nil : (probe?.begin() ?? displayedRun + 1)
     var saved = proposed ?? doc
     if var lift = saved.lift {
@@ -743,12 +768,12 @@ private struct BenchView: View {
             if !forceSamples.isEmpty {
               HStack {
                 Text("Contact normal force").font(.caption)
-                MechanismForceStrip(samples: forceSamples, ticket: displayedRun, probe: probe).frame(height: 30)
+                MechanismForceStrip(samples: forceSamples, ticket: displayedRun, probe: probe, display: display).frame(height: 30)
                 Text("Peak " + (forceSamples.max() ?? 0).formatted(.number.precision(.significantDigits(1...4))) + " N").monospacedDigit()
               }.accessibilityElement(children: .combine)
             }
             if mech.poses != nil {
-              MechanismPlayer(model: mech, playback: mechanismPlayback, focus: $focus,
+              MechanismPlayer(model: mech, playback: mechanismPlayback, display: display, focus: $focus,
                 focusedScore: $focusedScore, ticket: displayedRun, probe: probe)
                 .id("mechanism-preview")
             }

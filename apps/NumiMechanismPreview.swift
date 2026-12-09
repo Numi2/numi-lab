@@ -118,6 +118,7 @@ struct MechanismPreview: View {
   var focus: LogFocus? = nil
   var ticket = 0
   var probe: MechanismPresentationProbe? = nil
+  var display: MechanismDisplay? = nil
   @State private var surfaces: MechanismSurfaces?
   @State private var message = ""
   @State private var showHiddenGroups = false
@@ -126,7 +127,7 @@ struct MechanismPreview: View {
     MechanismSceneView(
       model: model, fraction: fraction, focus: focus, ticket: ticket, probe: probe, surfaces: surfaces,
       showHiddenGroups: showHiddenGroups,
-      capture: capture
+      capture: capture, display: display
     )
     .overlay(alignment: .topLeading) {
       if !message.isEmpty {
@@ -172,6 +173,7 @@ struct MechanismSceneView: NSViewRepresentable {
   let surfaces: MechanismSurfaces?
   var showHiddenGroups = false
   var capture: MechanismCapture?
+  var display: MechanismDisplay? = nil
   final class Coordinator {
     var surfaces: MechanismSurfaces?
     var marker: SCNNode?
@@ -179,8 +181,10 @@ struct MechanismSceneView: NSViewRepresentable {
     var nodes = [SCNNode]()
     var inventory = ""
     var rows: [Substring] = []
+    var drawRun: ((MechanismRecord, Double, Int) -> Void)?
     var observer: MechanismFrameObserver?
     var initialized = false
+    var moved = false
     var lastFrames: Data?
     var lastFrame = -1
     var lastTicket = -1
@@ -190,16 +194,17 @@ struct MechanismSceneView: NSViewRepresentable {
   func makeCoordinator() -> Coordinator { Coordinator() }
   func makeNSView(context: Context) -> SCNView {
     let view = Self.sceneView()
-    if let probe {
-      let observer = MechanismFrameObserver(probe)
+    if display != nil {
+      view.prepareImmediateFrame(capturing: probe?.captureFolder != nil)
+      let observer = MechanismFrameObserver(probe, viewport: view)
       context.coordinator.observer = observer
       view.delegate = observer
     }
     capture?.view = view
     return view
   }
-  static func sceneView() -> SCNView {
-    let v = SCNView()
+  static func sceneView() -> MechanismViewport {
+    let v = MechanismViewport()
     v.scene = SCNScene()
     v.allowsCameraControl = true
     v.autoenablesDefaultLighting = true
@@ -208,9 +213,34 @@ struct MechanismSceneView: NSViewRepresentable {
     return v
   }
   func updateNSView(_ v: SCNView, context: Context) {
-    updateScene(v, context.coordinator)
+    let coordinator = context.coordinator
+    if let display {
+      display.scene = coordinator
+      let surfaces = self.surfaces, hidden = showHiddenGroups, observer = probe
+      coordinator.drawRun = { [weak v, weak coordinator] record, fraction, ticket in
+        guard let v, let coordinator, v.window?.isVisible == true, !v.visibleRect.isEmpty else { return }
+        let capture = ticket == 1 ? observer?.captureFolder : nil
+        if let capture, let view = v as? MechanismViewport {
+          let rest = Self(model: record, fraction: 0, ticket: 0, probe: observer,
+                          surfaces: surfaces, showHiddenGroups: hidden)
+          rest.updateScene(v, coordinator, immediate: true)
+          SCNTransaction.flush()
+          _ = view.drawImmediate(ticket: 0, moved: false, probe: observer, capture: capture.appendingPathComponent("rest"))
+          _ = view.drawImmediate(ticket: 0, moved: false, probe: observer, capture: capture.appendingPathComponent("rest-control"))
+        }
+        let preview = Self(model: record, fraction: fraction, ticket: ticket, probe: observer,
+                           surfaces: surfaces, showHiddenGroups: hidden)
+        preview.updateScene(v, coordinator, immediate: true)
+        SCNTransaction.flush()
+        if let view = v as? MechanismViewport,
+           view.drawImmediate(ticket: ticket, moved: coordinator.moved, probe: observer, capture: capture?.appendingPathComponent("motion")) { return }
+        coordinator.observer?.updated(ticket, moved: coordinator.moved)
+        v.displayIfNeeded()
+      }
+    }
+    updateScene(v, coordinator)
   }
-  func updateScene(_ v: SCNView, _ c: Coordinator) {
+  func updateScene(_ v: SCNView, _ c: Coordinator, immediate: Bool = false) {
     if c.inventory != model.inventory {
       c.rows = model.inventory.split(separator: "\n").filter { $0.hasPrefix("geom\t") }
     }
@@ -301,7 +331,7 @@ struct MechanismSceneView: NSViewRepresentable {
             highlighted.contains(g) ? NSColor.systemOrange.withAlphaComponent(0.65) : NSColor.black
         }
         let i = 1 + g * 7
-        if c.observer != nil, ticket != 0, frame > 0, !moved, !node.isHidden, node.childNodes.first?.geometry != nil {
+        if probe != nil, ticket != 0, frame > 0, !moved, !node.isHidden, node.childNodes.first?.geometry != nil {
           func initial(_ j: Int) -> Float { raw.loadUnaligned(fromByteOffset: 4 * j, as: Float.self) }
           let delta = SIMD3(val(i)-initial(i), val(i+1)-initial(i+1), val(i+2)-initial(i+2))
           let q = SIMD4(val(i+3),val(i+4),val(i+5),val(i+6))
@@ -313,12 +343,15 @@ struct MechanismSceneView: NSViewRepresentable {
           ix: val(i + 4), iy: val(i + 5), iz: val(i + 6), r: val(i + 3))
       }
     }
+    c.moved = moved
     c.highlighted = highlighted
     if let observer = c.observer, surfaces != nil || !MechanismMeshData.isNeeded(model.inventory) {
       // A small mesh can finish before AppKit attaches the view to its window.
       // Arm the initial frame here. A measured motion must be in the visible view.
       if ticket == 0 || (v.window?.isVisible == true && !v.visibleRect.isEmpty) {
-        observer.updated(ticket, moved: moved)
+        // The ordinary layer is underneath the direct frame until handoff.
+        let reveal = (v as? MechanismViewport)?.activePulse
+        observer.updated(ticket, moved: moved && !immediate && reveal == nil, reveal: immediate ? nil : reveal)
       }
     }
     v.needsDisplay = true
