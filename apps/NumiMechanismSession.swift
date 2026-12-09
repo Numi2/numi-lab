@@ -134,4 +134,3 @@ final class MechanismSession: @unchecked Sendable {
     return try action(current.directory, current.command)
   }
 }
-

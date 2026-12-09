@@ -156,4 +156,3 @@ func benchmarkMechanismWindow(_ args: [String]) throws {
   app.run()
   if let failure { throw failure }
 }
-

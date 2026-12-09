@@ -112,6 +112,69 @@ private struct PlotPoint: Identifiable {
   var value: Double
   var series: String
 }
+@MainActor @Observable
+private final class MechanismPlayback {
+  var fraction = 0.0
+  var playing = false
+}
+
+@MainActor
+private func numiPlayTrajectory(from initial: Double, seconds: Double, update: (Double) -> Void) async {
+  guard seconds > 0 else { return }
+  let start = ProcessInfo.processInfo.systemUptime
+  while !Task.isCancelled {
+    let fraction = min(1, initial + (ProcessInfo.processInfo.systemUptime - start) / seconds)
+    update(fraction)
+    if fraction >= 1 { return }
+    do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
+  }
+}
+
+private struct MechanismPlayer: View {
+  let model: MechanismRecord
+  let playback: MechanismPlayback
+  @Binding var focus: LogFocus?
+  @Binding var focusedScore: ChannelScore?
+  let ticket: Int
+  let probe: MechanismPresentationProbe?
+
+  var body: some View {
+    VStack {
+      MechanismPreview(model: model, fraction: playback.fraction, focus: focus, ticket: ticket, probe: probe).frame(
+        minHeight: 150, maxHeight: 250
+      )
+      HStack {
+        Button(playback.playing ? "Pause" : "Play") {
+          if !playback.playing && playback.fraction >= 1 { playback.fraction = 0 }
+          focus = nil
+          focusedScore = nil
+          playback.playing.toggle()
+        }
+        Slider(
+          value: Binding(
+            get: { playback.fraction },
+            set: {
+              playback.fraction = $0
+              focus = nil
+              focusedScore = nil
+              playback.playing = false
+            }), in: 0...1
+        )
+        .accessibilityLabel("Mechanism replay time")
+        Text(playback.fraction.formatted(.percent.precision(.fractionLength(0))))
+      }
+    }
+    .task(id: "\(playback.playing)-\(ticket)") {
+      guard playback.playing, let header = model.inventory.prefix(while: { $0 != "\n" }).split(separator: "\t").last,
+            let step = Double(header) else { return }
+      await numiPlayTrajectory(from: playback.fraction, seconds: step * Double(model.steps)) {
+        playback.fraction = $0
+        if $0 >= 1 { playback.playing = false }
+      }
+    }
+  }
+}
+
 private struct BenchView: View {
   @State var doc: BenchProject
   let probe: MechanismPresentationProbe?
@@ -144,6 +207,7 @@ private struct BenchView: View {
   @State private var bodyID = 0
   @State private var backend = "projected"
   @State private var selectedQ = 0
+  @State private var mechanismPlayback = MechanismPlayback()
   @State private var fraction = 0.0
   @State private var playing = false
   @State private var heightBounds = 0.0...1.0
@@ -155,6 +219,7 @@ private struct BenchView: View {
   private func refreshRecording() {
     focus = nil
     focusedScore = nil
+    mechanismPlayback.playing = false
     playing = false
     if let m = doc.mechanism, m.recording != nil {
       sweepParameter = .mass
@@ -198,9 +263,9 @@ private struct BenchView: View {
   }
   private func inspect(_ j: Int) {
     guard let a = analysis, let f = a.focus(j) else { return }
-    playing = false
+    mechanismPlayback.playing = false
     let score = a.scores[j]
-    fraction = Double(score.step ?? 0) / Double(a.data.steps)
+    mechanismPlayback.fraction = Double(score.step ?? 0) / Double(a.data.steps)
     focus = f
     focusedScore = score
   }
@@ -296,8 +361,8 @@ private struct BenchView: View {
           displayedRun = playbackTicket
           probe?.phase(playbackTicket, "plots_ready_ms")
           let count = min(100, doc.mechanism?.steps ?? 100)
-          fraction = min(1, (1.0 / Double(max(1, count))).nextUp)
-          playing = fraction < 1
+          mechanismPlayback.fraction = min(1, (1.0 / Double(max(1, count))).nextUp)
+          mechanismPlayback.playing = mechanismPlayback.fraction < 1
         }
       } catch { status = error.localizedDescription }
       busy = false
@@ -683,29 +748,9 @@ private struct BenchView: View {
               }.accessibilityElement(children: .combine)
             }
             if mech.poses != nil {
-              MechanismPreview(model: mech, fraction: fraction, focus: focus, ticket: displayedRun, probe: probe).frame(
-                minHeight: 150, maxHeight: 250
-              ).id("mechanism-preview")
-              HStack {
-                Button(playing ? "Pause" : "Play") {
-                  if !playing && fraction >= 1 { fraction = 0 }
-                  focus = nil
-                  focusedScore = nil
-                  playing.toggle()
-                }
-                Slider(
-                  value: Binding(
-                    get: { fraction },
-                    set: {
-                      fraction = $0
-                      focus = nil
-                      focusedScore = nil
-                      playing = false
-                    }), in: 0...1
-                )
-                .accessibilityLabel("Mechanism replay time")
-                Text(fraction.formatted(.percent.precision(.fractionLength(0))))
-              }
+              MechanismPlayer(model: mech, playback: mechanismPlayback, focus: $focus,
+                focusedScore: $focusedScore, ticket: displayedRun, probe: probe)
+                .id("mechanism-preview")
             }
 
             if let s = focusedScore, let step = s.step, let t = s.modelTime, let log = s.logTime {
@@ -731,7 +776,7 @@ private struct BenchView: View {
               }.font(.callout).textSelection(.enabled)
             }
             if let analysis {
-              RecordedSignalsView(analysis: analysis, fraction: fraction) { j in
+              RecordedSignalsView(analysis: analysis, fraction: mechanismPlayback.fraction) { j in
                 inspect(j)
                 withAnimation { proxy.scrollTo("mechanism-preview", anchor: .top) }
               }
@@ -840,28 +885,12 @@ private struct BenchView: View {
         }.padding(22)
       }
     }.disabled(busy)
-      .task(id: "\(playing)-\(displayedRun)") {
-        guard playing else { return }
-        let length: Double
-        if let l = doc.lift, l.trials.indices.contains(trial) {
-          length = l.trials[trial].samples.last?.t ?? 0
-        } else if let m = doc.mechanism, let first = m.inventory.split(separator: "\n").first,
-          let dt = Double(first.components(separatedBy: "\t").last ?? "")
-        {
-          length = dt * Double(m.steps)
-        } else {
-          return
-        }
-        guard length > 0 else { return }
-        let initial = fraction
-        let start = ProcessInfo.processInfo.systemUptime
-        while !Task.isCancelled {
-          fraction = min(1, initial + (ProcessInfo.processInfo.systemUptime - start) / length)
-          if fraction >= 1 {
-            playing = false
-            return
-          }
-          do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
+      .task(id: playing) {
+        guard playing, let lift = doc.lift, lift.trials.indices.contains(trial),
+              let length = lift.trials[trial].samples.last?.t else { return }
+        await numiPlayTrajectory(from: fraction, seconds: length) {
+          fraction = $0
+          if $0 >= 1 { playing = false }
         }
       }.sheet(isPresented: $mapOpen) { mapSheet }
       .sheet(item: $draft) { d in RecordingSheet(d, apply: attach) }
