@@ -693,7 +693,13 @@ func numiDocumentWorkspace(near document: URL?) throws -> URL {
             // Read-only study media can still run using the user's temporary directory.
         }
     }
-    let folder = manager.temporaryDirectory.appendingPathComponent("numi-study-" + UUID().uuidString, isDirectory: true)
+    // Foundation can cache the login temp directory on macOS. Respect the
+    // process scratch volume when a launcher explicitly supplies TMPDIR.
+    let root = ProcessInfo.processInfo.environment["TMPDIR"].flatMap { path in
+        path.hasPrefix("/") && manager.isWritableFile(atPath: path)
+            ? URL(fileURLWithPath: path, isDirectory: true) : nil
+    } ?? manager.temporaryDirectory
+    let folder = root.appendingPathComponent("numi-study-" + UUID().uuidString, isDirectory: true)
     try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     return folder
 }

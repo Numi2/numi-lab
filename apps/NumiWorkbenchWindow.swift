@@ -33,8 +33,9 @@ final class BenchWindow: NSObject, NSWindowDelegate {
 
   func clickMechanismRun() -> Bool {
     guard let button = identifiedView("mechanism.run") as? NSButton, button.isEnabled, !button.visibleRect.isEmpty else { return false }
-    button.performClick(nil)
-    return true
+    // Dispatch the same control action as mouse-up. performClick additionally
+    // animates a synthetic button flash on the main thread.
+    return button.sendAction(button.action, to: button.target)
   }
   func checkLiftReadings(_ lift: LiftRecord) async -> Bool {
     guard let trial = lift.trials.first, let peak = lift.score(0, 0)?.worstSample else { return false }
