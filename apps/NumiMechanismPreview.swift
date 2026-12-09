@@ -26,6 +26,7 @@ struct MechanismMeshData {
   static func load(_ model: MechanismRecord) throws -> Self {
     try model.session.perform(model.packed, inventory: model.inventory) { dir, command in
       let output = dir.appending(path: "preview.bin")
+      defer { try? FileManager.default.removeItem(at: output) }
       _ = try command(["--preview-meshes", "-", output.path])
       return try Self(Data(contentsOf: output))
     }
@@ -180,6 +181,11 @@ struct MechanismSceneView: NSViewRepresentable {
     var rows: [Substring] = []
     var observer: MechanismFrameObserver?
     var initialized = false
+    var lastFrames: Data?
+    var lastFrame = -1
+    var lastTicket = -1
+    var lastShowHiddenGroups = false
+    var highlighted = Set<Int>()
   }
   func makeCoordinator() -> Coordinator { Coordinator() }
   func makeNSView(context: Context) -> SCNView {
@@ -220,6 +226,7 @@ struct MechanismSceneView: NSViewRepresentable {
       c.nodes = []
       c.inventory = model.inventory
       c.initialized = false
+      c.highlighted.removeAll()
       for (index, row) in info.enumerated() {
         let f = row.components(separatedBy: "\t")
         guard f.count >= 14 else { return }
@@ -271,6 +278,14 @@ struct MechanismSceneView: NSViewRepresentable {
     }
     let frame = min(
       frames.count / bytes - 1, Int(Double(frames.count / bytes - 1) * max(0, min(1, fraction))))
+    // Status and plot updates can reevaluate the window without advancing the scene.
+    if focus == nil, c.initialized, c.lastFrame == frame, c.lastTicket == ticket,
+       c.lastShowHiddenGroups == showHiddenGroups, c.lastFrames == frames { return }
+    c.lastFrames = focus == nil ? frames : nil
+    c.lastFrame = frame
+    c.lastTicket = ticket
+    c.lastShowHiddenGroups = showHiddenGroups
+    let highlighted = focus?.geoms ?? []
     var moved = false
     frames.withUnsafeBytes { raw in
       func val(_ i: Int) -> Float {
@@ -280,11 +295,11 @@ struct MechanismSceneView: NSViewRepresentable {
         if let surfaces, g < surfaces.instances.count {
           node.isHidden = surfaces.instances[g].group >= 3 && !showHiddenGroups
         }
-        let highlighted = focus?.geoms.contains(g) == true
         if let hit = focus?.contact, g == hit.a || g == hit.b { node.isHidden = false }
-        node.childNodes.first?.geometry?.firstMaterial?.emission.contents =
-          highlighted && node.name != "ground-plane"
-          ? NSColor.systemOrange.withAlphaComponent(0.65) : NSColor.black
+        if highlighted.contains(g) != c.highlighted.contains(g), node.name != "ground-plane" {
+          node.childNodes.first?.geometry?.firstMaterial?.emission.contents =
+            highlighted.contains(g) ? NSColor.systemOrange.withAlphaComponent(0.65) : NSColor.black
+        }
         let i = 1 + g * 7
         if c.observer != nil, ticket != 0, frame > 0, !moved, !node.isHidden, node.childNodes.first?.geometry != nil {
           func initial(_ j: Int) -> Float { raw.loadUnaligned(fromByteOffset: 4 * j, as: Float.self) }
@@ -298,10 +313,15 @@ struct MechanismSceneView: NSViewRepresentable {
           ix: val(i + 4), iy: val(i + 5), iz: val(i + 6), r: val(i + 3))
       }
     }
-    if let observer = c.observer, v.window?.isVisible == true, !v.visibleRect.isEmpty,
-       surfaces != nil || !MechanismMeshData.isNeeded(model.inventory) {
-      observer.updated(ticket, moved: moved)
+    c.highlighted = highlighted
+    if let observer = c.observer, surfaces != nil || !MechanismMeshData.isNeeded(model.inventory) {
+      // A small mesh can finish before AppKit attaches the view to its window.
+      // Arm the initial frame here. A measured motion must be in the visible view.
+      if ticket == 0 || (v.window?.isVisible == true && !v.visibleRect.isEmpty) {
+        observer.updated(ticket, moved: moved)
+      }
     }
+    v.needsDisplay = true
     if !c.initialized {
       var low = SIMD3<Float>(repeating: .infinity)
       var high = -low

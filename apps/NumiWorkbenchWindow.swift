@@ -279,11 +279,12 @@ private struct BenchView: View {
     _ proposed: BenchProject? = nil, selectingTrial: Int? = nil, playbackTicket: Int? = nil,
     _ action: @escaping @Sendable (BenchProject) throws -> BenchProject
   ) {
-    busy = true
     let input = proposed ?? doc
+    let work = Task.detached(priority: .userInitiated) { try action(input) }
+    busy = true
     Task {
       do {
-        doc = try await Task.detached(priority: .userInitiated) { try action(input) }.value
+        doc = try await work.value
         if let playbackTicket { probe?.phase(playbackTicket, "result_ready_ms") }
         if let selectingTrial { trial = selectingTrial }
         if let p = doc.lift?.parameters { advanced = p }

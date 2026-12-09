@@ -110,6 +110,13 @@ final class MechanismSession: @unchecked Sendable {
   private(set) var loadCount = 0
   deinit { worker?.close() }
 
+  func close() {
+    lock.withLock {
+      worker?.close()
+      worker = nil
+    }
+  }
+
   func perform<T>(_ packed: Data, inventory: String, _ action: (URL, ([String]) throws -> String) throws -> T) throws -> T {
     lock.lock()
     defer { lock.unlock() }

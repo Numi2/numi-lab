@@ -110,6 +110,7 @@ func benchmarkMechanismWindow(_ args: [String]) throws {
     var samples = [[String:Any]]()
     defer {
       for window in windows.values { window.window.close() }
+      document.mechanism?.session.close()
       numiStopWindowApplication()
     }
     do {
@@ -126,7 +127,7 @@ func benchmarkMechanismWindow(_ args: [String]) throws {
           if probe.ready { break }
           try await Task.sleep(for: .milliseconds(50))
         }
-        guard probe.ready else { throw NetworkError("The displayed mechanism did not render its initial mesh frame.") }
+        guard probe.ready else { throw NetworkError("The displayed \(arm) mechanism did not render its initial mesh frame.") }
         editor.window.orderOut(nil)
       }
       for block in 0...pairs {
