@@ -26,12 +26,31 @@ class EllipticContactSolve {
   std::vector<Patch> patches;
   std::vector<int> diagonal;
   std::vector<double> product;
+  int frictionPrefix = 0;
+
+  // A joint friction-loss row contains one +1 at the corresponding DOF.
+  void projectRows(double *result, const double *v) const {
+    for (int i = 0; i < frictionPrefix; ++i)
+      result[i] = v[state->efc_id[i]];
+    if (state->nefc > frictionPrefix)
+      mju_mulMatVec(result + frictionPrefix, jacobian + frictionPrefix * nv, v,
+                    state->nefc - frictionPrefix, nv);
+  }
+
   void prepare(const mjData *d) {
+    frictionPrefix = 0;
+    while (frictionPrefix < d->nefc &&
+           d->efc_type[frictionPrefix] == mjCNSTR_FRICTION_DOF)
+      ++frictionPrefix;
+    // Keep the remaining dense rows aligned to the same matrix-kernel tile.
+    frictionPrefix -= frictionPrefix % 8;
     if (patches.size() < static_cast<size_t>(d->nefc))
       patches.resize(d->nefc);
     diagonal.resize(d->nefc);
     product.resize(nv);
-    for (int i = 0; i < d->nefc;) {
+    for (int i = 0; i < frictionPrefix; ++i)
+      diagonal[i] = d->efc_id[i];
+    for (int i = frictionPrefix; i < d->nefc;) {
       if (d->efc_type[i] != mjCNSTR_CONTACT_ELLIPTIC) {
         const double *row = jacobian + i * nv;
         int only = -1;
@@ -207,7 +226,7 @@ class EllipticContactSolve {
     if (H)
       std::copy_n(inertia, nv * nv, H);
     if (fastPath)
-      mju_mulMatVec(residual.data(), jacobian, a, d->nefc, nv);
+      projectRows(residual.data(), a);
     for (int i = 0; i < d->nefc;) {
       const bool cone = d->efc_type[i] == mjCNSTR_CONTACT_ELLIPTIC;
       const int width = cone ? d->contact[d->efc_id[i]].dim : 1;
@@ -290,8 +309,7 @@ class EllipticContactSolve {
 
   double chooseStep(double slope) {
     const auto *d = state;
-    mju_mulMatVec(projectedDirection.data(), jacobian, direction.data(),
-                  d->nefc, nv);
+    projectRows(projectedDirection.data(), direction.data());
     mju_mulMatVec(trial.data(), inertia, direction.data(), nv, nv);
     const double quadratic = mju_dot(direction.data(), trial.data(), nv);
     const double linear =
