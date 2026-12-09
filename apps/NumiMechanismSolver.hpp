@@ -22,7 +22,14 @@ class MechanismSolver {
   std::array<double, maxRows> forces{};
   int previousRows = -1;
   bool sparse;
+  bool optimized;
+  std::array<int, maxRows> coordinate;
+  double velocityProjection(const double *J, const double *a, int i) const {
+    const int axis = optimized ? coordinate[i] : -1;
+    return axis >= 0 ? J[i * n + axis] * a[axis] : dot(J + i * n, a, n);
+  }
   EllipticContactSolve elliptic;
+  MechanismFactor factor;
 
   static double dot(const double *x, const double *y, int size) {
     double sum = 0;
@@ -80,32 +87,68 @@ class MechanismSolver {
       intercept += direction[i] * (dot(row, start.data(), n) - d->qfrc_smooth[i]);
     }
     for (int i = 0; i < d->nefc; ++i) {
-      slopes[i] = dot(J + i*n, direction.data(), n);
-      intercepts[i] = d->efc_aref[i] - dot(J + i*n, start.data(), n);
+      slopes[i] = velocityProjection(J, direction.data(), i);
+      intercepts[i] = d->efc_aref[i] - velocityProjection(J, start.data(), i);
     }
-    auto derivative = [&](double t) {
-      double value = intercept + t*slope;
+    if (!optimized) {
+      auto derivative = [&](double t) {
+        double value = intercept + t * slope;
+        for (int i = 0; i < d->nefc; ++i) {
+          const double raw = (intercepts[i] - t * slopes[i]) * d->efc_D[i];
+          value -= slopes[i] * force(d, i, classify(d, i, raw), raw);
+        }
+        return value;
+      };
+      if (derivative(1) <= 0)
+        return;
+      double lo = 0, hi = 1;
+      for (int i = 0; i < 40; ++i) {
+        const double t = (lo + hi) * .5;
+        if (derivative(t) <= 0)
+          lo = t;
+        else
+          hi = t;
+      }
+      for (int i = 0; i < n; ++i)
+        target[i] = start[i] + ((lo + hi) * .5) * direction[i];
+      return;
+    }
+    auto derivative = [&](double t, double &curvature) {
+      double value = intercept + t * slope;
+      curvature = slope;
       for (int i = 0; i < d->nefc; ++i) {
-        const double raw = (intercepts[i] - t*slopes[i]) * d->efc_D[i];
-        value -= slopes[i] * force(d, i, classify(d, i, raw), raw);
+        const double raw = (intercepts[i] - t * slopes[i]) * d->efc_D[i];
+        const auto face = classify(d, i, raw);
+        value -= slopes[i] * force(d, i, face, raw);
+        if (face == elastic)
+          curvature += slopes[i] * slopes[i] * d->efc_D[i];
       }
       return value;
     };
-    if (derivative(1) <= 0) return;
-    double lo = 0, hi = 1;
-    for (int i = 0; i < 40; ++i) {
-      const double t = (lo + hi) * .5;
-      if (derivative(t) <= 0) lo = t;
-      else hi = t;
+    double curvature, lo = 0, hi = 1, t = 1, value = derivative(1, curvature);
+    if (value <= 0)
+      return;
+    for (int j = 0; j < 48; ++j) {
+      if (value < 0)
+        lo = t;
+      else
+        hi = t;
+      const double next = t - value / curvature;
+      if (std::abs(t - next) <= 1e-13 || hi - lo <= 1e-13)
+        break;
+      t = (next > lo && next < hi) ? next : .5 * (lo + hi);
+      value = derivative(t, curvature);
     }
-    for (int i = 0; i < n; ++i) target[i] = start[i] + ((lo + hi) * .5) * direction[i];
+    for (int i = 0; i < n; ++i)
+      target[i] = start[i] + t * direction[i];
   }
 
 public:
-  int iterations = 0, fallbacks = 0, dampedSteps = 0;
-  explicit MechanismSolver(const mjModel *model)
+  int iterations = 0, fallbacks = 0, dampedSteps = 0, coneRetries = 0;
+  explicit MechanismSolver(const mjModel *model, bool useOptimized = true)
       : m(model), n(model->nv), mass(n * n), hessian(n * n), rhs(n),
-        response(n), sparse(mj_isSparse(model)), elliptic(n) {}
+        response(n), sparse(mj_isSparse(model)), optimized(useOptimized),
+        elliptic(model), factor(model) {}
   // New runs safeguard cycling faces. Historical replays retain their iteration budget.
   bool solve(mjData *d, bool observe, double &normal, bool safeguard = false,
              bool exportContactForces = false) {
@@ -125,7 +168,17 @@ public:
         std::find(d->efc_type, d->efc_type + count, mjCNSTR_CONTACT_ELLIPTIC) != d->efc_type + count;
     if (hasCone) {
       mj_fullM(m, d, mass.data());
-      if (!elliptic.solve(d, J, mass.data(), hessian.data(), forces.data(), iterations)) {
+      bool solved = elliptic.solve(d, J, mass.data(), hessian.data(), forces.data(), iterations,
+                                   optimized, !(m->opt.disableflags & mjDSBL_WARMSTART));
+      if (!solved && optimized) {
+        // A discontinuous contact change can invalidate the warm start. Retry
+        // from smooth acceleration using the previous independent solve.
+        ++coneRetries;
+        mju_copy(d->qacc, d->qacc_smooth, n);
+        solved = elliptic.solve(d, J, mass.data(), hessian.data(), forces.data(), iterations,
+                                false, false);
+      }
+      if (!solved) {
         previousRows = -1;
         ++fallbacks;
         return false;
@@ -139,11 +192,27 @@ public:
         d->qacc[j] += response[j] * forces[0];
       iterations = std::max(iterations, 1);
     } else {
+      if (optimized)
+        for (int i = 0; i < count; ++i) {
+          int axis = -1;
+          // A friction-loss DOF row has a single unit entry in generalized
+          // coordinates.
+          if (d->efc_type[i] == mjCNSTR_FRICTION_DOF)
+            axis = d->efc_id[i];
+          else if (d->efc_type[i] == mjCNSTR_LIMIT_JOINT) {
+            const int id = d->efc_id[i];
+            if (m->jnt_type[id] == mjJNT_SLIDE ||
+                m->jnt_type[id] == mjJNT_HINGE)
+              axis = m->jnt_dofadr[id];
+          }
+          coordinate[i] = axis;
+        }
       if (previousRows != count) {
         for (int i = 0; i < count; ++i)
-          region[i] = classify(d, i,
-                               (d->efc_aref[i] - dot(J + i * n, d->qacc, n)) *
-                                   d->efc_D[i]);
+          region[i] =
+              classify(d, i,
+                       (d->efc_aref[i] - velocityProjection(J, d->qacc, i)) *
+                           d->efc_D[i]);
       }
       mj_fullM(m, d, mass.data());
       bool converged = false;
@@ -163,6 +232,14 @@ public:
           const double *row = J + n * i;
           const double gain = d->efc_D[i];
           const double load = force(d, i, r, gain * d->efc_aref[i]);
+          const int axis = optimized ? coordinate[i] : -1;
+          if (axis >= 0) {
+            const double value = row[axis];
+            rhs[axis] += value * load;
+            if (r == elastic)
+              hessian[axis * n + axis] += gain * value * value;
+            continue;
+          }
           for (int j = 0; j < n; ++j) {
             double value = row[j];
             if (!value)
@@ -175,13 +252,14 @@ public:
             }
           }
         }
-        if (mju_cholFactor(hessian.data(), n, 0) != n)
+        if (!factor.solve(hessian.data(), rhs.data(), d->qacc, optimized))
           break;
-        mju_cholSolve(d->qacc, hessian.data(), rhs.data(), n);
         bool shortened = false;
         if (damped) {
           for (int i = 0; i < count; ++i) {
-            const double raw = (d->efc_aref[i] - dot(J + i*n, d->qacc, n)) * d->efc_D[i];
+            const double raw =
+                (d->efc_aref[i] - velocityProjection(J, d->qacc, i)) *
+                d->efc_D[i];
             if (classify(d, i, raw) != region[i]) {
               dampStep(d, J, previous, d->qacc);
               ++dampedSteps;
@@ -193,8 +271,8 @@ public:
         converged = !shortened;
         bool revisited = safeguard && iter > 1;
         for (int i = 0; i < count; ++i) {
-          double raw =
-              (d->efc_aref[i] - dot(J + i * n, d->qacc, n)) * d->efc_D[i];
+          double raw = (d->efc_aref[i] - velocityProjection(J, d->qacc, i)) *
+                       d->efc_D[i];
           Region next = classify(d, i, raw);
           converged &= next == region[i];
           if (safeguard) {

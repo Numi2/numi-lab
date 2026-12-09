@@ -92,7 +92,7 @@ struct Factor {
   }
 };
 struct Diagnostics {
-  bool recording = false;
+  bool recording = false, optimized = false;
   int rows = 0, iterations = 0;
   double violation = 0;
   double normal = 0;
@@ -253,29 +253,37 @@ void legacyStep(const mjModel *m, mjData *d, Diagnostics &stats) {
 }
 void acceleratedForward(const mjModel *m, mjData *d,
                         numi::MechanismSolver &solver, Diagnostics &stats,
-                        bool observe) {
-  const bool fullPosition = (m->opt.enableflags & mjENBL_SLEEP) ||
-                            m->opt.integrator == mjINT_IMPLICITFAST;
-  if (fullPosition) {
-    mj_fwdPosition(m, d);
-  } else {
-    // A rigid, awake workbench only samples geometry poses. Its primal solve
-    // uses J and the row regularization directly, without a dual projection
-    // or an upstream solver-island layout.
-    d->flg_energypos = 0;
-    mj_kinematics(m, d);
-    mj_comPos(m, d);
-    if (m->ntendon)
-      mj_tendon(m, d);
-    mj_makeM(m, d);
-    mj_factorM(m, d);
-    if (stats.planePairs) stats.planePairs->collide(m, d);
-    else mj_collision(m, d);
-    mj_makeConstraint(m, d);
-    if (m->nu)
-      mj_transmission(m, d);
+                        bool observe, bool reuseKinematics = false) {
+  const bool fullPosition =
+      (m->opt.enableflags & mjENBL_SLEEP) ||
+      (!stats.optimized && m->opt.integrator == mjINT_IMPLICITFAST);
+  // Sampling and then advancing an unchanged pose and velocity only requires
+  // new actuation and constraints. RK stages and the next tick recompute
+  // geometry.
+  if (!reuseKinematics) {
+    if (fullPosition) {
+      mj_fwdPosition(m, d);
+    } else {
+      // A rigid, awake workbench only samples geometry poses. Its primal solve
+      // uses J and the row regularization directly, without a dual projection
+      // or an upstream solver-island layout.
+      d->flg_energypos = 0;
+      mj_kinematics(m, d);
+      mj_comPos(m, d);
+      if (m->ntendon)
+        mj_tendon(m, d);
+      mj_makeM(m, d);
+      mj_factorM(m, d);
+      if (stats.planePairs)
+        stats.planePairs->collide(m, d);
+      else
+        mj_collision(m, d);
+      mj_makeConstraint(m, d);
+      if (m->nu)
+        mj_transmission(m, d);
+    }
+    mj_fwdVelocity(m, d);
   }
-  mj_fwdVelocity(m, d);
   mj_fwdActuation(m, d);
   stats.contacts = d->ncon;
   stats.rows = std::max(stats.rows, d->nefc);
@@ -385,8 +393,8 @@ void rotationCompatibleStep(const mjModel *m, mjData *d, numi::MechanismSolver &
   d->time = time + h;
 }
 void acceleratedStep(const mjModel *m, mjData *d, numi::MechanismSolver &solver,
-                     Diagnostics &stats) {
-  acceleratedForward(m, d, solver, stats, false);
+                     Diagnostics &stats, bool reuseKinematics = false) {
+  acceleratedForward(m, d, solver, stats, false, reuseKinematics);
   if (stats.compatibleRotation) {
     rotationCompatibleStep(m, d, solver, stats);
     return;
@@ -541,7 +549,9 @@ int numiMechanism(int argc, const char *const *argv) {
   const std::string backend = argv[4];
   const int steps = std::stoi(argv[5]), body = std::stoi(argv[7]);
   const double drive = std::stod(argv[6]), scale = std::stod(argv[8]);
-  const bool revision4 = backend == "projected" || backend == "active-set";
+  const bool revision5 = backend == "projected" || backend == "active-set";
+  const bool revision4 =
+      revision5 || backend == "projected-v4" || backend == "active-set-v4";
   const bool current = revision4 || backend == "active-set-v3" ||
                        backend == "projected-v3" || backend == "projected-v2";
   const bool native = current || backend == "projected-v1";
@@ -618,7 +628,9 @@ int numiMechanism(int argc, const char *const *argv) {
   const int stride = std::max(1, (steps + 99) / 100);
   Diagnostics stats;
   stats.recording = recording != nullptr;
-  stats.independent = backend == "active-set" || backend == "active-set-v3" ||
+  stats.optimized = revision5;
+  stats.independent = backend == "active-set" || backend == "active-set-v4" ||
+                      backend == "active-set-v3" ||
                       (revision4 && m->opt.cone == mjCONE_ELLIPTIC);
   stats.revision3 = revision4 || backend == "projected-v3" || backend == "active-set-v3";
   stats.compatibleRotation = (revision4 || backend == "projected-v3") && m->opt.integrator == mjINT_RK4 &&
@@ -637,7 +649,7 @@ int numiMechanism(int argc, const char *const *argv) {
     experiment = std::make_unique<numi::RecordedMechanism>(m.get(),recording,steps);
   }
   const double initialTime = d->time;
-  numi::MechanismSolver solver(m.get());
+  numi::MechanismSolver solver(m.get(), revision5);
   double stepSeconds = 0;
   const auto rolloutStart = std::chrono::steady_clock::now();
   for (int i = 0; i <= steps; ++i) {
@@ -714,7 +726,9 @@ int numiMechanism(int argc, const char *const *argv) {
       controls.write(reinterpret_cast<const char *>(d->ctrl), m->nu * sizeof(mjtNum));
     auto start = std::chrono::steady_clock::now();
     if (current)
-      acceleratedStep(m.get(), d.get(), solver, stats);
+      acceleratedStep(m.get(), d.get(), solver, stats,
+                      revision5 && !stepOnly &&
+                          !(m->opt.enableflags & mjENBL_SLEEP));
     else if (native)
       legacyStep(m.get(), d.get(), stats);
     else
@@ -738,13 +752,62 @@ int numiMechanism(int argc, const char *const *argv) {
             << " unilateral_stages=" << stats.unilateralStages
             << " compatible_stages=" << stats.compatibleStages
             << " damped_steps=" << solver.dampedSteps
+            << " elliptic_retries=" << solver.coneRetries
             << " legacy_fallbacks=" << stats.legacyFallbacks
             << " fallbacks=" << solver.fallbacks << "\n";
   return 0;
 }
 
+// A suite keeps one loaded executable while giving every timing sample a
+// freshly loaded model, data, solver and initial state. Input fields are TSV:
+// backend, step count, drive amplitude, compiled model path.
+static int timeSuite(const char *program, const char *path) {
+  std::ifstream suite(path);
+  check(bool(suite), "Cannot open timing suite.");
+  std::string line;
+  size_t index = 0;
+  while (std::getline(suite, line)) {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    if (line.empty())
+      continue;
+    std::array<std::string, 4> fields;
+    size_t start = 0;
+    for (size_t j = 0; j < 3; ++j) {
+      const auto end = line.find('\t', start);
+      check(end != std::string::npos && end > start,
+            "Expected backend, steps, drive and model path.");
+      fields[j] = line.substr(start, end - start);
+      start = end + 1;
+    }
+    fields[3] = line.substr(start);
+    check(!fields[3].empty(), "Missing compiled model in timing suite.");
+    const char *args[]{program,
+                       "--time-mechanism",
+                       fields[3].c_str(),
+                       "/dev/null",
+                       fields[0].c_str(),
+                       fields[1].c_str(),
+                       fields[2].c_str(),
+                       "0",
+                       "1"};
+    try {
+      numiMechanism(9, args);
+    } catch (const std::exception &e) {
+      throw std::runtime_error("Timing sample " + std::to_string(index + 1) +
+                               ": " + e.what());
+    }
+    ++index;
+    std::cout.flush();
+  }
+  check(suite.eof() && index > 0, "Timing suite is empty or incomplete.");
+  return 0;
+}
+
 int main(int argc, const char *const *argv) {
   try {
+    if (argc == 3 && std::string_view(argv[1]) == "--time-suite")
+      return timeSuite(argv[0], argv[2]);
     check(
         argc >= 3 && (std::string(argv[1]) == "--compile-mechanism" ||
                       std::string(argv[1]) == "--inspect-mechanism" ||

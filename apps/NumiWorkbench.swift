@@ -27,12 +27,19 @@ struct MechanismRecord: Codable {
   var trace = ""
   var diagnostics = ""
   var executableBackend: String {
-    if backend == "active-set" { return solverRevision == 4 ? backend : "active-set-v3" }
+    if backend == "active-set" {
+      switch solverRevision {
+      case 5: return backend
+      case 4: return "active-set-v4"
+      default: return "active-set-v3"
+      }
+    }
     guard backend == "projected" else { return backend }
     switch solverRevision {
     case nil: return "projected-v1"
     case 2: return "projected-v2"
     case 3: return "projected-v3"
+    case 4: return "projected-v4"
     default: return "projected"
     }
   }
@@ -40,7 +47,7 @@ struct MechanismRecord: Codable {
     switch executableBackend {
     case "mujoco": return "MuJoCo"
     case "projected-v1": return "Numi projected (build 26)"
-    case "projected-v2", "active-set", "active-set-v3": return "Numi active-set"
+    case "projected-v2", "active-set", "active-set-v4", "active-set-v3": return "Numi active-set"
     default:
       let usedSharedConstraints = diagnostics.split(whereSeparator: { $0.isWhitespace })
         .contains { $0.hasPrefix("compatible_stages=") && $0 != "compatible_stages=0" }
@@ -96,7 +103,7 @@ struct MechanismRecord: Codable {
         name: xml.lastPathComponent, packed: try Data(contentsOf: model, options: .alwaysMapped), inventory: info, workingDocument: location,
         backend: noSlip || reference ? "mujoco" : "projected",
         requiresReferenceDynamics: reference ? true : nil, requiresNoSlip: noSlip ? true : nil,
-        solverRevision: 4)
+        solverRevision: 5)
     }
   }
   func channelCatalog() throws -> String {
@@ -107,7 +114,7 @@ struct MechanismRecord: Codable {
     }
   }
   mutating func run(recordPoses: Bool = true) throws {
-    guard solverRevision == nil || [2, 3, 4].contains(solverRevision ?? 0) else {
+    guard solverRevision == nil || [2, 3, 4, 5].contains(solverRevision ?? 0) else {
       throw NetworkError("Unknown mechanism solver revision.")
     }
     let plan = try recording?.prepare(inventory: inventory)
@@ -258,11 +265,11 @@ struct BenchProject: Codable {
     if lift != nil {
       try lift!.run()
     } else {
-      guard mechanism!.solverRevision == nil || [2, 3, 4].contains(mechanism!.solverRevision ?? 0)
+      guard mechanism!.solverRevision == nil || [2, 3, 4, 5].contains(mechanism!.solverRevision ?? 0)
       else {
         throw NetworkError("Unknown mechanism solver revision.")
       }
-      mechanism!.solverRevision = 4
+      mechanism!.solverRevision = 5
       try mechanism!.run()
     }
   }
