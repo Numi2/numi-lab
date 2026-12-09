@@ -12,6 +12,13 @@ final class MechanismPresentationProbe: @unchecked Sendable {
   private var captured = Set<String>()
   func savedFrame(_ name: String) { lock.withLock { _ = captured.insert(name) } }
   var calibrationComplete: Bool { lock.withLock { captured == ["rest","rest-control","motion"] } }
+  @MainActor var prepareClick: ((String) -> Void)?
+  private var backend: String?
+  func completed(_ arm: String, ticket: Int) {
+    lock.withLock { if generation == ticket { backend = arm } }
+  }
+  var executedBackend: String? { lock.withLock { backend } }
+  var currentGeneration: Int { lock.withLock { generation } }
   private var generation = 0
   private var start: UInt64 = 0
   private var motion: Double?, force: Double?
@@ -20,7 +27,7 @@ final class MechanismPresentationProbe: @unchecked Sendable {
   func begin() -> Int {
     lock.withLock {
       generation += 1; start = DispatchTime.now().uptimeNanoseconds
-      motion = nil; force = nil; phases = [:]
+      motion = nil; force = nil; backend = nil; phases = [:]
       return generation
     }
   }
@@ -151,12 +158,15 @@ func benchmarkMechanismWindow(_ args: [String]) throws {
     var windows = [String:BenchWindow](), probes = [String:MechanismPresentationProbe]()
     var samples = [[String:Any]]()
     defer {
-      for window in windows.values { window.window.close() }
+      for (key, window) in windows { probes[key]?.prepareClick = nil; window.window.close() }
       document.mechanism?.session.close()
       numiStopWindowApplication()
     }
     do {
-      for arm in ["projected","mujoco"] {
+      let calibrating = args.count == 6
+      // Both timed solvers use the same open document, camera, drawable and
+      // helper process. Calibration needs a separate readback for each arm.
+      for arm in (calibrating ? ["projected","mujoco"] : ["projected"]) {
         var copy = document
         copy.mechanism!.backend = arm
         copy.mechanism!.solverRevision = 5
@@ -172,15 +182,25 @@ func benchmarkMechanismWindow(_ args: [String]) throws {
           try await Task.sleep(for: .milliseconds(50))
         }
         guard probe.ready else { throw NetworkError("The displayed \(arm) mechanism did not render its initial mesh frame.") }
-        editor.window.orderOut(nil)
+        if calibrating { editor.window.orderOut(nil) }
       }
+      var firstNative = false
       for block in 0...pairs {
-        seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
-        for arm in (seed & 1 == 0 ? ["projected","mujoco"] : ["mujoco","projected"]) {
-          let editor = windows[arm]!, probe = probes[arm]!
-          editor.present()
+        if block == 0 || block % 2 == 1 {
+          seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
+          firstNative = seed & 1 == 0
+        } else { firstNative.toggle() }
+        let arms: [String] = firstNative ? ["projected","mujoco"] : ["mujoco","projected"]
+        for ordinal in arms.indices {
+          let arm = arms[ordinal]
+          let key = calibrating ? arm : "projected"
+          let editor = windows[key]!, probe = probes[key]!
+          if calibrating { editor.present() }
+          guard let prepare = probe.prepareClick else { throw NetworkError("Workbench controls are unavailable.") }
+          prepare(arm)
           try await Task.sleep(for: .milliseconds(120))
-          guard editor.clickMechanismRun() else { throw NetworkError("The displayed Run button was unavailable.") }
+          let generation = probe.currentGeneration
+          guard editor.clickMechanismRun(), probe.currentGeneration == generation + 1 else { throw NetworkError("The displayed Run button was unavailable.") }
           for _ in 0..<250 {
             if probe.timings["first_motion_ms"] != nil && probe.timings["first_force_trace_ms"] != nil { break }
             try await Task.sleep(for: .milliseconds(12))
@@ -188,14 +208,15 @@ func benchmarkMechanismWindow(_ args: [String]) throws {
           if block == 0, probe.captureFolder != nil, !probe.calibrationComplete {
             throw NetworkError("Could not read all three calibration images from the Metal surface.")
           }
+          guard probe.executedBackend == arm else { throw NetworkError("The requested solver did not complete this Run.") }
           var row: [String:Any] = probe.timings
-          row["backend"] = arm; row["block"] = block
+          row["backend"] = arm; row["block"] = block; row["ordinal"] = ordinal
           row["window_visible"] = editor.window.isVisible
           row["window_occluded"] = !editor.window.occlusionState.contains(.visible)
           samples.append(row)
           try JSONSerialization.data(withJSONObject: samples, options: [.prettyPrinted,.sortedKeys]).write(to: destination, options: .atomic)
           guard probe.timings["first_motion_ms"] != nil && probe.timings["first_force_trace_ms"] != nil else { throw NetworkError("Run did not produce both a drawn force trace and a changed rendered frame.") }
-          editor.window.orderOut(nil)
+          if calibrating { editor.window.orderOut(nil) }
         }
       }
     } catch { failure = error }

@@ -351,7 +351,10 @@ private struct BenchView: View {
     func finish(_ result: Result<BenchProject, Error>) {
       do {
         let completed = try result.get()
-        if let playbackTicket { probe?.phase(playbackTicket, "result_ready_ms") }
+        if let playbackTicket, let model = completed.mechanism {
+          probe?.completed(model.backend, ticket: playbackTicket)
+          probe?.phase(playbackTicket, "result_ready_ms")
+        }
         doc = completed
         if let selectingTrial { trial = selectingTrial }
         if let p = doc.lift?.parameters { advanced = p }
@@ -938,6 +941,13 @@ private struct BenchView: View {
           return fields.count > 2 && !fields[2].isEmpty ? "\(i)  " + fields[2] : "Body \(i)"
         } ?? []
         backend = doc.mechanism?.backend ?? "projected"
+        if let probe {
+          probe.prepareClick = { arm in
+            backend = arm
+            mechanismPlayback.playing = false
+            mechanismPlayback.fraction = 0
+          }
+        }
         sweepParameter = doc.mechanism?.sweep?.parameter ?? (doc.mechanism?.recording == nil ? .drive : .mass)
         refreshRecording()
         durationSteps = doc.mechanism?.steps ?? 100
