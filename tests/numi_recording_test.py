@@ -264,6 +264,30 @@ def exercise(cli, root, render):
     mapfile.write_text(json.dumps(focus_map))
     run(cli, "--record-controls", bench, log, root / "force-focus.numibench", mapfile)
 
+    # Peak-only trials must preserve the command log, actuator catalog and
+    # the full result for the unedited recording. Check against fresh runs.
+    source = json.loads((root / "force-focus.numibench").read_text())
+    source["mechanism"]["body"] = 1
+    trial = root / "mass-input.numibench"
+    sweep = root / "mass-sweep.numibench"
+    trial.write_text(json.dumps(source))
+    run(cli, "--sweep-bench", trial, sweep, "drive", ".03", ".08", ok=False)
+    scales = ["1.25", "0.75", "1"]
+    run(cli, "--sweep-bench", trial, sweep, "mass", *scales)
+    run(cli, "--verify-bench", sweep)
+    saved = json.loads(sweep.read_text())["mechanism"]
+    for field in ("recording", "trace", "poses", "inspection"):
+        assert saved[field] == source["mechanism"][field]
+    trials = saved["sweep"]["trials"]
+    assert [t["setting"] for t in trials] == list(map(float, scales))
+    for setting in trials:
+        source["mechanism"]["massScale"] = setting["setting"]
+        trial.write_text(json.dumps(source))
+        run(cli, "--run-bench", trial, trial)
+        trace = json.loads(trial.read_text())["mechanism"]["trace"]
+        values = csv.DictReader(trace.splitlines())
+        assert max(float(r["contact_normal_N"]) for r in values) == setting["peakNormalN"]
+
     # Check invalid assignments, dimensions, log shape, and an altered embedded peak.
     for kind in (
         "duplicate",
