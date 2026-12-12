@@ -59,8 +59,16 @@ def make_trial(fold, work, comparator):
 
 def verify(app, fold, work):
     resources = app / "Contents/Resources"
+    # Mirror the app's python3 -B invocation. A bytecode cache inside
+    # Resources invalidates the signed bundle after a successful test.
+    previous = sys.dont_write_bytecode
     sys.path.insert(0, str(resources / "NeuralCloth/Measurement"))
-    import towel_force_trial
+    try:
+        sys.dont_write_bytecode = True
+        import towel_force_trial
+    finally:
+        sys.dont_write_bytecode = previous
+        sys.path.pop(0)
     if fold is None:
         fold = work / "fold.numicloth"
         subprocess.run([app / "Contents/Helpers/numi-panda-cloth", resources,
