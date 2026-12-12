@@ -318,7 +318,7 @@ private struct BenchView: View {
       sparseMeasurements = false
       // The CSV grammar is ASCII. Inspect just the plotted fields, once per
       // result or signal change, without walking Unicode characters at every frame.
-      var normal = [Double]()
+      var normal = mech.normalSamples ?? []
       for (source, text, primary) in [(mech.solverName, mech.trace, true), ("MuJoCo reference", mech.referenceTrace ?? "", false)] {
         guard !text.isEmpty else { continue }
         let rows = text.utf8.split(separator: 10)
@@ -327,7 +327,7 @@ private struct BenchView: View {
         }
         let samples = rows.dropFirst(), stride = max(1, samples.count / 500)
         for (i, row) in samples.enumerated() {
-          if primary, let end = row.lastIndex(of: 44), let begin = row[..<end].lastIndex(of: 44),
+          if primary, mech.normalSamples == nil, let end = row.lastIndex(of: 44), let begin = row[..<end].lastIndex(of: 44),
              let force = Double(String(decoding: row[row.index(after: begin)..<end], as: UTF8.self)) { normal.append(force) }
           guard i % stride == 0 || i == samples.count - 1 else { continue }
           let columns = row.split(separator: 44, maxSplits: selectedQ + 2, omittingEmptySubsequences: false)
@@ -352,7 +352,7 @@ private struct BenchView: View {
       do {
         let completed = try result.get()
         if let playbackTicket, let model = completed.mechanism {
-          probe?.completed(model.backend, ticket: playbackTicket)
+          probe?.completed(model.backend, ticket: playbackTicket, diagnostics: model.diagnostics)
           probe?.phase(playbackTicket, "result_ready_ms")
         }
         doc = completed
@@ -363,17 +363,20 @@ private struct BenchView: View {
         let editedSteps = durationSteps
         refreshRecording()
         if playbackTicket != nil, editedSteps != input.mechanism?.steps { durationSteps = editedSteps }
-        refresh()
         if let playbackTicket, let model = completed.mechanism {
           displayedRun = playbackTicket
-          probe?.phase(playbackTicket, "plots_ready_ms")
+          if let samples = model.normalSamples { forceSamples = samples }
+          else { refresh() }
+          probe?.phase(playbackTicket, "force_samples_ready_ms")
           let count = min(100, model.steps)
           let first = min(1, (1.0 / Double(max(1, count))).nextUp)
           display.present(model, samples: forceSamples, fraction: first, ticket: playbackTicket)
           mechanismPlayback.fraction = first
           mechanismPlayback.playing = first < 1
+          if model.normalSamples != nil { refresh() }
+          probe?.phase(playbackTicket, "plots_ready_ms")
           updateDirty()
-        }
+        } else { refresh() }
       } catch { status = error.localizedDescription }
       busy = false
     }
@@ -926,7 +929,7 @@ private struct BenchView: View {
         guard let model = doc.mechanism else { return }
         do {
           try await Task.detached(priority: .userInitiated) {
-            try model.session.perform(model.packed, inventory: model.inventory) { _, _ in () }
+            try model.session.perform(model.packed, inventory: model.inventory) { _, _, _ in () }
           }.value
         } catch { if !Task.isCancelled { status = error.localizedDescription } }
       }

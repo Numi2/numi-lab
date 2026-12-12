@@ -26,6 +26,8 @@ struct MechanismRecord: Codable {
   var inspection: LogInspection?
   var referenceTrace: String?
   var poses: Data?
+  // Derived presentation data. Archives use the complete portable CSV.
+  var normalSamples: [Double]?
   var trace = ""
   var diagnostics = ""
   var executableBackend: String {
@@ -109,11 +111,12 @@ struct MechanismRecord: Codable {
     }
   }
   func channelCatalog() throws -> String {
-    try session.perform(packed, inventory: inventory) { _, command in
+    try session.perform(packed, inventory: inventory) { _, command, _ in
       try command(["--channel-catalog", "-"])
     }
   }
-  mutating func run(recordPoses: Bool = true) throws {
+  mutating func run(recordPoses: Bool = true, peakOnly: Bool = false) throws {
+    guard !peakOnly || !recordPoses else { throw NetworkError("Peak-only sweeps cannot save poses.") }
     guard solverRevision == nil || [2, 3, 4, 5].contains(solverRevision ?? 0) else {
       throw NetworkError("Unknown mechanism solver revision.")
     }
@@ -122,11 +125,11 @@ struct MechanismRecord: Codable {
     guard packed.count <= BenchArchive.modelLimit, ["projected", "active-set", "mujoco"].contains(backend),
       (1...10000).contains(steps), abs(drive) <= 1, massScale >= 0.05, massScale <= 20
     else { throw NetworkError("Invalid mechanism run settings.") }
-    let output = try session.perform(packed, inventory: inventory) { dir, command in
+    let output = try session.perform(packed, inventory: inventory) { dir, command, results in
       let file = dir.appending(path: "trace.csv")
       let poseFile = dir.appending(path: "poses")
       var args = [
-        "--run-mechanism", "-", file.path, executableBackend, String(steps), String(drive),
+        peakOnly ? "--peak-mechanism" : "--run-mechanism", "-", file.path, executableBackend, String(steps), String(drive),
         String(body), String(massScale), recordPoses ? poseFile.path : "-",
       ]
       if let edits = rangeEdits, !edits.isEmpty {
@@ -146,9 +149,11 @@ struct MechanismRecord: Codable {
       {
         throw NetworkError("Recorded actuator bindings differ from the compiled mechanism.")
       }
+      if peakOnly { return ("", message, nil as Data?, nil as [Double]?, nil as LogInspection?) }
+      let payload = try results?.take(poses: recordPoses, steps: steps) ?? (
+        String(contentsOf: file, encoding: .utf8), recordPoses ? Data(contentsOf: poseFile) : nil, nil)
       return (
-        try String(contentsOf: file, encoding: .utf8), message,
-        recordPoses ? try Data(contentsOf: poseFile) : nil,
+        payload.0, message, payload.1, payload.2,
         plan != nil && recordPoses ? try LogInspection(request: req) : nil
       )
     }
@@ -156,7 +161,8 @@ struct MechanismRecord: Codable {
     trace = output.0
     diagnostics = output.1
     poses = output.2
-    inspection = output.3
+    normalSamples = output.3
+    inspection = output.4
     referenceTrace = nil
   }
   mutating func compare() throws {
@@ -234,10 +240,31 @@ struct MechanismSweep: Codable {
           parameter != .drive || model.recording == nil
     else { throw NetworkError("Use 2–32 distinct valid settings. Recorded controls can be swept by body mass.") }
     if parameter == .mass && model.body == 0 { throw NetworkError("Choose a moving body for a mass sweep.") }
+    // A drive sweep with pristine parameters needs only one read-only
+    // model. Mass changes and range edits still use an isolated editable copy.
+    if parameter == .drive, model.massScale == 1, model.rangeEdits?.isEmpty != false,
+       model.solverRevision == 5, ["projected", "active-set", "mujoco"].contains(model.backend),
+       (1...10000).contains(model.steps), model.body >= 0 {
+      let result = try model.session.perform(model.packed, inventory: model.inventory) { _, command, _ in
+        try command(["--drive-sweep", model.executableBackend, String(model.steps), String(model.body)]
+                    + values.map { String($0) })
+      }
+      let fields = result.split(separator: "\n")
+      guard fields.count == values.count else { throw NetworkError("Incomplete drive sweep.") }
+      let trials = try zip(values, fields).map { value, field in
+        guard let peak = Double(field), peak.isFinite else { throw NetworkError("Invalid sweep force.") }
+        return Trial(setting: value, peakNormalN: peak)
+      }
+      return Self(parameter: parameter, trials: trials)
+    }
+    return try serial(model, parameter: parameter, values: values, peakOnly: true)
+  }
+
+  static func serial(_ model: MechanismRecord, parameter: Parameter, values: [Double], peakOnly: Bool = false) throws -> Self {
     let trials = try values.map { value in
       var trial = model
       if parameter == .drive { trial.drive = value } else { trial.massScale = value }
-      try trial.run(recordPoses: false)
+      try trial.run(recordPoses: false, peakOnly: peakOnly)
       guard let peak = trial.diagnostics.split(whereSeparator: \.isWhitespace)
         .first(where: { $0.hasPrefix("peak_normal_N=") }).flatMap({ Double($0.dropFirst("peak_normal_N=".count)) }), peak.isFinite
       else { throw NetworkError("Missing contact-force result for sweep trial.") }

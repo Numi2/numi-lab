@@ -5,7 +5,8 @@ import Darwin
 // Large .numibench files keep the small Codable document separate from the binary
 // model. All bytes travel in one file, with no paths to the original machine.
 enum BenchArchive {
-  static let inlineLimit = 48 << 20
+  // Keep small fixtures readable while avoiding Base64 for mesh assets.
+  static let inlineLimit = 1 << 20
   static let modelLimit = 1024 << 20
   static let metadataLimit = 128 << 20
   private static let signature = Data("NUMIBCH1".utf8)

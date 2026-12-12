@@ -14,8 +14,14 @@ final class MechanismPresentationProbe: @unchecked Sendable {
   var calibrationComplete: Bool { lock.withLock { captured == ["rest","rest-control","motion"] } }
   @MainActor var prepareClick: ((String) -> Void)?
   private var backend: String?
-  func completed(_ arm: String, ticket: Int) {
-    lock.withLock { if generation == ticket { backend = arm } }
+  func completed(_ arm: String, ticket: Int, diagnostics: String) {
+    lock.withLock {
+      guard generation == ticket else { return }
+      backend = arm
+      for field in diagnostics.split(whereSeparator: \.isWhitespace) where field.hasPrefix("rollout_ms=") {
+        phases["worker_rollout_ms"] = Double(field.dropFirst("rollout_ms=".count))
+      }
+    }
   }
   var executedBackend: String? { lock.withLock { backend } }
   var currentGeneration: Int { lock.withLock { generation } }

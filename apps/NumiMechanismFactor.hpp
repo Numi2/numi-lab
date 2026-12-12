@@ -12,6 +12,7 @@ namespace numi {
 class MechanismFactor {
   const mjModel *model;
   std::vector<int> outside;
+  bool factoredTree = false;
 
 public:
   explicit MechanismFactor(const mjModel *m) : model(m) {
@@ -38,6 +39,7 @@ public:
           tree = false;
           break;
         }
+    factoredTree = tree;
     if (!tree) {
       if (mju_cholFactor(H, n, 0) != n)
         return false;
@@ -51,6 +53,7 @@ public:
       if (!(d > 0) || !std::isfinite(d))
         return false;
       const double inv = 1 / d;
+      row[i] = inv;
       const int *ancestor = model->M_colind + model->M_rowadr[i];
       const int count = model->M_rownnz[i] - 1;
       for (int pos = count - 1; pos >= 0; --pos) {
@@ -64,6 +67,34 @@ public:
       }
       x[i] *= inv;
     }
+    backSubstitute(H, x);
+    return true;
+  }
+
+  // Same matrix and active faces, different control load. Repeat only the
+  // triangular solves in exactly the order used by the original elimination.
+  void solveAgain(const double *H, const double *rhs, double *x) const {
+    const int n = model->nv;
+    if (!factoredTree) {
+      mju_cholSolve(x, H, rhs, n);
+      return;
+    }
+    std::copy_n(rhs, n, x);
+    for (int i = n - 1; i >= 0; --i) {
+      const double *row = H + i*n;
+      const int *ancestor = model->M_colind + model->M_rowadr[i];
+      for (int k = model->M_rownnz[i] - 2; k >= 0; --k) {
+        const int j = ancestor[k];
+        x[j] -= row[j] * x[i];
+      }
+      x[i] *= row[i];
+    }
+    backSubstitute(H, x);
+  }
+
+private:
+  void backSubstitute(const double *H, double *x) const {
+    const int n = model->nv;
     for (int i = 0; i < n; ++i) {
       const int *ancestor = model->M_colind + model->M_rowadr[i];
       const int count = model->M_rownnz[i] - 1;
@@ -73,7 +104,6 @@ public:
         v -= row[ancestor[k]] * x[ancestor[k]];
       x[i] = v;
     }
-    return true;
   }
 };
 } // namespace numi

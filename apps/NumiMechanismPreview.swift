@@ -24,7 +24,7 @@ struct MechanismMeshData {
     }
   }
   static func load(_ model: MechanismRecord) throws -> Self {
-    try model.session.perform(model.packed, inventory: model.inventory) { dir, command in
+    try model.session.perform(model.packed, inventory: model.inventory) { dir, command, _ in
       let output = dir.appending(path: "preview.bin")
       defer { try? FileManager.default.removeItem(at: output) }
       _ = try command(["--preview-meshes", "-", output.path])

@@ -23,6 +23,7 @@ class MechanismSolver {
   int previousRows = -1;
   bool sparse;
   bool optimized;
+  bool observedFactor = false;
   std::array<int, maxRows> coordinate;
   double velocityProjection(const double *J, const double *a, int i) const {
     const int axis = optimized ? coordinate[i] : -1;
@@ -151,7 +152,9 @@ public:
         elliptic(model), factor(model) {}
   // New runs safeguard cycling faces. Historical replays retain their iteration budget.
   bool solve(mjData *d, bool observe, double &normal, bool safeguard = false,
-             bool exportContactForces = false) {
+             bool exportContactForces = false, bool reuseKinematics = false) {
+    const bool reuseFactor = reuseKinematics && observedFactor && previousRows == d->nefc;
+    observedFactor = false;
     const int count = d->nefc;
     if (count > maxRows)
       throw std::runtime_error(
@@ -214,7 +217,7 @@ public:
                        (d->efc_aref[i] - velocityProjection(J, d->qacc, i)) *
                            d->efc_D[i]);
       }
-      mj_fullM(m, d, mass.data());
+      if (!reuseFactor) mj_fullM(m, d, mass.data());
       bool converged = false;
       Vec previous;
       std::array<Region, maxRows> previousFace;
@@ -223,7 +226,10 @@ public:
       for (int iter = 1; iter <= budget; ++iter) {
         const bool damped = safeguard && (cycling || iter > 12);
         if (damped) previous.assign(d->qacc, d->qacc + n);
-        std::copy(mass.begin(), mass.end(), hessian.begin());
+        // After observing this state only the controls changed. Start the
+        // new solve with that factor. Rebuild on any active-face change.
+        const bool sameFaces = reuseFactor && iter == 1;
+        if (!sameFaces) std::copy(mass.begin(), mass.end(), hessian.begin());
         std::copy_n(d->qfrc_smooth, n, rhs.data());
         for (int i = 0; i < count; ++i) {
           const auto r = region[i];
@@ -236,7 +242,7 @@ public:
           if (axis >= 0) {
             const double value = row[axis];
             rhs[axis] += value * load;
-            if (r == elastic)
+            if (r == elastic && !sameFaces)
               hessian[axis * n + axis] += gain * value * value;
             continue;
           }
@@ -245,14 +251,16 @@ public:
             if (!value)
               continue;
             rhs[j] += value * load;
-            if (r == elastic) {
+            if (r == elastic && !sameFaces) {
               double scale = value * gain;
               for (int k = 0; k <= j; ++k)
                 hessian[j * n + k] += scale * row[k];
             }
           }
         }
-        if (!factor.solve(hessian.data(), rhs.data(), d->qacc, optimized))
+        if (sameFaces)
+          factor.solveAgain(hessian.data(), rhs.data(), d->qacc);
+        else if (!factor.solve(hessian.data(), rhs.data(), d->qacc, optimized))
           break;
         bool shortened = false;
         if (damped) {
@@ -287,6 +295,7 @@ public:
         if (converged)
           break;
       }
+      observedFactor = observe && optimized && converged;
       if (!converged) {
         previousRows = -1;
         ++fallbacks;

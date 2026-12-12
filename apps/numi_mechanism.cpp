@@ -6,9 +6,14 @@
 #include "NumiRecordedMechanism.hpp"
 #include "NumiUnilateralSolver.hpp"
 #include <algorithm>
+#include <atomic>
+#include <dispatch/dispatch.h>
+#include <exception>
+#include <thread>
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cstring>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -290,6 +295,13 @@ void acceleratedForward(const mjModel *m, mjData *d,
     }
     mj_fwdVelocity(m, d);
   }
+  // With no constraint rows there is no force to observe. The advance
+  // immediately applies its own controls to this same prepared state.
+  if (observe && stats.optimized && !stats.recording && !fullPosition && !d->nefc) {
+    stats.contacts = d->ncon;
+    stats.normal = 0;
+    return;
+  }
   mj_fwdActuation(m, d);
   stats.contacts = d->ncon;
   stats.rows = std::max(stats.rows, d->nefc);
@@ -336,7 +348,8 @@ void acceleratedForward(const mjModel *m, mjData *d,
     return;
   }
   ++stats.activeSetStages;
-  if (!solver.solve(d, observe, stats.normal, stats.revision3, observe && stats.recording)) {
+  if (!solver.solve(d, observe, stats.normal, stats.revision3,
+                    observe && stats.recording, reuseKinematics)) {
     if (stats.independent)
       throw std::runtime_error("Numi active-set exhausted its safeguarded iteration budget.");
     if (stats.revision3) {
@@ -490,9 +503,49 @@ void writeInventoryFile(const char *path, const mjModel *model) {
 }
 } // namespace
 
+// The parent owns a private mapping for the duration of a model session.
+// A successful pipe response publishes the two lengths. The parent copies
+// the output before issuing another command. Very long traces use files.
+struct ResultArea {
+  static constexpr size_t traceBytes = 1 << 20;
+  static constexpr size_t poseBytes = 3 << 20;
+  static constexpr size_t size = 8 + traceBytes + poseBytes;
+  char *base = nullptr;
+
+  void attach(const char *name) {
+    int fd = shm_open(name, O_RDWR, 0);
+    if (fd < 0) return;
+    struct stat info{};
+    if (fstat(fd, &info) == 0 && info.st_size >= static_cast<off_t>(size)) {
+      void *bytes = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+      if (bytes != MAP_FAILED) base = static_cast<char *>(bytes);
+    }
+    close(fd);
+  }
+  ~ResultArea() {
+    if (base) munmap(base, size);
+  }
+};
+
+class ResultStream : public std::streambuf {
+public:
+  void bind(char *bytes, size_t capacity) { setp(bytes, bytes + capacity); }
+  uint32_t size() const { return pbase() ? static_cast<uint32_t>(pptr() - pbase()) : 0; }
+};
+
 struct ResidentMechanism {
   Model base{nullptr, mj_deleteModel};
   Model edited{nullptr, mj_deleteModel};
+  std::vector<State> workspaces;
+  ResultArea results;
+
+  void reserveStates(size_t count) {
+    while (workspaces.size() < count) {
+      State state(mj_makeData(base.get()), mj_deleteData);
+      check(bool(state), "Cannot allocate mechanism state.");
+      workspaces.push_back(std::move(state));
+    }
+  }
 
   mjModel *forRun(bool changes) {
     if (!changes) return base.get();
@@ -512,7 +565,8 @@ struct ResidentMechanism {
     return edited.get();
   }
 };
-int numiMechanism(int argc, const char *const *argv, ResidentMechanism *resident = nullptr, std::ostream &message = std::cout) {
+int numiMechanism(int argc, const char *const *argv, ResidentMechanism *resident = nullptr, std::ostream &message = std::cout,
+                  mjData *workspace = nullptr, double *peakResult = nullptr) {
   // Export the exact applied inputs for verification by external simulators.
   std::ofstream controls;
   if (argc >= 11 && std::string_view(argv[argc - 2]) == "--controls-out") {
@@ -628,8 +682,9 @@ int numiMechanism(int argc, const char *const *argv, ResidentMechanism *resident
         throw std::runtime_error("Unknown range edit.");
     }
   }
-  State d(mj_makeData(m), mj_deleteData);
-  check(bool(d), "Cannot allocate mechanism state.");
+  State ownedState(workspace ? nullptr : mj_makeData(m), mj_deleteData);
+  mjData *d = workspace ? workspace : ownedState.get();
+  check(d != nullptr, "Cannot allocate mechanism state.");
   if (scale != 1) {
     check(body > 0 && m->body_mass[body] > 0,
           "Select a moving body with positive mass.");
@@ -638,23 +693,48 @@ int numiMechanism(int argc, const char *const *argv, ResidentMechanism *resident
       m->body_inertia[3 * body + j] *= scale;
   }
   if (scale != 1 || argc == 11)
-    mj_setConst(m, d.get());
-  mj_resetData(m, d.get());
+    mj_setConst(m, d);
   if (m->nkey)
-    mj_resetDataKeyframe(m, d.get(), 0);
+    mj_resetDataKeyframe(m, d, 0);
+  else
+    mj_resetData(m, d);
   const bool stepOnly = std::string_view(argv[1]) == "--time-mechanism";
-  std::ofstream out(argv[3]);
-  out.exceptions(std::ios::badbit | std::ios::failbit);
-  out << std::setprecision(17) << "time_s";
-  for (int j = 0; j < m->nq; ++j)
-    out << ",q" << j;
-  for (int j = 0; j < m->nv; ++j)
-    out << ",v" << j;
-  out << ",contact_normal_N,contacts\n";
-  std::ofstream poses;
-  if (argc >= 10 && std::string_view(argv[9]) != "-") {
+  const bool savePoses = argc >= 10 && std::string_view(argv[9]) != "-";
+  check(!peakResult || !savePoses, "Peak-only sweeps cannot save poses.");
+  // General format with 17 significant digits fits in 32 bytes per field.
+  const size_t forceBytes = (steps + 1) * sizeof(double);
+  const size_t traceBound = 4096 + 32ull * (steps + 1) * (m->nq + m->nv + 3) + forceBytes;
+  char *shared = resident && !peakResult && traceBound <= ResultArea::traceBytes
+                     ? resident->results.base : nullptr;
+  // Keep the sampled force column adjacent to the CSV so AppKit can draw
+  // the full trace without first parsing every joint coordinate.
+  double *normalSamples = shared ? reinterpret_cast<double *>(
+      shared + 8 + ResultArea::traceBytes - forceBytes) : nullptr;
+  ResultStream traceBuffer, poseBuffer;
+  std::ofstream traceFile, poseFile;
+  std::ostream out(shared ? static_cast<std::streambuf *>(&traceBuffer) : traceFile.rdbuf());
+  std::ostream poses(shared ? static_cast<std::streambuf *>(&poseBuffer) : poseFile.rdbuf());
+  if (!peakResult) {
+    if (shared) traceBuffer.bind(shared + 8, ResultArea::traceBytes - forceBytes);
+    else {
+      traceFile.exceptions(std::ios::badbit | std::ios::failbit);
+      traceFile.open(argv[3]);
+    }
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    out << "time_s";
+    for (int j = 0; j < m->nq; ++j) out << ",q" << j;
+    for (int j = 0; j < m->nv; ++j) out << ",v" << j;
+    out << ",contact_normal_N,contacts\n";
+  }
+  std::vector<float> frame;
+  if (savePoses) {
     check(m->ngeom <= 1024, "Preview supports up to 1024 geoms.");
-    poses.open(argv[9], std::ios::binary);
+    frame.resize(1 + 7 * m->ngeom);
+    if (shared) poseBuffer.bind(shared + 8 + ResultArea::traceBytes, ResultArea::poseBytes);
+    else {
+      poseFile.exceptions(std::ios::badbit | std::ios::failbit);
+      poseFile.open(argv[9], std::ios::binary);
+    }
     poses.exceptions(std::ios::badbit | std::ios::failbit);
   }
   const int stride = std::max(1, (steps + 99) / 100);
@@ -685,62 +765,61 @@ int numiMechanism(int argc, const char *const *argv, ResidentMechanism *resident
   double stepSeconds = 0, peakNormal = 0;
   const auto rolloutStart = std::chrono::steady_clock::now();
   for (int i = 0; i <= steps; ++i) {
-    if (experiment) experiment->apply(d.get(),i,i<steps);
+    if (experiment) experiment->apply(d,i,i<steps);
     if (!stepOnly || i == steps) {
       if (current)
-        acceleratedForward(m, d.get(), solver, stats, true);
+        acceleratedForward(m, d, solver, stats, true);
       else if (native) {
-        acceleration(m, d.get(), stats);
+        acceleration(m, d, stats);
       } else {
-        mj_forward(m, d.get());
+        mj_forward(m, d);
         stats.normal = 0;
         stats.contacts = d->ncon;
         for (int c = 0; c < d->ncon; ++c) {
           double f[6]{};
-          mj_contactForce(m, d.get(), c, f);
+          mj_contactForce(m, d, c, f);
           stats.normal += f[0];
         }
       }
-      if (experiment) experiment->observe(d.get(),i,stats.normal);
-      if (poses.is_open() && (i % stride == 0 || i == steps)) {
-        float stamp = static_cast<float>(d->time);
-        poses.write(reinterpret_cast<const char *>(&stamp), sizeof(stamp));
+      if (experiment) experiment->observe(d,i,stats.normal);
+      if (savePoses && (i % stride == 0 || i == steps)) {
+        frame[0] = static_cast<float>(d->time);
         for (int g = 0; g < m->ngeom; ++g) {
           double quat[4];
           mju_mat2Quat(quat, d->geom_xmat + 9 * g);
-          float pose[7];
+          float *pose = frame.data() + 1 + 7 * g;
           for (int k = 0; k < 3; ++k)
             pose[k] = d->geom_xpos[3 * g + k];
           for (int k = 0; k < 4; ++k)
             pose[3 + k] = quat[k];
-          poses.write(reinterpret_cast<const char *>(pose), sizeof(pose));
         }
+        poses.write(reinterpret_cast<const char *>(frame.data()), frame.size() * sizeof(float));
       }
-      // Format a complete row without a locale lookup for each coordinate.
-      std::array<char, 16384> buffer;
-      char *cursor = buffer.data();
-      auto field = [&](double value) {
-        auto result = std::to_chars(cursor, buffer.data() + buffer.size() - 1,
-                                    value, std::chars_format::general, 17);
-        check(result.ec == std::errc{}, "CSV row exceeded its supported size.");
-        cursor = result.ptr;
-        *cursor++ = ',';
-      };
-      field(d->time);
-      for (int j = 0; j < m->nq; ++j) {
+      for (int j = 0; j < m->nq; ++j)
         check(std::isfinite(d->qpos[j]), "Nonfinite position.");
-        field(d->qpos[j]);
-      }
-      for (int j = 0; j < m->nv; ++j) {
-        check(std::isfinite(d->qvel[j]) && std::abs(d->qvel[j]) < 1e7,
-              "Unstable velocity.");
-        field(d->qvel[j]);
-      }
+      for (int j = 0; j < m->nv; ++j)
+        check(std::isfinite(d->qvel[j]) && std::abs(d->qvel[j]) < 1e7, "Unstable velocity.");
+      check(std::isfinite(stats.normal), "Nonfinite contact force.");
+      if (normalSamples) normalSamples[i] = stats.normal;
       peakNormal = std::max(peakNormal, stats.normal);
-      field(stats.normal);
-      field(stats.contacts);
-      cursor[-1] = '\n';
-      out.write(buffer.data(), cursor - buffer.data());
+      if (!peakResult) {
+        std::array<char, 16384> buffer;
+        char *cursor = buffer.data();
+        auto field = [&](double value) {
+          auto result = std::to_chars(cursor, buffer.data() + buffer.size() - 1,
+                                      value, std::chars_format::general, 17);
+          check(result.ec == std::errc{}, "CSV row exceeded its supported size.");
+          cursor = result.ptr;
+          *cursor++ = ',';
+        };
+        field(d->time);
+        for (int j = 0; j < m->nq; ++j) field(d->qpos[j]);
+        for (int j = 0; j < m->nv; ++j) field(d->qvel[j]);
+        field(stats.normal);
+        field(stats.contacts);
+        cursor[-1] = '\n';
+        out.write(buffer.data(), cursor - buffer.data());
+      }
     }
     if (i == steps)
       break;
@@ -757,28 +836,39 @@ int numiMechanism(int argc, const char *const *argv, ResidentMechanism *resident
     }
     if (controls.is_open())
       controls.write(reinterpret_cast<const char *>(d->ctrl), m->nu * sizeof(mjtNum));
-    auto start = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point start;
+    if (!peakResult) start = std::chrono::steady_clock::now();
     if (current)
-      acceleratedStep(m, d.get(), solver, stats,
+      acceleratedStep(m, d, solver, stats,
                       revision5 && !stepOnly &&
                           !(m->opt.enableflags & mjENBL_SLEEP));
     else if (native)
-      legacyStep(m, d.get(), stats);
+      legacyStep(m, d, stats);
     else
-      mj_step(m, d.get());
-    stepSeconds +=
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
-            .count();
+      mj_step(m, d);
+    if (!peakResult)
+      stepSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     check(std::abs(d->time - (initialTime + (i + 1) * m->opt.timestep)) < 1e-8 * (i + 1),
           "Solver reset during rollout.");
   }
   if (experiment) experiment->finish();
-  out.close();
+  if (peakResult) {
+    *peakResult = peakNormal;
+    return 0;
+  }
+  if (shared) {
+    const uint32_t lengths[]{traceBuffer.size(), poseBuffer.size()};
+    std::memcpy(shared, lengths, sizeof(lengths));
+  } else {
+    traceFile.close();
+    if (savePoses) poseFile.close();
+  }
   message << backend << " steps=" << steps
             << " step_ms=" << stepSeconds * 1000 << " rollout_ms="
             << std::chrono::duration<double, std::milli>(
                    std::chrono::steady_clock::now() - rolloutStart)
                    .count()
+            << " result_transport=" << (shared ? "memory" : "file")
             << " max_constraint_rows=" << stats.rows << " max_iterations="
             << std::max(stats.iterations, solver.iterations)
             << " active_set_stages=" << stats.activeSetStages
@@ -859,6 +949,52 @@ void reply(int fd, uint32_t status, const std::string &text) {
   send(reinterpret_cast<const char *>(header), sizeof(header));
   send(text.data(), text.size());
 }
+// Sweep settings share one immutable compiled model. Every lane owns
+// its data arena and each trial starts with the same normal reset as Run.
+struct DriveSweep {
+  ResidentMechanism &session;
+  const std::vector<std::string> &args;
+  std::vector<double> peaks;
+  std::vector<std::exception_ptr> errors;
+  std::atomic<size_t> next{0};
+
+  static void runLane(void *context, size_t lane) noexcept {
+    auto &job = *static_cast<DriveSweep *>(context);
+    const auto &args = job.args;
+    for (;;) {
+      const size_t i = job.next.fetch_add(1, std::memory_order_relaxed);
+      if (i >= job.peaks.size()) break;
+      try {
+        const char *request[]{"numi", "--run-mechanism", "-", "-", args[1].c_str(),
+                              args[2].c_str(), args[4 + i].c_str(), args[3].c_str(), "1"};
+        numiMechanism(9, request, &job.session, std::cout,
+                      job.session.workspaces[lane].get(), &job.peaks[i]);
+      } catch (...) {
+        job.errors[i] = std::current_exception();
+      }
+    }
+  }
+};
+
+void driveSweep(ResidentMechanism &session, const std::vector<std::string> &args,
+                std::ostream &output) {
+  check(args.size() >= 6 && args.size() <= 36, "Expected 2 to 32 drive settings.");
+  const size_t count = args.size() - 4;
+  session.reserveStates(1);
+  const auto *state = session.workspaces.front().get();
+  const size_t bytes = std::max<size_t>(1, state->nbuffer + state->narena);
+  const size_t lanes = std::max<size_t>(1, std::min<size_t>(
+      {count, std::thread::hardware_concurrency(), (192u << 20) / bytes}));
+  session.reserveStates(lanes);
+  DriveSweep job{session, args, std::vector<double>(count), std::vector<std::exception_ptr>(count)};
+  dispatch_apply_f(lanes, DISPATCH_APPLY_AUTO, &job, DriveSweep::runLane);
+  output << std::setprecision(17);
+  for (size_t i = 0; i < count; ++i) {
+    if (job.errors[i]) std::rethrow_exception(job.errors[i]);
+    output << job.peaks[i] << '\n';
+  }
+}
+
 int mechanismSession(const char *program, const char *shared, uint32_t size) {
   ResidentMechanism session;
   std::cin.tie(nullptr);
@@ -890,7 +1026,7 @@ int mechanismSession(const char *program, const char *shared, uint32_t size) {
   reply(protocol, 0, inventory.str());
   while (std::cin.peek() != EOF) {
     const uint32_t count = readWord();
-    check(count >= 2 && count <= 20, "Invalid session argument count.");
+    check(count >= 2 && count <= 36, "Invalid session argument count.");
     std::vector<std::string> values(count);
     std::vector<const char *> args{program};
     for (auto &arg : values) {
@@ -901,10 +1037,27 @@ int mechanismSession(const char *program, const char *shared, uint32_t size) {
       args.push_back(arg.c_str());
     }
     try {
-      check(values[0] == "--run-mechanism" || values[0] == "--channel-catalog" ||
-            values[0] == "--preview-meshes", "Unsupported session command.");
       std::ostringstream output;
-      numiMechanism(static_cast<int>(args.size()), args.data(), &session, output);
+      if (values[0] == "--map-results") {
+        check(count == 2 && !session.results.base, "Invalid result mapping.");
+        session.results.attach(values[1].c_str());
+        reply(protocol, 0, session.results.base ? "mapped" : "files");
+        continue;
+      }
+      if (values[0] == "--drive-sweep") {
+        driveSweep(session, values, output);
+        reply(protocol, 0, output.str());
+        continue;
+      }
+      const bool peakOnly = values[0] == "--peak-mechanism";
+      check(peakOnly || values[0] == "--run-mechanism" || values[0] == "--channel-catalog" ||
+            values[0] == "--preview-meshes", "Unsupported session command.");
+      if (peakOnly || values[0] == "--run-mechanism") session.reserveStates(1);
+      auto *workspace = session.workspaces.empty() ? nullptr : session.workspaces.front().get();
+      double peak = 0;
+      numiMechanism(static_cast<int>(args.size()), args.data(), &session, output, workspace,
+                    peakOnly ? &peak : nullptr);
+      if (peakOnly) output << "peak_normal_N=" << std::setprecision(17) << peak;
       reply(protocol, 0, output.str());
     } catch (const std::exception &e) { reply(protocol, 1, e.what()); }
   }

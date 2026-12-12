@@ -9,6 +9,16 @@ extension BenchProject {
     model.backend = "projected"; model.solverRevision = 5
     try model.run()
     let base = model
+    func checkForces(_ result: MechanismRecord) throws {
+      let saved = result.trace.split(separator: "\n").dropFirst().compactMap { row in
+        row.split(separator: ",").dropLast().last.flatMap { Double($0) }
+      }
+      guard saved.count == result.steps + 1 else { throw NetworkError("Missing force samples.") }
+      if result.diagnostics.contains("result_transport=memory") {
+        guard result.normalSamples == saved else { throw NetworkError("Displayed forces differ from CSV.") }
+      } else if result.normalSamples != nil { throw NetworkError("Stale force samples.") }
+    }
+    try checkForces(base)
     func same(_ a: MechanismRecord, _ b: MechanismRecord) throws {
       guard a.trace == b.trace, a.poses == b.poses else { throw NetworkError("Resident state contaminated a later run.") }
     }
@@ -25,16 +35,47 @@ extension BenchProject {
     do { try model.run(); throw NetworkError("Invalid edit was accepted.") }
     catch let error as NetworkError { guard error.localizedDescription.contains("Unknown range edit") else { throw error } }
     model = base; try model.run(); try same(base, model)
+    var longRun = base
+    longRun.steps = 3000
+    try longRun.run()
+    guard longRun.diagnostics.contains("result_transport=file") else { throw NetworkError("Long trace did not use file transport.") }
+    try checkForces(longRun)
+    try model.run()
+    try same(base, model)
+    try checkForces(model)
     try model.compare()
     model.sweep = try MechanismSweep.run(model, parameter: .drive, values: [0,0.08,0.13])
     try model.verify()
+    for arm in ["projected", "active-set", "mujoco"] {
+      var trial = base
+      trial.backend = arm
+      let settings = [0.125, 0.0, -0.07, 0.04, 0.1]
+      let serial = try MechanismSweep.serial(trial, parameter: .drive, values: settings)
+      let batch = try MechanismSweep.run(trial, parameter: .drive, values: settings)
+      guard serial.trials.map(\.peakNormalN) == batch.trials.map(\.peakNormalN),
+            batch.trials.map(\.setting) == settings else { throw NetworkError("Sweep order or peak changed.") }
+      try trial.run()
+      try checkForces(trial)
+      var clean = trial
+      clean.session = MechanismSession()
+      try clean.run()
+      try same(trial, clean)
+    }
+    var edited = base
+    edited.body = body
+    let scales = [0.9, 1.2, 1.0]
+    let mass = try MechanismSweep.run(edited, parameter: .mass, values: scales)
+    let expected = try MechanismSweep.serial(edited, parameter: .mass, values: scales)
+    guard mass.trials.map(\.peakNormalN) == expected.trials.map(\.peakNormalN) else {
+      throw NetworkError("Mass sweep changed force peaks.")
+    }
     guard model.session.loadCount == 1 else { throw NetworkError("Comparison or sweep reloaded the model.") }
     var replacement = other; replacement.session = model.session; replacement.backend = "projected"; replacement.solverRevision = 5
     try replacement.run(); var independent = replacement; independent.session = MechanismSession(); try independent.run()
     try same(replacement, independent)
     model = base; try model.run(); try same(base, model)
     guard model.session.loadCount == 3 else { throw NetworkError("The replacement asset was not invalidated.") }
-    print("Session edit isolation, reference, sweep and asset replacement passed.")
+    print("Edit isolation, memory/file force samples, reference, parallel drive sweeps, mass sweeps and asset replacement passed.")
   }
 
   static func benchmarkMechanism(_ args: [String]) throws {
@@ -75,10 +116,29 @@ extension BenchProject {
     let compare = try timed { try numi.compare() }
     let sweep = try timed { _ = try MechanismSweep.run(numi, parameter: .drive, values: [0.04,0.08,0.12]) }
     guard model.session.loadCount == 1, numi.referenceTrace == reference.trace else { throw NetworkError("A run reloaded the model or changed the reference.") }
-    let report: [String:Any] = ["seed":seed,"cold_ms":cold,"pairs_ms":rows,"compare_ms":compare,
+    var report: [String:Any] = ["seed":seed,"cold_ms":cold,"pairs_ms":rows,"compare_ms":compare,
       "three_drive_sweep_ms":sweep,"loads":model.session.loadCount,"pose_bytes":poses.count,
       "numi_csv_bytes":numi.trace.utf8.count,"mujoco_csv_bytes":reference.trace.utf8.count,
       "steps":numi.steps,"drive":numi.drive,"diagnostics":numi.diagnostics]
+    if ProcessInfo.processInfo.environment["NUMI_BENCHMARK_SWEEPS"] == "1" {
+      let settings = (0..<32).map { Double($0 - 12) * 0.01 }
+      var batches = [[String:Double]]()
+      for _ in 0..<7 {
+        var serial: MechanismSweep?, parallel: MechanismSweep?
+        var times = [String:Double]()
+        for mode in (reversed() ? ["serial", "parallel"] : ["parallel", "serial"]) {
+          if mode == "serial" {
+            times[mode] = try timed { serial = try MechanismSweep.serial(numi, parameter: .drive, values: settings) }
+          } else {
+            times[mode] = try timed { parallel = try MechanismSweep.run(numi, parameter: .drive, values: settings) }
+          }
+        }
+        guard let serial, let parallel, serial.trials.map(\.peakNormalN) == parallel.trials.map(\.peakNormalN),
+              parallel.trials.map(\.setting) == settings else { throw NetworkError("Batch sweep differs from full runs.") }
+        batches.append(times)
+      }
+      report["sweep_32_ms"] = batches
+    }
     try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted,.sortedKeys]).write(to: out, options: .atomic)
   }
 }
